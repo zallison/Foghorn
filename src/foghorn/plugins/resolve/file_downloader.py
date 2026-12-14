@@ -8,16 +8,17 @@ import socket
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Iterable, List, Optional, Set
 from urllib.parse import urljoin, urlparse
 
 import requests
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
 from foghorn.security_limits import maybe_parse_content_length
+from foghorn.utils import condition_logging as condition_log
 
 from .base import BasePlugin
-from foghorn.utils import condition_logging as condition_log
 
 logger = logging.getLogger(__name__)
 
@@ -1381,3 +1382,147 @@ class FileDownloader(BasePlugin):
             FAILURE_BACKOFF_BASE_SECONDS * (2 ** max(0, count - 1)),
         )
         return (now - last_failure) < backoff
+
+    def get_admin_ui_descriptor(self) -> dict[str, object]:
+        """Brief: Describe FileDownloader admin UI using a generic snapshot layout.
+
+        Inputs:
+          - None (uses the plugin instance name for routing).
+
+        Outputs:
+          - dict with keys:
+              * name: Effective plugin instance name.
+              * title: Human-friendly tab title.
+              * order: Integer ordering hint among plugin tabs.
+              * kind: Descriptor kind used for UI grouping and iconography.
+              * endpoints: Mapping with a "snapshot" URL.
+              * layout: Generic section/column description for the frontend.
+        """
+
+        plugin_name = str(getattr(self, "name", "") or "").strip()
+        base_title = "File Downloader"
+        title = f"{base_title} ({plugin_name})" if plugin_name else base_title
+        snapshot_url = f"/api/v1/plugins/{plugin_name}/snapshot"
+
+        layout: dict[str, object] = {
+            "sections": [
+                {
+                    "id": "lists",
+                    "title": "List files",
+                    "type": "table",
+                    "path": "lists",
+                    "columns": [
+                        {"key": "url", "label": "URL"},
+                        {"key": "file", "label": "Local file"},
+                        {"key": "size", "label": "Size (bytes)", "align": "right"},
+                        {"key": "updated", "label": "Updated (UTC)"},
+                        {"key": "status", "label": "Status"},
+                    ],
+                },
+                {
+                    "id": "status",
+                    "title": "Status",
+                    "type": "kv",
+                    "path": "downloader",
+                    "rows": [
+                        {"key": "download_path", "label": "Download path"},
+                        {"key": "url_count", "label": "Configured URLs"},
+                        {"key": "files_present", "label": "Files on disk"},
+                        {"key": "interval_seconds", "label": "Refresh interval (s)"},
+                        {"key": "last_run", "label": "Last run (UTC)"},
+                        {"key": "head_check", "label": "HEAD check"},
+                        {"key": "allow_private_hosts", "label": "Allow private hosts"},
+                    ],
+                },
+            ]
+        }
+
+        return {
+            "name": plugin_name,
+            "title": title,
+            "order": 90,
+            "kind": "file_downloader",
+            "endpoints": {"snapshot": snapshot_url},
+            "layout": layout,
+        }
+
+    def get_http_snapshot(self) -> dict[str, object]:
+        """Brief: Summarize FileDownloader configuration and local list files.
+
+        Inputs:
+          - None (reads the URL list, failure state and the files under
+            download_path; performs no network activity).
+
+        Outputs:
+          - dict with keys:
+              * summary/config_items (from BasePlugin.get_http_snapshot)
+              * downloader: Derived plugin state (paths, counts, last run)
+              * lists: One row per configured URL describing the expected local
+                file, its size/mtime and refresh status
+        """
+
+        snapshot = super().get_http_snapshot()
+        now = time.time()
+
+        lists: list[dict[str, object]] = []
+        files_present = 0
+        for url in self.urls:
+            hash_filenames, _ = self._get_effective_url_options(url)
+            fname = (
+                self._make_hashed_filename(url)
+                if hash_filenames
+                else self._make_plain_filename(url)
+            )
+            row: dict[str, object] = {
+                "url": url,
+                "file": fname,
+                "size": None,
+                "updated": None,
+                "status": "missing",
+            }
+            try:
+                fpath = self._resolved_download_path(fname)
+            except ValueError:
+                fpath = ""
+            if fpath and os.path.exists(fpath):
+                files_present += 1
+                try:
+                    st = os.stat(fpath)
+                    row["size"] = int(st.st_size)
+                    row["updated"] = datetime.fromtimestamp(
+                        st.st_mtime, tz=timezone.utc
+                    ).strftime("%Y-%m-%d %H:%M:%S")
+                    if self.interval_seconds is None:
+                        row["status"] = "ok"
+                    else:
+                        age = now - float(st.st_mtime)
+                        row["status"] = (
+                            "stale"
+                            if age >= max(0, int(self.interval_seconds))
+                            else "ok"
+                        )
+                except OSError:
+                    pass
+            if self._failure_state.get(url):
+                row["status"] = "failing"
+            lists.append(row)
+
+        last_run = (
+            datetime.fromtimestamp(self._last_run, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            if self._last_run
+            else None
+        )
+
+        snapshot["downloader"] = {
+            "download_path": str(self.download_path),
+            "url_count": len(self.urls),
+            "files_present": files_present,
+            "interval_seconds": self.interval_seconds,
+            "last_run": last_run,
+            "head_check": str(self._head_check),
+            "allow_private_hosts": bool(self._allow_private_hosts),
+        }
+        snapshot["lists"] = lists
+        return snapshot

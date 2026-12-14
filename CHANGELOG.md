@@ -96,6 +96,7 @@ All notable changes to this project will be documented in this file.
 - RateLimit periodic stats INFO log drops the redundant "RateLimit stats" prefix (logger name already identifies the source).
 - etc_hosts and mdns resolve plugins call shared `hosts_common` DNS response builders instead of local duplicates.
 - DNSSEC validation tests reshaped around cached DNSKEY/DS and trust-anchor matching paths.
+- FileDownloader admin UI: `get_admin_ui_descriptor()` (kind `file_downloader`, order 90) makes the plugin appear in `GET /api/v1/plugins/ui` and admin plugin pages; enriched `get_http_snapshot()` adds a `lists` table (per-URL local file, size, mtime, status ok/stale/missing/failing) and `downloader` state (download path, URL/file counts, refresh interval, last run, HEAD-check policy).
 
 ### Fixed
 - Outbound HTTP/DNS from plugins keeps plugin-first resolution after setup (ZoneRecords/EtcHosts/etc. before system resolv) so reload loops can resolve endpoint hostnames like lemur.zaa without relying on container /etc/hosts; recursion-safe and uninstalled on shutdown.
