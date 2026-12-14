@@ -3909,8 +3909,23 @@
         "config_schema": {
           "$defs": {
             "ProxmoxEndpointConfig": {
-              "description": "Brief: Per-endpoint Proxmox API connection settings.\n\nInputs:\n  - url: Base URL, e.g. https://pve1.lan:8006\n  - token_id: Full token id USER@REALM!TOKENID (or token name only with user)\n  - token_secret: Token secret UUID\n  - user / password: Optional ticket-auth fallback when token is absent\n  - verify_tls: Verify HTTPS certificates (default True)\n  - tls_ca: Optional CA bundle path\n  - tls_server_name: SNI / expected cert hostname (aliases: tls_name, server_name)\n  - use_ipv4 / use_ipv6: Optional host IP overrides for all guests\n  - ttl: Optional TTL override for this endpoint\n  - suffix: Optional DNS suffix override\n  - reload_interval_second: Optional per-endpoint poll override (None = inherit plugin)\n\nOutputs:\n  - ProxmoxEndpointConfig instance.",
+              "description": "Brief: Per-endpoint Proxmox API connection settings.\n\nInputs:\n  - id: Optional short label preferred in logs and admin UI (falls back to url)\n  - url: Base URL, e.g. https://pve1.lan:8006\n  - token_id: Full token id USER@REALM!TOKENID (or token name only with user)\n  - token_secret: Token secret UUID\n  - user / password: Optional ticket-auth fallback when token is absent\n  - verify_tls: Verify HTTPS certificates (default True)\n  - tls_ca: Optional CA bundle path\n  - tls_server_name: SNI / expected cert hostname (aliases: tls_name, server_name)\n  - use_ipv4 / use_ipv6: Optional host IP overrides for all guests\n  - ttl: Optional TTL override for this endpoint\n  - suffix: Optional DNS suffix override\n  - reload_interval_second: Optional per-endpoint poll override (None = inherit plugin)\n\nOutputs:\n  - ProxmoxEndpointConfig instance.",
               "properties": {
+                "id": {
+                  "anyOf": [
+                    {
+                      "description": "Type: string.",
+                      "type": "string"
+                    },
+                    {
+                      "description": "Type: null.",
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Types: string, null.",
+                  "title": "Id"
+                },
                 "password": {
                   "anyOf": [
                     {
@@ -4921,7 +4936,7 @@
             }
           },
           "additionalProperties": true,
-          "description": "Brief: Typed configuration for UnifiHosts.\n\nInputs:\n  - endpoints: UniFi API endpoints (failover order).\n  - ttl / reload_interval_second: Defaults for answers and polling.\n  - include_clients / include_devices: Resource kinds to publish (bool shortcuts).\n  - include_kinds / exclude_kinds: client/device kind filters (overrides bools when set).\n  - include_types / exclude_types: Client connection types (wired, wireless, vpn, \u2026).\n  - device_states / include_states / exclude_states: Device (and optional client) state filters.\n  - site_ids / site_names / exclude_site_*: Site filters after listing sites.\n  - include_names / exclude_names: DHCP/display name globs (case-insensitive).\n  - include_macs / exclude_macs: MAC allow/block (colon-insensitive).\n  - include_networks / exclude_networks: Network name or id filters.\n  - include_vlans / exclude_vlans: VLAN id filters (matched via networks inventory).\n  - filter: Optional server-side Integration filter DSL string.\n  - publish_mac: Publish host-<mac> aliases when true.\n  - include_cidrs / exclude_cidrs / address_limit: Address filters.\n  - discovery / expose_txt_in_additional / suffix: Shared DynamicHosts options.\n\nOutputs:\n  - UnifiHostsConfig instance.",
+          "description": "Brief: Typed configuration for UnifiHosts.\n\nInputs:\n  - endpoints: UniFi API endpoints (failover order).\n  - ttl / reload_interval_second: Defaults for answers and polling.\n  - include_clients / include_devices: Resource kinds to publish (bool shortcuts).\n  - include_kinds / exclude_kinds: client/device kind filters (overrides bools when set).\n  - include_types / exclude_types: Client connection types (wired, wireless, vpn, \u2026).\n  - device_states / include_states / exclude_states: Device (and optional client) state filters.\n  - site_ids / site_names / exclude_site_*: Site filters after listing sites.\n  - include_names / exclude_names: DHCP/display name globs (case-insensitive).\n  - include_macs / exclude_macs: MAC allow/block (colon-insensitive).\n  - include_networks / exclude_networks: Network name or id filters.\n  - include_vlans / exclude_vlans: VLAN id filters (matched via networks inventory).\n  - filter: Optional server-side Integration filter DSL string.\n  - publish_mac: Publish host-<mac> aliases when true.\n  - strip_mac_suffix: Drop trailing full/partial MAC tails from names (default True).\n  - include_cidrs / exclude_cidrs / address_limit: Address filters.\n  - discovery / expose_txt_in_additional / suffix: Shared DynamicHosts options.\n\nOutputs:\n  - UnifiHostsConfig instance.",
           "properties": {
             "address_limit": {
               "default": 0,
@@ -5196,6 +5211,12 @@
               },
               "title": "Site Names",
               "type": "array"
+            },
+            "strip_mac_suffix": {
+              "default": true,
+              "description": "Type: boolean. Default: true.",
+              "title": "Strip Mac Suffix",
+              "type": "boolean"
             },
             "suffix": {
               "anyOf": [
@@ -7716,7 +7737,7 @@
           "title": "Id"
         },
         "module": {
-          "description": "Secrets backend alias or dotted import path (for example 'file', 'inline', 'mysql', 'mariadb').",
+          "description": "Secrets backend alias or dotted import path (for example 'file', 'inline', 'json', 'mysql', 'mariadb').",
           "title": "Module",
           "type": "string"
         },
@@ -9778,7 +9799,7 @@
         },
         "type": {
           "default": null,
-          "description": "Anchor kind; inferred from public_key vs digest when omitted.",
+          "description": "Anchor type; inferred from public_key vs digest when omitted.",
           "enum": [
             "dnskey",
             "ds",
@@ -13003,8 +13024,23 @@
         "config_schema": {
           "$defs": {
             "ProxmoxEndpointConfig": {
-              "description": "Brief: Per-endpoint Proxmox API connection settings.\n\nInputs:\n  - url: Base URL, e.g. https://pve1.lan:8006\n  - token_id: Full token id USER@REALM!TOKENID (or token name only with user)\n  - token_secret: Token secret UUID\n  - user / password: Optional ticket-auth fallback when token is absent\n  - verify_tls: Verify HTTPS certificates (default True)\n  - tls_ca: Optional CA bundle path\n  - tls_server_name: SNI / expected cert hostname (aliases: tls_name, server_name)\n  - use_ipv4 / use_ipv6: Optional host IP overrides for all guests\n  - ttl: Optional TTL override for this endpoint\n  - suffix: Optional DNS suffix override\n  - reload_interval_second: Optional per-endpoint poll override (None = inherit plugin)\n\nOutputs:\n  - ProxmoxEndpointConfig instance.",
+              "description": "Brief: Per-endpoint Proxmox API connection settings.\n\nInputs:\n  - id: Optional short label preferred in logs and admin UI (falls back to url)\n  - url: Base URL, e.g. https://pve1.lan:8006\n  - token_id: Full token id USER@REALM!TOKENID (or token name only with user)\n  - token_secret: Token secret UUID\n  - user / password: Optional ticket-auth fallback when token is absent\n  - verify_tls: Verify HTTPS certificates (default True)\n  - tls_ca: Optional CA bundle path\n  - tls_server_name: SNI / expected cert hostname (aliases: tls_name, server_name)\n  - use_ipv4 / use_ipv6: Optional host IP overrides for all guests\n  - ttl: Optional TTL override for this endpoint\n  - suffix: Optional DNS suffix override\n  - reload_interval_second: Optional per-endpoint poll override (None = inherit plugin)\n\nOutputs:\n  - ProxmoxEndpointConfig instance.",
               "properties": {
+                "id": {
+                  "anyOf": [
+                    {
+                      "description": "Type: string.",
+                      "type": "string"
+                    },
+                    {
+                      "description": "Type: null.",
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Types: string, null.",
+                  "title": "Id"
+                },
                 "password": {
                   "anyOf": [
                     {
@@ -14015,7 +14051,7 @@
             }
           },
           "additionalProperties": true,
-          "description": "Brief: Typed configuration for UnifiHosts.\n\nInputs:\n  - endpoints: UniFi API endpoints (failover order).\n  - ttl / reload_interval_second: Defaults for answers and polling.\n  - include_clients / include_devices: Resource kinds to publish (bool shortcuts).\n  - include_kinds / exclude_kinds: client/device kind filters (overrides bools when set).\n  - include_types / exclude_types: Client connection types (wired, wireless, vpn, \u2026).\n  - device_states / include_states / exclude_states: Device (and optional client) state filters.\n  - site_ids / site_names / exclude_site_*: Site filters after listing sites.\n  - include_names / exclude_names: DHCP/display name globs (case-insensitive).\n  - include_macs / exclude_macs: MAC allow/block (colon-insensitive).\n  - include_networks / exclude_networks: Network name or id filters.\n  - include_vlans / exclude_vlans: VLAN id filters (matched via networks inventory).\n  - filter: Optional server-side Integration filter DSL string.\n  - publish_mac: Publish host-<mac> aliases when true.\n  - include_cidrs / exclude_cidrs / address_limit: Address filters.\n  - discovery / expose_txt_in_additional / suffix: Shared DynamicHosts options.\n\nOutputs:\n  - UnifiHostsConfig instance.",
+          "description": "Brief: Typed configuration for UnifiHosts.\n\nInputs:\n  - endpoints: UniFi API endpoints (failover order).\n  - ttl / reload_interval_second: Defaults for answers and polling.\n  - include_clients / include_devices: Resource kinds to publish (bool shortcuts).\n  - include_kinds / exclude_kinds: client/device kind filters (overrides bools when set).\n  - include_types / exclude_types: Client connection types (wired, wireless, vpn, \u2026).\n  - device_states / include_states / exclude_states: Device (and optional client) state filters.\n  - site_ids / site_names / exclude_site_*: Site filters after listing sites.\n  - include_names / exclude_names: DHCP/display name globs (case-insensitive).\n  - include_macs / exclude_macs: MAC allow/block (colon-insensitive).\n  - include_networks / exclude_networks: Network name or id filters.\n  - include_vlans / exclude_vlans: VLAN id filters (matched via networks inventory).\n  - filter: Optional server-side Integration filter DSL string.\n  - publish_mac: Publish host-<mac> aliases when true.\n  - strip_mac_suffix: Drop trailing full/partial MAC tails from names (default True).\n  - include_cidrs / exclude_cidrs / address_limit: Address filters.\n  - discovery / expose_txt_in_additional / suffix: Shared DynamicHosts options.\n\nOutputs:\n  - UnifiHostsConfig instance.",
           "properties": {
             "address_limit": {
               "default": 0,
@@ -14290,6 +14326,12 @@
               },
               "title": "Site Names",
               "type": "array"
+            },
+            "strip_mac_suffix": {
+              "default": true,
+              "description": "Type: boolean. Default: true.",
+              "title": "Strip Mac Suffix",
+              "type": "boolean"
             },
             "suffix": {
               "anyOf": [
@@ -18229,7 +18271,7 @@
                     "title": "Id"
                   },
                   "module": {
-                    "description": "Secrets backend alias or dotted import path (for example 'file', 'inline', 'mysql', 'mariadb').",
+                    "description": "Secrets backend alias or dotted import path (for example 'file', 'inline', 'json', 'mysql', 'mariadb').",
                     "title": "Module",
                     "type": "string"
                   },
@@ -19563,7 +19605,7 @@
                       },
                       "type": {
                         "default": null,
-                        "description": "Anchor kind; inferred from public_key vs digest when omitted.",
+                        "description": "Anchor type; inferred from public_key vs digest when omitted.",
                         "enum": [
                           "dnskey",
                           "ds",
