@@ -8,7 +8,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from .plugins.setup import run_shutdown_plugins
+from .plugins.setup import run_shutdown_plugins, uninstall_plugin_dns_runtime
 from .servers.runtime_state import RuntimeState
 
 
@@ -447,6 +447,10 @@ def _teardown_main_process(
     # helper and must not abort process shutdown.
     _shutdown = shutdown_plugins or run_shutdown_plugins
     _shutdown([cache_plugin, stats_persistence_store, *plugins])
+    try:
+        uninstall_plugin_dns_runtime()
+    except Exception:
+        logger.debug("Failed uninstalling plugin-first DNS runtime", exc_info=True)
 
     # Close secrets backends after plugins so consumers finish first.
     try:

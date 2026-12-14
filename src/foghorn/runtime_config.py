@@ -47,7 +47,7 @@ from .config.config_parser import (
     normalize_upstream_config,
     parse_config_file,
 )
-from .plugins.setup import run_setup_plugins
+from .plugins.setup import install_plugin_dns_runtime, run_setup_plugins
 from .utils.exception_logging import warn_suppressed_exception
 
 logger = logging.getLogger("foghorn.runtime_config")
@@ -1262,6 +1262,15 @@ def _build_snapshot(
         timeout_ms=timeout_ms,
         resolver_mode=resolver_mode,
         upstream_max_concurrent=upstream_max_concurrent,
+    )
+    install_plugin_dns_runtime(
+        plugins=plugins,
+        upstreams=list(upstream_addrs or []) + list(upstream_backup_addrs or []),
+        timeout_ms=int(timeout_ms),
+        resolver_mode=str(resolver_mode or "forward"),
+        upstream_max_concurrent=max(1, int(upstream_max_concurrent or 1)),
+        fallback_to_system=True,
+        logger_obj=logger,
     )
 
     # DNSSEC / EDNS

@@ -68,7 +68,7 @@ from .main_lifecycle_helpers import (
 from .plugins.querylog import BaseStatsStore, load_stats_store_backend
 from .plugins.resolve.base import BasePlugin
 from .plugins.setup import (
-    _SetupDNSResolverContext,
+    install_plugin_dns_runtime,
     run_setup_plugins,
     run_shutdown_plugins,  # re-exported for tests/callers
 )
@@ -349,39 +349,26 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("Plugin setup failed: %s", e)
         return 1
 
-    setup_dns_providers = [
-        plugin
-        for plugin in (plugins or [])
-        if bool(getattr(plugin, "setup_provides_dns", False))
-    ]
+    # Keep plugin-first DNS active for outbound HTTP (reload loops, stats, etc.)
+    # after setup completes. Temporary setup contexts only cover setup().
+    install_plugin_dns_runtime(
+        plugins=plugins,
+        upstreams=list(upstreams or []) + list(upstream_backups or []),
+        timeout_ms=int(timeout_ms),
+        resolver_mode=str(resolver_mode or "forward"),
+        upstream_max_concurrent=max(1, int(upstream_max_concurrent or 1)),
+        fallback_to_system=True,
+        logger_obj=logger,
+    )
     try:
-        if setup_dns_providers:
-            with _SetupDNSResolverContext(
-                providers=setup_dns_providers,
-                upstreams=list(upstreams or []) + list(upstream_backups or []),
-                timeout_ms=int(timeout_ms),
-                resolver_mode=str(resolver_mode or "forward"),
-                upstream_max_concurrent=max(1, int(upstream_max_concurrent or 1)),
-                fallback_to_system=True,
-                logger_obj=logger,
-            ):
-                stats_collector, stats_reporter, stats_persistence_store = (
-                    _initialize_statistics_subsystem(
-                        cfg=cfg,
-                        logging_cfg=logging_cfg,
-                        args=args,
-                        logger=logger,
-                    )
-                )
-        else:
-            stats_collector, stats_reporter, stats_persistence_store = (
-                _initialize_statistics_subsystem(
-                    cfg=cfg,
-                    logging_cfg=logging_cfg,
-                    args=args,
-                    logger=logger,
-                )
+        stats_collector, stats_reporter, stats_persistence_store = (
+            _initialize_statistics_subsystem(
+                cfg=cfg,
+                logging_cfg=logging_cfg,
+                args=args,
+                logger=logger,
             )
+        )
     except BackendUnavailableError as exc:
         logger.critical("Startup aborted: %s", exc)
         return 1

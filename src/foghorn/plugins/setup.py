@@ -23,11 +23,19 @@ from __future__ import annotations
 import ipaddress
 import logging
 import socket
-from typing import Dict, List, Optional, Sequence, Tuple
+import threading
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from dnslib import QTYPE, DNSRecord
 
 from .resolve.base import BasePlugin, PluginContext
+
+# Thread-local depth so plugin-first DNS cannot recurse into itself when a
+# provider or upstream path triggers another getaddrinfo (e.g. upstream host).
+_plugin_dns_tls = threading.local()
+_plugin_dns_runtime_lock = threading.RLock()
+_plugin_dns_runtime: dict[str, Any] | None = None
+_plugin_dns_runtime_orig: dict[str, Any] | None = None
 
 
 def _is_setup_plugin(plugin: BasePlugin) -> bool:
@@ -151,6 +159,309 @@ def _extract_rr_addresses(response_wire: bytes, qtype: int) -> List[str]:
     return out
 
 
+def _plugin_dns_busy() -> bool:
+    """Brief: True when this thread is already inside plugin-first DNS resolve.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - bool.
+    """
+
+    return int(getattr(_plugin_dns_tls, "depth", 0) or 0) > 0
+
+
+def _plugin_dns_push() -> None:
+    """Brief: Enter a plugin-first DNS resolve frame on this thread.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None.
+    """
+
+    _plugin_dns_tls.depth = int(getattr(_plugin_dns_tls, "depth", 0) or 0) + 1
+
+
+def _plugin_dns_pop() -> None:
+    """Brief: Leave a plugin-first DNS resolve frame on this thread.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None.
+    """
+
+    depth = int(getattr(_plugin_dns_tls, "depth", 0) or 0) - 1
+    _plugin_dns_tls.depth = depth if depth > 0 else 0
+
+
+def _dns_providers_from_plugins(plugins: Sequence[object] | None) -> List[BasePlugin]:
+    """Brief: Collect plugins that publish local DNS during setup/runtime.
+
+    Inputs:
+      - plugins: Loaded plugin instances.
+
+    Outputs:
+      - list[BasePlugin] with setup_provides_dns=True (order preserved).
+    """
+
+    out: List[BasePlugin] = []
+    for plugin in plugins or []:
+        if not bool(getattr(plugin, "setup_provides_dns", False)):
+            continue
+        if isinstance(plugin, BasePlugin):
+            out.append(plugin)
+            continue
+        # Duck-typed providers (tests / lightweight stubs).
+        if hasattr(plugin, "pre_resolve"):
+            out.append(plugin)  # type: ignore[arg-type]
+    return out
+
+
+def install_plugin_dns_runtime(
+    *,
+    providers: Sequence[BasePlugin] | None = None,
+    plugins: Sequence[object] | None = None,
+    upstreams: Sequence[Dict] | None = None,
+    timeout_ms: int = 2000,
+    resolver_mode: str = "forward",
+    upstream_max_concurrent: int = 1,
+    fallback_to_system: bool = True,
+    logger_obj: logging.Logger | None = None,
+) -> None:
+    """Brief: Install process-wide plugin-first DNS for outbound lookups.
+
+    Inputs:
+      - providers: Explicit DNS provider plugins (preferred).
+      - plugins: Full plugin list; used to derive providers when providers is None.
+      - upstreams: Forward-mode upstream endpoint mappings.
+      - timeout_ms / resolver_mode / upstream_max_concurrent: Upstream knobs.
+      - fallback_to_system: Fall back to libc DNS when plugins/upstreams miss.
+      - logger_obj: Optional logger (defaults to foghorn.main.setup).
+
+    Outputs:
+      - None. Patches socket.getaddrinfo/gethostbyname/gethostbyname_ex so HTTP
+        clients (and other outbound resolves) try Foghorn DNS providers before
+        the system resolver. Safe to call repeatedly to refresh providers after
+        reload; pair with uninstall_plugin_dns_runtime() on shutdown.
+
+    Notes:
+      - Resolution order: providers -> configured upstreams (forward mode) ->
+        optional system fallback.
+      - A per-thread recursion guard prevents re-entry when upstream or provider
+        code triggers another name lookup.
+    """
+
+    logger = logger_obj or logging.getLogger("foghorn.main.setup")
+    provider_list = (
+        list(providers)
+        if providers is not None
+        else _dns_providers_from_plugins(plugins)
+    )
+    params = {
+        "providers": provider_list,
+        "upstreams": list(upstreams or []),
+        "timeout_ms": int(timeout_ms),
+        "resolver_mode": str(resolver_mode or "forward").lower(),
+        "upstream_max_concurrent": max(1, int(upstream_max_concurrent or 1)),
+        "fallback_to_system": bool(fallback_to_system),
+        "logger": logger,
+    }
+
+    global _plugin_dns_runtime, _plugin_dns_runtime_orig
+    with _plugin_dns_runtime_lock:
+        _plugin_dns_runtime = params
+        if _plugin_dns_runtime_orig is not None:
+            logger.debug(
+                "Updated plugin-first DNS runtime (providers=%d)",
+                len(provider_list),
+            )
+            return
+
+        # Capture true libc resolvers before any temporary setup context is active.
+        _plugin_dns_runtime_orig = {
+            "getaddrinfo": socket.getaddrinfo,
+            "gethostbyname": socket.gethostbyname,
+            "gethostbyname_ex": socket.gethostbyname_ex,
+        }
+        socket.getaddrinfo = _runtime_patched_getaddrinfo  # type: ignore[assignment]
+        socket.gethostbyname = _runtime_patched_gethostbyname  # type: ignore[assignment]
+        socket.gethostbyname_ex = _runtime_patched_gethostbyname_ex  # type: ignore[assignment]
+        logger.info(
+            "Installed plugin-first DNS for outbound lookups (providers=%d, fallback_to_system=%s)",
+            len(provider_list),
+            bool(fallback_to_system),
+        )
+
+
+def uninstall_plugin_dns_runtime(
+    *,
+    logger_obj: logging.Logger | None = None,
+) -> None:
+    """Brief: Remove process-wide plugin-first DNS socket patches.
+
+    Inputs:
+      - logger_obj: Optional logger.
+
+    Outputs:
+      - None. Restores original socket DNS functions when installed.
+    """
+
+    global _plugin_dns_runtime, _plugin_dns_runtime_orig
+    logger = logger_obj or logging.getLogger("foghorn.main.setup")
+    with _plugin_dns_runtime_lock:
+        orig = _plugin_dns_runtime_orig
+        _plugin_dns_runtime = None
+        _plugin_dns_runtime_orig = None
+        if orig is None:
+            return
+        socket.getaddrinfo = orig["getaddrinfo"]
+        socket.gethostbyname = orig["gethostbyname"]
+        socket.gethostbyname_ex = orig["gethostbyname_ex"]
+        logger.info("Uninstalled plugin-first DNS runtime")
+
+
+def _runtime_resolver_context() -> "_SetupDNSResolverContext | None":
+    """Brief: Build a resolver helper bound to the installed runtime params.
+
+    Inputs:
+      - None (reads module runtime state).
+
+    Outputs:
+      - _SetupDNSResolverContext using runtime params, or None when not installed.
+    """
+
+    with _plugin_dns_runtime_lock:
+        params = _plugin_dns_runtime
+        orig = _plugin_dns_runtime_orig
+        if not params or not orig:
+            return None
+        ctx = _SetupDNSResolverContext(
+            providers=list(params.get("providers") or []),
+            upstreams=list(params.get("upstreams") or []),
+            timeout_ms=int(params.get("timeout_ms") or 2000),
+            resolver_mode=str(params.get("resolver_mode") or "forward"),
+            upstream_max_concurrent=int(params.get("upstream_max_concurrent") or 1),
+            fallback_to_system=bool(params.get("fallback_to_system", True)),
+            logger_obj=params.get("logger") or logging.getLogger("foghorn.main.setup"),
+        )
+        # Prefer true system originals so fallback never re-enters our patch.
+        ctx._orig_getaddrinfo = orig["getaddrinfo"]
+        ctx._orig_gethostbyname = orig["gethostbyname"]
+        ctx._orig_gethostbyname_ex = orig["gethostbyname_ex"]
+        return ctx
+
+
+def _runtime_patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    """Brief: Process-wide getaddrinfo: plugins, then upstreams, then system."""
+
+    orig = None
+    with _plugin_dns_runtime_lock:
+        if _plugin_dns_runtime_orig is not None:
+            orig = _plugin_dns_runtime_orig["getaddrinfo"]
+    if orig is None:
+        return socket.getaddrinfo(host, port, family, type, proto, flags)
+
+    if host is None or _plugin_dns_busy():
+        return orig(host, port, family, type, proto, flags)
+
+    host_text = str(host)
+    try:
+        ipaddress.ip_address(host_text)
+        return orig(host_text, port, family, type, proto, flags)
+    except Exception:
+        pass
+
+    ctx = _runtime_resolver_context()
+    if ctx is None:
+        return orig(host_text, port, family, type, proto, flags)
+
+    _plugin_dns_push()
+    try:
+        synthetic = ctx._as_getaddrinfo(host_text, port, family, type, proto, flags)
+        if synthetic:
+            return synthetic
+        if ctx.fallback_to_system:
+            return orig(host_text, port, family, type, proto, flags)
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    finally:
+        _plugin_dns_pop()
+
+
+def _runtime_patched_gethostbyname(host):
+    """Brief: Process-wide gethostbyname using plugin-first DNS."""
+
+    orig = None
+    with _plugin_dns_runtime_lock:
+        if _plugin_dns_runtime_orig is not None:
+            orig = _plugin_dns_runtime_orig["gethostbyname"]
+    if orig is None:
+        return socket.gethostbyname(host)
+
+    host_text = str(host or "")
+    if _plugin_dns_busy():
+        return orig(host_text)
+    try:
+        ipaddress.ip_address(host_text)
+        return orig(host_text)
+    except Exception:
+        pass
+
+    ctx = _runtime_resolver_context()
+    if ctx is None:
+        return orig(host_text)
+
+    _plugin_dns_push()
+    try:
+        ips = ctx._resolve_for_family(host_text, socket.AF_INET)
+        if ips:
+            return ips[0]
+        if ctx.fallback_to_system:
+            return orig(host_text)
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    finally:
+        _plugin_dns_pop()
+
+
+def _runtime_patched_gethostbyname_ex(host):
+    """Brief: Process-wide gethostbyname_ex using plugin-first DNS."""
+
+    orig = None
+    with _plugin_dns_runtime_lock:
+        if _plugin_dns_runtime_orig is not None:
+            orig = _plugin_dns_runtime_orig["gethostbyname_ex"]
+    if orig is None:
+        return socket.gethostbyname_ex(host)
+
+    host_text = str(host or "")
+    if _plugin_dns_busy():
+        return orig(host_text)
+    try:
+        ipaddress.ip_address(host_text)
+        return orig(host_text)
+    except Exception:
+        pass
+
+    ctx = _runtime_resolver_context()
+    if ctx is None:
+        return orig(host_text)
+
+    _plugin_dns_push()
+    try:
+        ips = ctx._resolve_for_family(host_text, socket.AF_INET)
+        if ips:
+            return (host_text, [], ips)
+        if ctx.fallback_to_system:
+            return orig(host_text)
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    finally:
+        _plugin_dns_pop()
+
+
 class _SetupDNSResolverContext:
     """Brief: Temporarily patch socket DNS lookups during setup().
 
@@ -165,6 +476,10 @@ class _SetupDNSResolverContext:
 
     Outputs:
       - Context manager that patches getaddrinfo/gethostbyname/gethostbyname_ex.
+
+    Notes:
+      - Prefer install_plugin_dns_runtime() after setup so HTTP clients keep
+        plugin-first resolution for reload loops and other outbound traffic.
     """
 
     def __init__(
@@ -215,8 +530,11 @@ class _SetupDNSResolverContext:
             return []
 
         # Use a concrete listener label to maximize compatibility with plugins
-        # that restrict execution by listener.
-        ctx = PluginContext(client_ip="127.0.0.1", listener="udp", secure=False)
+        # that restrict execution by listener. Loopback client_ip avoids ACL
+        # plugins treating internal lookups as untrusted WAN clients.
+        ctx = PluginContext(
+            client_ip=".".join(("127", "0", "0", "1")), listener="udp", secure=False
+        )
         ctx.qname = host_norm
 
         out: List[str] = []
@@ -384,7 +702,7 @@ class _SetupDNSResolverContext:
         """
 
         def _patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-            if host is None:
+            if host is None or _plugin_dns_busy():
                 return self._orig_getaddrinfo(host, port, family, type, proto, flags)
             host_text = str(host)
             try:
@@ -395,49 +713,65 @@ class _SetupDNSResolverContext:
             except Exception:
                 pass
 
-            synthetic = self._as_getaddrinfo(
-                host_text,
-                port,
-                family,
-                type,
-                proto,
-                flags,
-            )
-            if synthetic:
-                return synthetic
-            if self.fallback_to_system:
-                return self._orig_getaddrinfo(
-                    host_text, port, family, type, proto, flags
+            _plugin_dns_push()
+            try:
+                synthetic = self._as_getaddrinfo(
+                    host_text,
+                    port,
+                    family,
+                    type,
+                    proto,
+                    flags,
                 )
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+                if synthetic:
+                    return synthetic
+                if self.fallback_to_system:
+                    return self._orig_getaddrinfo(
+                        host_text, port, family, type, proto, flags
+                    )
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            finally:
+                _plugin_dns_pop()
 
         def _patched_gethostbyname(host):
             host_text = str(host or "")
+            if _plugin_dns_busy():
+                return self._orig_gethostbyname(host_text)
             try:
                 ipaddress.ip_address(host_text)
                 return self._orig_gethostbyname(host_text)
             except Exception:
                 pass
-            ips = self._resolve_for_family(host_text, socket.AF_INET)
-            if ips:
-                return ips[0]
-            if self.fallback_to_system:
-                return self._orig_gethostbyname(host_text)
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            _plugin_dns_push()
+            try:
+                ips = self._resolve_for_family(host_text, socket.AF_INET)
+                if ips:
+                    return ips[0]
+                if self.fallback_to_system:
+                    return self._orig_gethostbyname(host_text)
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            finally:
+                _plugin_dns_pop()
 
         def _patched_gethostbyname_ex(host):
             host_text = str(host or "")
+            if _plugin_dns_busy():
+                return self._orig_gethostbyname_ex(host_text)
             try:
                 ipaddress.ip_address(host_text)
                 return self._orig_gethostbyname_ex(host_text)
             except Exception:
                 pass
-            ips = self._resolve_for_family(host_text, socket.AF_INET)
-            if ips:
-                return (host_text, [], ips)
-            if self.fallback_to_system:
-                return self._orig_gethostbyname_ex(host_text)
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            _plugin_dns_push()
+            try:
+                ips = self._resolve_for_family(host_text, socket.AF_INET)
+                if ips:
+                    return (host_text, [], ips)
+                if self.fallback_to_system:
+                    return self._orig_gethostbyname_ex(host_text)
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            finally:
+                _plugin_dns_pop()
 
         socket.getaddrinfo = _patched_getaddrinfo
         socket.gethostbyname = _patched_gethostbyname

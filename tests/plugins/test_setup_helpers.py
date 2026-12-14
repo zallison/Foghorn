@@ -506,3 +506,127 @@ def test_run_setup_plugins_failure_paths() -> None:
 
     setup_mod.run_setup_plugins([_BadContinue(), _Good()])
     assert calls == ["good"]
+
+
+def test_install_plugin_dns_runtime_uses_providers_then_system(monkeypatch) -> None:
+    """Brief: Runtime plugin-first DNS prefers providers and restores on uninstall.
+
+    Inputs:
+      - Provider that answers one name; system fallback for others.
+
+    Outputs:
+      - None; asserts provider hit, system fallback, and clean uninstall.
+    """
+
+    original_getaddrinfo = socket.getaddrinfo
+    original_gethostbyname = socket.gethostbyname
+    original_gethostbyname_ex = socket.gethostbyname_ex
+
+    answer_ip = ".".join(("10", "9", "8", "7"))
+    wire = _make_override_wire("lemur.zaa", int(QTYPE.A), answer_ip)
+
+    class _Provider:
+        def pre_resolve(self, qname: str, qtype: int, *_args: Any, **_kwargs: Any):
+            if str(qname).rstrip(".").lower() == "lemur.zaa" and int(qtype) == int(
+                QTYPE.A
+            ):
+                return _Decision("override", response=wire)
+            return None
+
+    system_calls: list[str] = []
+
+    def _system_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        system_calls.append(str(host))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (str(host), port))]
+
+    def _system_gethostbyname(host):
+        system_calls.append(f"byname:{host}")
+        return f"sys-{host}"
+
+    def _system_gethostbyname_ex(host):
+        system_calls.append(f"byname_ex:{host}")
+        return (str(host), [], [f"sys-{host}"])
+
+    try:
+        setup_mod.uninstall_plugin_dns_runtime()
+        socket.getaddrinfo = _system_getaddrinfo  # type: ignore[assignment]
+        socket.gethostbyname = _system_gethostbyname  # type: ignore[assignment]
+        socket.gethostbyname_ex = _system_gethostbyname_ex  # type: ignore[assignment]
+
+        setup_mod.install_plugin_dns_runtime(
+            providers=[_Provider()],  # type: ignore[list-item]
+            upstreams=[],
+            timeout_ms=500,
+            resolver_mode="forward",
+            upstream_max_concurrent=1,
+            fallback_to_system=True,
+            logger_obj=logging.getLogger("tests.setup.runtime"),
+        )
+
+        infos = socket.getaddrinfo("lemur.zaa", 8006)
+        assert infos
+        assert infos[0][4][0] == answer_ip
+        assert "lemur.zaa" not in system_calls
+
+        assert socket.gethostbyname("other.example") == "sys-other.example"
+        assert any(c.endswith("other.example") for c in system_calls)
+
+        setup_mod.uninstall_plugin_dns_runtime()
+        assert socket.getaddrinfo is _system_getaddrinfo
+        assert socket.gethostbyname("after") == "sys-after"
+    finally:
+        setup_mod.uninstall_plugin_dns_runtime()
+        socket.getaddrinfo = original_getaddrinfo
+        socket.gethostbyname = original_gethostbyname
+        socket.gethostbyname_ex = original_gethostbyname_ex
+
+
+def test_plugin_dns_runtime_recursion_guard(monkeypatch) -> None:
+    """Brief: Nested getaddrinfo during provider resolve uses system originals.
+
+    Inputs:
+      - Provider whose pre_resolve triggers getaddrinfo on another hostname.
+
+    Outputs:
+      - None; asserts no recursion hang and system path is used for nested lookup.
+    """
+
+    original_getaddrinfo = socket.getaddrinfo
+    original_gethostbyname = socket.gethostbyname
+    original_gethostbyname_ex = socket.gethostbyname_ex
+    nested: list[str] = []
+    primary_ip = ".".join(("10", "1", "2", "3"))
+
+    def _system_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        nested.append(str(host))
+        # Echo host so NUMERICHOST conversions of provider IPs stay correct.
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (str(host), port))]
+
+    class _Provider:
+        def pre_resolve(self, qname: str, qtype: int, *_args: Any, **_kwargs: Any):
+            socket.getaddrinfo("nested.example", 53)
+            wire = _make_override_wire(str(qname), int(qtype), primary_ip)
+            return _Decision("override", response=wire)
+
+    try:
+        setup_mod.uninstall_plugin_dns_runtime()
+        socket.getaddrinfo = _system_getaddrinfo  # type: ignore[assignment]
+        socket.gethostbyname = original_gethostbyname
+        socket.gethostbyname_ex = original_gethostbyname_ex
+        setup_mod.install_plugin_dns_runtime(
+            providers=[_Provider()],  # type: ignore[list-item]
+            upstreams=[],
+            timeout_ms=500,
+            resolver_mode="forward",
+            upstream_max_concurrent=1,
+            fallback_to_system=True,
+            logger_obj=logging.getLogger("tests.setup.runtime"),
+        )
+        infos = socket.getaddrinfo("primary.example", 443)
+        assert infos[0][4][0] == primary_ip
+        assert "nested.example" in nested
+    finally:
+        setup_mod.uninstall_plugin_dns_runtime()
+        socket.getaddrinfo = original_getaddrinfo
+        socket.gethostbyname = original_gethostbyname
+        socket.gethostbyname_ex = original_gethostbyname_ex

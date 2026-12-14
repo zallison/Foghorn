@@ -98,6 +98,7 @@ All notable changes to this project will be documented in this file.
 - DNSSEC validation tests reshaped around cached DNSKEY/DS and trust-anchor matching paths.
 
 ### Fixed
+- Outbound HTTP/DNS from plugins keeps plugin-first resolution after setup (ZoneRecords/EtcHosts/etc. before system resolv) so reload loops can resolve endpoint hostnames like lemur.zaa without relying on container /etc/hosts; recursion-safe and uninstalled on shutdown.
 - Logging file handlers enforce containment under `server.data_root` via `enforce_data_root_path` (applied before logging init in main).
 - `foghorn config validate` / CLI validate action exits 1 on parse/IO/schema failure (prints FAILED detail on stderr).
 - TLS private key and file-secrets chmod to 0o600 failures are logged with the exception instead of bare/unhelpful paths.
