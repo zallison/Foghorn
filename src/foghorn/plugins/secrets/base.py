@@ -1,8 +1,7 @@
 """Abstract base for secrets backends.
 
 Brief:
-  Defines SecretRecord types and the SecretsStore interface used by file,
-  inline, MySQL, and future secret backends. Concrete stores are discovered via
+  Defines SecretRecord types and the SecretsStore interface used by file, inline, json, MySQL, and related secret backends. Concrete stores are discovered via
   registry aliases (same pattern as cache/querylog plugins).
 
 Inputs:
@@ -19,6 +18,63 @@ from dataclasses import dataclass, field
 from typing import Any
 
 SECRET_TYPES = frozenset({"tls", "tsig", "token", "dnssec", "gnupg"})
+
+# Catalog identity fields stripped from gnupg/unknown-type meta.
+SECRET_IDENTITY_KEYS = frozenset({"id", "name", "kind", "type", "comment"})
+
+# Secret-bearing keys never logged or stored in opaque meta.
+SECRET_FIELD_KEYS = frozenset(
+    {
+        "token",
+        "value",
+        "secret",
+        "cert_pem",
+        "key_pem",
+        "ca_pem",
+        "private_key_pem",
+        "values",
+        "value_file",
+        "token_file",
+        "secret_file",
+        "cert_file",
+        "key_file",
+        "ca_file",
+        "private_key_file",
+        "cert",
+        "key",
+        "ca",
+    }
+)
+
+
+def entry_keys_for_log(entry: dict[str, Any]) -> list[str]:
+    """Brief: Sorted entry key names safe to log (no values).
+
+    Inputs:
+      - entry: Catalog entry mapping.
+
+    Outputs:
+      - Sorted list of key names present on the entry.
+    """
+
+    return sorted(str(k) for k in entry)
+
+
+def nonsecret_entry_meta(entry: dict[str, Any]) -> dict[str, Any]:
+    """Brief: Copy entry fields safe for opaque meta storage.
+
+    Inputs:
+      - entry: Catalog entry mapping.
+
+    Outputs:
+      - dict excluding identity and secret-bearing keys.
+    """
+
+    return {
+        k: v
+        for k, v in entry.items()
+        if k not in SECRET_IDENTITY_KEYS and k not in SECRET_FIELD_KEYS
+    }
 
 
 def secret_aliases(*aliases: str):

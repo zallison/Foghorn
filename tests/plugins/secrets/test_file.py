@@ -438,7 +438,8 @@ def test_file_gnupg_meta_only_and_unknown_type(caplog):
     with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.file"):
         store2 = FileSecrets(entries=[{"id": "u2", "type": "mystery", "foo": "bar"}])
     assert "Unknown secrets type" in caplog.text
-    assert store2.get("u2").meta == {"id": "u2", "type": "mystery", "foo": "bar"}
+    # Unknown types keep non-secret meta only (identity keys stripped).
+    assert store2.get("u2").meta == {"foo": "bar"}
 
 
 def test_file_keys_dir_explicit_zones_primary_wins(tmp_path):
@@ -720,3 +721,42 @@ def test_file_reload_rebuilds_entries_and_keys_dir(tmp_path):
     assert store.get("added") is None
     assert store.get("t").cert_pem == b"CERT2"
     assert store.get("r.org-ksk").private_key_pem == b"K2"
+
+
+def test_file_missing_id_log_omits_secrets(caplog, tmp_path):
+    """Brief: Missing id/type logs key names, not path contents.
+
+    Inputs:
+      - Entry missing type with a secret_file path.
+      - caplog at WARNING.
+
+    Outputs:
+      - Warning has keys= and does not embed a fake secret string.
+    """
+
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.file"):
+        store = FileSecrets(
+            entries=[{"id": "x", "secret_file": "/tmp/super-secret-token-value"}]
+        )
+    assert store.list() == []
+    assert "super-secret-token-value" not in caplog.text
+    assert "keys=" in caplog.text
+
+
+def test_file_unknown_type_meta_strips_secrets():
+    """Brief: Unknown file entry types keep non-secret meta only.
+
+    Inputs:
+      - Entry type=mystery with comment and keyserver.
+
+    Outputs:
+      - meta has keyserver only (identity/comment stripped).
+    """
+
+    store = FileSecrets(
+        entries=[{"id": "m", "type": "mystery", "comment": "c", "keyserver": "ks"}]
+    )
+    rec = store.get("m")
+    assert rec is not None
+    assert rec.meta.get("keyserver") == "ks"
+    assert "comment" not in rec.meta

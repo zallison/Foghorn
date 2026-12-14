@@ -21,7 +21,13 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from .base import SecretRecord, SecretsStore, secret_aliases
+from .base import (
+    SecretRecord,
+    SecretsStore,
+    entry_keys_for_log,
+    nonsecret_entry_meta,
+    secret_aliases,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,15 +108,21 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-def _resolve_path(raw: object, *, base: Path | None) -> Path | None:
-    """Brief: Resolve an optional path relative to base.
+def _resolve_path(
+    raw: object, *, base: Path | None, kind: str = "file secrets path"
+) -> Path | None:
+    """Brief: Resolve an optional path relative to base, with data_root checks.
 
     Inputs:
       - raw: Path string or None.
       - base: Optional base directory.
+      - kind: Label for containment error messages.
 
     Outputs:
       - Path or None.
+
+    Raises:
+      - ValueError when the path escapes server.data_root (when configured).
     """
 
     if raw is None:
@@ -121,7 +133,14 @@ def _resolve_path(raw: object, *, base: Path | None) -> Path | None:
     candidate = Path(text).expanduser()
     if not candidate.is_absolute() and base is not None:
         candidate = (base / candidate).expanduser()
-    return candidate.resolve(strict=False)
+    resolved = candidate.resolve(strict=False)
+    try:
+        from foghorn.utils.safe_paths import enforce_data_root_path, get_data_root
+    except ImportError:  # pragma: no cover
+        return resolved
+    if get_data_root() is not None:
+        enforce_data_root_path(str(resolved), kind=kind)
+    return resolved
 
 
 def _sanitize_zone_name(zone_name: str) -> str:
@@ -217,7 +236,10 @@ class FileSecrets(SecretsStore):
                     sid or entry.get("id") or entry.get("name"),
                 )
         if not sid or not secret_type:
-            logger.warning("Ignoring secrets entry missing id/type: %r", entry)
+            logger.warning(
+                "Ignoring secrets entry missing id/type (keys=%s)",
+                entry_keys_for_log(entry),
+            )
             return
 
         _reject_inline_fields(entry, sid=sid)
@@ -296,18 +318,14 @@ class FileSecrets(SecretsStore):
 
         elif secret_type == "gnupg":
             # Reserved: accept and store opaque meta only (no secret blobs).
-            rec.meta = {
-                k: v
-                for k, v in entry.items()
-                if k not in {"id", "name", "kind", "type", "comment"}
-            }
+            rec.meta = nonsecret_entry_meta(entry)
         else:
             logger.warning(
-                "Unknown secrets type %r for id %r; storing meta only",
+                "Unknown secrets type %r for id %r; storing non-secret meta only",
                 secret_type,
                 sid,
             )
-            rec.meta = dict(entry)
+            rec.meta = nonsecret_entry_meta(entry)
 
         self._records[sid] = rec
 

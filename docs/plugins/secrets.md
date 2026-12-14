@@ -161,6 +161,47 @@ Aliases: `inline`, `config`, `embedded`, `literal`.
 - Intended for fixtures and tightly controlled environments; prefer `file` or
   `mysql` in production
 
+### `json`
+
+Aliases: `json`, `json_files`.
+
+Reads catalog files from disk in JSON, JSON Lines (`.jsonl` / `.ndjson`), or
+JSONC (`.jsonc`: `//` and `/* */` comments plus trailing commas; handled by a
+small built-in stripper, no extra dependency).
+
+- `files`: path strings, `{path|file, id|name, format}` mappings, or a
+  `{label: path-or-list-of-paths}` mapping
+- `dir`: scan a directory for `*.json` / `*.jsonl` / `*.ndjson` / `*.jsonc`
+- `root` / `base_dir`: base for relative paths
+- `format`: `auto` (default: extension, then content sniffing) | `json` |
+  `jsonl` | `jsonc`; settable per file or backend-wide
+- Document shapes: a JSON array of entries, an object with `entries` /
+  `secrets` wrapping the array, a single entry object, or a `{label: entry}`
+  mapping (the label becomes the entry id)
+- Entry fields follow the `inline` / `file` conventions:
+  - token: `token` / `value` / `secret` (or `value_file` / `token_file` /
+    `secret_file`)
+  - tsig: `secret` / `secret_file` plus `name` / `algorithm` / allow-list
+    extras
+  - tls: `cert_pem` / `key_pem` / `ca_pem`, a nested `values: {cert, key, ca}`
+    mapping, and `cert_file` / `key_file` / `ca_file` path fields
+  - dnssec: `private_key_pem` / `key_file` / `private_key_file` plus `zone` /
+    `key_type` / `algorithm`
+  - gnupg: accepted for catalog/meta only (no secret blobs)
+- Lookups use the bare entry id, or a scoped `<file>:<id>` key where `<file>`
+  is the configured label, file basename, or stem; when the same id appears in
+  more than one file, bare lookups use the last definition (a warning is
+  logged) and scoped keys keep both
+- `put()` updates the in-memory catalog only; source files are never rewritten
+  (a JSONC round-trip would destroy comments)
+- Explicit `files` entries must exist and parse (startup fails otherwise, and
+  duplicate ids within one file are an error); files discovered under `dir`
+  that fail to load are warned about and skipped
+- When `server.data_root` is set, catalog paths and every entry `*_file` path
+  must resolve under that root (same containment as logs/etc_hosts)
+- Empty/whitespace token and TSIG secret values are rejected; unknown entry
+  types keep only non-secret meta; bad entries log key names, not values
+
 ### `mysql` / `mariadb`
 
 Aliases: `mysql`, `mariadb`, `mysql_secrets`, `mariadb_secrets`.

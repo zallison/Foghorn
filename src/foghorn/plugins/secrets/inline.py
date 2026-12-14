@@ -17,7 +17,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .base import SecretRecord, SecretsStore, secret_aliases
+from .base import (
+    SecretRecord,
+    SecretsStore,
+    entry_keys_for_log,
+    nonsecret_entry_meta,
+    secret_aliases,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +148,10 @@ class InlineSecrets(SecretsStore):
                     sid or entry.get("id") or entry.get("name"),
                 )
         if not sid or not secret_type:
-            logger.warning("Ignoring secrets entry missing id/type: %r", entry)
+            logger.warning(
+                "Ignoring secrets entry missing id/type (keys=%s)",
+                entry_keys_for_log(entry),
+            )
             return
 
         _reject_file_fields(entry, sid=sid)
@@ -205,18 +214,14 @@ class InlineSecrets(SecretsStore):
 
         elif secret_type == "gnupg":
             # Reserved: accept and store opaque meta only.
-            rec.meta = {
-                k: v
-                for k, v in entry.items()
-                if k not in {"id", "name", "kind", "type", "comment"}
-            }
+            rec.meta = nonsecret_entry_meta(entry)
         else:
             logger.warning(
-                "Unknown secrets type %r for id %r; storing meta only",
+                "Unknown secrets type %r for id %r; storing non-secret meta only",
                 secret_type,
                 sid,
             )
-            rec.meta = dict(entry)
+            rec.meta = nonsecret_entry_meta(entry)
 
         self._records[sid] = rec
 

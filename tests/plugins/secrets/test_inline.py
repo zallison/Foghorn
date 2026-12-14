@@ -304,20 +304,24 @@ def test_inline_gnupg_stores_meta_only():
 
 
 def test_inline_unknown_type_stores_meta(caplog):
-    """Brief: Unknown types are warned and stored with full meta.
+    """Brief: Unknown types are warned and store non-secret meta only.
 
     Inputs:
-      - Entry with type 'mystery'.
+      - Entry with type 'mystery' and a note field.
     Outputs:
-      - Warning log; record meta equals the entry mapping.
+      - Warning log; type on record; identity keys absent from meta.
     """
 
     with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.inline"):
-        store = InlineSecrets(entries=[_entry(id="u1", type="mystery", token=None)])
+        store = InlineSecrets(
+            entries=[_entry(id="u1", type="mystery", token=None, note="keep")]
+        )
     assert "Unknown secrets type" in caplog.text
     rec = store.get("u1")
-    assert rec.meta["type"] == "mystery"
     assert rec.type == "mystery"
+    assert rec.meta.get("note") == "keep"
+    assert "type" not in rec.meta
+    assert "id" not in rec.meta
 
 
 def test_inline_get_strips_id_and_returns_copy():
@@ -425,3 +429,43 @@ def test_inline_reload_rebuilds_from_config():
     store.reload()
     assert store.get("added") is None
     assert store.get("s1") is not None
+
+
+def test_inline_missing_id_log_omits_secrets(caplog):
+    """Brief: Missing id/type logs key names, not token values.
+
+    Inputs:
+      - Entry missing type with a token value.
+      - caplog at WARNING.
+
+    Outputs:
+      - Warning has keys= and omits the token string.
+    """
+
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.inline"):
+        store = InlineSecrets(
+            entries=[{"id": "x", "token": "super-secret-token-value"}]
+        )
+    assert store.list() == []
+    assert "super-secret-token-value" not in caplog.text
+    assert "keys=" in caplog.text
+
+
+def test_inline_unknown_type_meta_strips_secrets():
+    """Brief: Unknown inline types keep non-secret meta only.
+
+    Inputs:
+      - type=mystery with token and note fields.
+
+    Outputs:
+      - meta has note only; token not in meta/record.
+    """
+
+    store = InlineSecrets(
+        entries=[{"id": "m", "type": "mystery", "token": "nope", "note": "keep"}]
+    )
+    rec = store.get("m")
+    assert rec is not None
+    assert rec.meta.get("note") == "keep"
+    assert "token" not in rec.meta
+    assert rec.token is None
