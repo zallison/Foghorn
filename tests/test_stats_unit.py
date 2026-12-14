@@ -43,6 +43,32 @@ def test_latency_histogram_add_and_summarize():
     assert s["max_ms"] >= s["avg_ms"]
 
 
+def test_latency_histogram_buckets():
+    h = LatencyHistogram()
+    # Empty histogram: every bin present with zero counts
+    eb = h.buckets()
+    assert len(eb) == 26  # 25 bins + overflow
+    assert all(b["count"] == 0 for b in eb)
+    assert eb[0]["upper_ms"] == 0.1
+    assert eb[-1]["upper_ms"] is None
+    # Samples land in the right bins, including the overflow bin
+    h.add(0.00005)  # 0.05ms -> first bin (<0.1)
+    h.add(0.0035)  # 3.5ms -> [2, 5) bin (upper_ms 5)
+    h.add(12.0)  # 12000ms -> overflow
+    b = h.buckets()
+    assert b[0] == {"upper_ms": 0.1, "count": 1}
+    assert b[5] == {"upper_ms": 5, "count": 1}
+    assert b[-1] == {"upper_ms": None, "count": 1}
+    assert sum(x["count"] for x in b) == h.count == 3
+
+
+def test_stats_latency_buckets_none_without_tracking():
+    c = StatsCollector(track_latency=False)
+    snap = c.snapshot()
+    assert snap.latency_stats is None
+    assert snap.latency_buckets is None
+
+
 def test_topk_add_export_and_prune():
     k = TopK(capacity=2, prune_factor=2)
     for _ in range(3):
@@ -96,6 +122,9 @@ def test_stats_collector_full_flow_and_reset():
     assert snap.top_clients and len(snap.top_clients) >= 1
     assert snap.top_domains and len(snap.top_domains) >= 1
     assert snap.latency_stats and snap.latency_stats["count"] == 1
+    assert snap.latency_buckets is not None
+    assert len(snap.latency_buckets) == 26
+    assert sum(x["count"] for x in snap.latency_buckets) == 1
 
     # Reset and verify cleared
     c.snapshot(reset=True)

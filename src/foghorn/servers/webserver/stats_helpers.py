@@ -130,6 +130,7 @@ def _build_stats_payload_from_snapshot(
         "top_domains": snap.top_domains,
         "latency": snap.latency_stats,
         "latency_recent": snap.latency_recent_stats,
+        "latency_buckets": getattr(snap, "latency_buckets", None),
         "system": system_info,
         "upstream_rcodes": snap.upstream_rcodes,
         "upstream_qtypes": snap.upstream_qtypes,

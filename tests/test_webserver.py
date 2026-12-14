@@ -768,6 +768,7 @@ def test_stats_and_traffic_with_collector() -> None:
     )
     collector.record_query("192.0.2.1", "example.com", "A")
     collector.record_response_rcode("NOERROR")
+    collector.record_latency(0.005)
 
     app = create_app(
         stats=collector,
@@ -782,6 +783,10 @@ def test_stats_and_traffic_with_collector() -> None:
     assert "totals" in stats_data
     assert "rcodes" in stats_data
     assert "qtypes" in stats_data
+    # Latency distribution bins ride along with the summary stats.
+    assert isinstance(stats_data.get("latency_buckets"), list)
+    assert len(stats_data["latency_buckets"]) == 26
+    assert sum(b["count"] for b in stats_data["latency_buckets"]) == 1
 
     traffic_resp = client.get("/traffic")
     assert traffic_resp.status_code == 200

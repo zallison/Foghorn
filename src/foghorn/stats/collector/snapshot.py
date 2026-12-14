@@ -424,6 +424,9 @@ class _StatsCollectorSnapshotUtils:
                 if self._latency_recent is not None
                 else None
             )
+            latency_buckets = (
+                self._latency.buckets() if self._latency is not None else None
+            )
 
             # Rate limit derived from totals
             rate_limit: Optional[Dict[str, Any]] = None
@@ -472,6 +475,7 @@ class _StatsCollectorSnapshotUtils:
                 top_domains=top_domains,
                 latency_stats=latency_stats,
                 latency_recent_stats=latency_recent_stats,
+                latency_buckets=latency_buckets,
                 upstream_rcodes=upstream_rcodes,
                 upstream_qtypes=upstream_qtypes,
                 qtype_qnames=qtype_qnames,

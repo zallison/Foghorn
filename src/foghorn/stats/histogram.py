@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 class LatencyHistogram:
@@ -135,6 +135,36 @@ class LatencyHistogram:
             "p90_ms": round(p90_ms, 2),
             "p99_ms": round(p99_ms, 2),
         }
+
+    def buckets(self) -> List[Dict[str, Any]]:
+        """
+        Per-bin counts with each bin's upper bound, for distribution charts.
+
+        Inputs:
+            None
+
+        Outputs:
+            List of dicts with keys:
+              - upper_ms: float, the bin's exclusive upper bound in milliseconds
+                (None for the overflow bin, >= 10000 ms)
+              - count: int, samples that fell in the bin
+
+        One entry per bin in ``_BINS`` plus the overflow bin, in bin order.
+        Bins with zero samples are included so consumers can draw the full
+        distribution shape.
+
+        Example:
+            >>> hist = LatencyHistogram()
+            >>> hist.add(0.0035)  # 3.5ms
+            >>> hist.buckets()[5]  # bin [2, 5) ms
+            {'upper_ms': 5, 'count': 1}
+        """
+        out: List[Dict[str, Any]] = [
+            {"upper_ms": threshold, "count": self.bins[i]}
+            for i, threshold in enumerate(self._BINS)
+        ]
+        out.append({"upper_ms": None, "count": self.bins[-1]})
+        return out
 
     def _percentile(self, p: float) -> float:
         """

@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 ### Added
+- `/api/v1/stats` and `/stats` expose `latency_buckets`: per-bin counts from the cumulative latency histogram (25 log-ms bins plus a ≥ 10 s overflow entry with `upper_ms` null), powering the admin UI latency-distribution chart; summary `latency` keys unchanged.
 - UnifiHosts `strip_mac_suffix` (default `true`): drop trailing full/partial MAC tails from UniFi client/device names before DNS labels are published (e.g. `Ryan's Laptop 00:FF` → `ryan-s-laptop`); set `false` to keep the previous MAC-in-label behavior.
 - DANE/TLSA operator guide `docs/dane-tlsa-records.md`; RFCs 6698/7671 documented as publish/serve via ZoneRecords + DNSSEC signing (Foghorn is not a DANE TLS client). ZoneRecords and DESCRIPTION note TLSA/SSHFP/OPENPGPKEY and related security RRtypes under auto/offline signing.
 - DNS query input validation (`foghorn.servers.query_validation`): Pydantic `ValidatedQuestion` rejects unsafe/overlong qnames, invalid qtypes, control characters, backslash/octal escapes, and malformed wire messages before gate/cache/upstream work.

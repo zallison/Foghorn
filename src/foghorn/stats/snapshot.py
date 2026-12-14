@@ -31,6 +31,10 @@ class StatsSnapshot:
     top_domains: Optional[List[Tuple[str, int]]]
     latency_stats: Optional[Dict[str, float]]
     latency_recent_stats: Optional[Dict[str, float]] = None
+    # Per-bin latency distribution from the cumulative histogram: each entry
+    # is {"upper_ms": float|None, "count": int}; upper_ms None is the overflow
+    # bin (>= 10000 ms). Derived at snapshot time for admin UI charts.
+    latency_buckets: Optional[List[Dict[str, Any]]] = None
     upstream_rcodes: Optional[Dict[str, Dict[str, int]]] = None
     upstream_qtypes: Optional[Dict[str, Dict[str, int]]] = None
     qtype_qnames: Optional[Dict[str, List[Tuple[str, int]]]] = None
