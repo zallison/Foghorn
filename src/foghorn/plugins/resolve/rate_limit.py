@@ -2973,16 +2973,30 @@ class RateLimit(BasePlugin):
                         },
                         {"key": "db_path", "label": "DB path"},
                         {"key": "psl_available", "label": "PSL available"},
-                    ],
-                },
-                {
-                    "id": "config",
-                    "title": "Config",
-                    "type": "table",
-                    "path": "config_items",
-                    "columns": [
-                        {"key": "key", "label": "Key"},
-                        {"key": "value", "label": "Value"},
+                        # Config-only knobs: the raw config table was dropped
+                        # as a near-duplicate of this section, so the rows it
+                        # used to carry live here (see get_http_snapshot).
+                        {
+                            "key": "active_window_max_keys",
+                            "label": "Active window max keys",
+                        },
+                        {"key": "deny_delay", "label": "Deny delay (s)"},
+                        {"key": "deny_log_first_n", "label": "Deny log first N"},
+                        {
+                            "key": "deny_log_interval_seconds",
+                            "label": "Deny log interval (s)",
+                        },
+                        {"key": "deny_response_ip4", "label": "Deny response IP v4"},
+                        {"key": "deny_response_ip6", "label": "Deny response IP v6"},
+                        {"key": "pre_priority", "label": "Pre priority"},
+                        {"key": "profile", "label": "Profile"},
+                        {"key": "psl_strict", "label": "PSL strict"},
+                        {"key": "targets", "label": "Targets"},
+                        {"key": "ttl", "label": "IP response TTL (s)"},
+                        {
+                            "key": "use_effective_target_ip",
+                            "label": "Use effective target IP",
+                        },
                     ],
                 },
             ]
@@ -3174,6 +3188,27 @@ class RateLimit(BasePlugin):
             "window_max_rps": float(rps_snapshot.get("window_max_rps", 0.0) or 0.0),
         }
 
+        # Config-only knobs the Settings section carries as labeled rows. The
+        # raw config table was dropped as a near-duplicate, so pass whatever
+        # the operator configured through here instead.
+        settings = snapshot["settings"]
+        for extra_key in (
+            "active_window_max_keys",
+            "deny_delay",
+            "deny_log_first_n",
+            "deny_log_interval_seconds",
+            "deny_response_ip4",
+            "deny_response_ip6",
+            "pre_priority",
+            "profile",
+            "psl_strict",
+            "targets",
+            "ttl",
+            "use_effective_target_ip",
+        ):
+            if isinstance(self.config, dict) and extra_key in self.config:
+                settings[extra_key] = self.config[extra_key]
+
         # Keep the snapshot JSON-safe for admin UI transport.
         return snapshot
 
@@ -3339,13 +3374,19 @@ class RateLimit(BasePlugin):
         page_size_i = max(1, min(page_size_i, 1000))
 
         search_text = str(search or "").strip().lower()
+        # Current-window RPS per key, so the admin key table can show live
+        # rates next to the learned profile stats. limit<=0 disables truncation.
+        rps_by_key = self._get_current_window_rps_snapshot(limit=0)
         with self._db_lock:
             cur = self._conn.cursor()
-            cur.execute("SELECT key, last_update FROM rate_profiles ORDER BY key ASC")
+            cur.execute(
+                "SELECT key, last_update, avg_rps, max_rps, samples "
+                "FROM rate_profiles ORDER BY key ASC"
+            )
             rows = list(cur.fetchall() or [])
 
         items = []
-        for key, last_update in rows:
+        for key, last_update, avg_rps, max_rps, samples in rows:
             key_text = str(key or "")
             if key_text == str(_GLOBAL_RPS_DB_KEY):
                 continue
@@ -3355,6 +3396,10 @@ class RateLimit(BasePlugin):
                 {
                     "key": key_text,
                     "last_update": int(last_update or 0),
+                    "current_rps": float(rps_by_key.get(key_text, 0.0) or 0.0),
+                    "avg_rps": float(avg_rps or 0.0),
+                    "max_rps": float(max_rps or 0.0),
+                    "samples": int(samples or 0),
                 }
             )
 

@@ -57,6 +57,8 @@ All notable changes to this project will be documented in this file.
 - Plugin hook priorities accept bare `int` or `{priority: int}` mapping nodes.
 
 ### Changed
+- RateLimit admin page: the raw Config table is dropped as a near-duplicate of Settings; the config-only knobs (`active_window_max_keys`, `deny_delay`, deny-log settings, deny-response IP overrides, `ttl`, `profile`, `targets`, `psl_strict`, `use_effective_target_ip`, `pre_priority`) now render as labeled Settings rows.
+- Rate-limit admin key listing (`GET /api/v1/admin/rate_limit/keys`) carries per-key `current_rps`, `avg_rps`, `max_rps` and `samples` so the admin keys table shows live and learned rates, not just last update.
 - Bare `except`/`pass` paths in `foghorn.main` startup helpers (data_root apply, PID cleanup, container id detection, config hash, legacy argv rewrite) and MySqlSecrets (index create fallbacks, extra/meta JSON parse, connection close) now log at DEBUG with `exc_info`.
 - `pyproject.toml` packaging metadata uses SPDX `license = "GPL-3.0-or-later"` and `license-files = ["LICENSE.txt"]` instead of `license = { file = "LICENSE.txt" }`.
 - Admin query-log and cache/table invalid paging and flag params return HTTP 400 via shared Pydantic request models (no silent coerce/clamp of malformed values).

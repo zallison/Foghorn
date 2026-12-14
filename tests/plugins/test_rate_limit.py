@@ -938,6 +938,32 @@ def test_get_http_snapshot_includes_current_rps(tmp_path, monkeypatch):
     assert float(settings.get("rps_10m", -1.0)) == pytest.approx(0.0)
 
 
+def test_get_http_snapshot_passes_config_only_keys_through(tmp_path):
+    """Brief: get_http_snapshot passes config-only knobs into settings.
+
+    Inputs:
+      - tmp_path: pytest temporary path for sqlite DB.
+
+    Outputs:
+      - None: asserts configured model fields and non-model passthrough keys
+        appear in the settings mapping that the Settings section renders.
+    """
+
+    plugin = RateLimit(
+        db_path=str(tmp_path / "rl-snapshot-passthrough.db"),
+        deny_delay=2,
+        ttl=45,
+    )
+    plugin.setup()
+    plugin.config["profile"] = "lan"
+
+    settings = plugin.get_http_snapshot().get("settings")
+    assert isinstance(settings, dict)
+    assert settings.get("deny_delay") == 2
+    assert settings.get("ttl") == 45
+    assert settings.get("profile") == "lan"
+
+
 def test_get_http_snapshot_includes_recent_global_rps_metrics(tmp_path, monkeypatch):
     """Brief: Snapshot includes recent global RPS metrics over 1m/5m/10m windows.
 
@@ -2293,6 +2319,12 @@ def test_admin_descriptor_snapshot_and_shutdown_branches(tmp_path):
     snapshot_stats = plugin._get_snapshot_rps_stats()
     assert pages
     assert descriptor.get("name")
+    # The raw config table was dropped; Settings is the single section and
+    # carries the config-only knobs as labeled rows.
+    sections = (descriptor.get("layout") or {}).get("sections") or []
+    assert [s.get("id") for s in sections] == ["settings"]
+    row_keys = {r.get("key") for r in sections[0].get("rows") or []}
+    assert {"active_window_max_keys", "deny_delay", "ttl", "targets"} <= row_keys
     assert set(snapshot_stats.keys()) == {
         "total_avg_rps",
         "total_max_rps",
@@ -3422,6 +3454,15 @@ def test_admin_list_profile_keys_covers_paging_filter_and_global_skip_branches(
     assert out_bad_page["page_size"] == 100
     assert out_bad_page["total"] == 2
     assert {item["key"] for item in out_bad_page["items"]} == {"Alpha-Key", "beta-key"}
+
+    # Key rows carry the learned profile stats plus the live window rate.
+    by_key = {item["key"]: item for item in out_bad_page["items"]}
+    alpha = by_key["Alpha-Key"]
+    assert alpha["avg_rps"] == pytest.approx(2.0)
+    assert alpha["max_rps"] == pytest.approx(2.0)
+    assert alpha["samples"] == 2
+    assert alpha["current_rps"] == pytest.approx(0.0)  # no active-window traffic
+    assert by_key["beta-key"]["samples"] == 3
 
     out_clamped = plugin.admin_list_profile_keys(
         page=0,
