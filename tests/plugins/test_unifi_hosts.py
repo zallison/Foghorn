@@ -660,3 +660,97 @@ def test_strip_mac_suffix_can_be_disabled():
         assert "ryan-s-laptop" not in plugin._forward_v4
     finally:
         plugin.shutdown()
+
+
+def test_insecure_tls_notice_prefers_endpoint_id(caplog):
+    """Brief: Insecure-TLS warning names the endpoint id, not the URL.
+
+    Inputs:
+      - caplog: pytest logging fixture.
+    Outputs:
+      - None.
+    """
+
+    import logging
+
+    from foghorn.plugins.resolve import hosts_common as hosts_common_mod
+
+    mod = importlib.import_module("foghorn.plugins.resolve.unifi_hosts")
+    plugin = _make_plugin(
+        endpoints=[
+            {
+                "id": "udm-main",
+                "url": "https://udm.lan",
+                "api_key": "k",
+                "verify_tls": False,
+            }
+        ],
+        reload_interval_second=0,
+    )
+    plugin._clients = {}
+    hosts_common_mod._INSECURE_TLS_NOTICES.clear()
+
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        client = plugin._get_client(
+            {
+                "id": "udm-main",
+                "url": "https://192.168.0.1/proxy/network/integration",
+                "api_key": "k",
+                "verify": False,
+                "tls_server_name": None,
+            }
+        )
+    try:
+        msgs = [
+            r.getMessage()
+            for r in caplog.records
+            if "TLS verify disabled" in r.getMessage()
+        ]
+        assert msgs == ["TLS verify disabled for udm-main"]
+    finally:
+        if client is not None:
+            client.close()
+        hosts_common_mod._INSECURE_TLS_NOTICES.clear()
+
+
+def test_insecure_tls_notice_falls_back_to_url_without_id(caplog):
+    """Brief: Without an endpoint id the warning still names the URL.
+
+    Inputs:
+      - caplog: pytest logging fixture.
+    Outputs:
+      - None.
+    """
+
+    import logging
+
+    from foghorn.plugins.resolve import hosts_common as hosts_common_mod
+
+    mod = importlib.import_module("foghorn.plugins.resolve.unifi_hosts")
+    plugin = _make_plugin(reload_interval_second=0)
+    plugin._clients = {}
+    hosts_common_mod._INSECURE_TLS_NOTICES.clear()
+
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        client = plugin._get_client(
+            {
+                "id": None,
+                "url": "https://udm.lan/proxy/network/integration",
+                "api_key": "k",
+                "verify": False,
+                "tls_server_name": None,
+            }
+        )
+    try:
+        msgs = [
+            r.getMessage()
+            for r in caplog.records
+            if "TLS verify disabled" in r.getMessage()
+        ]
+        assert msgs == [
+            "TLS verify disabled for https://udm.lan/proxy/network/integration"
+        ]
+    finally:
+        if client is not None:
+            client.close()
+        hosts_common_mod._INSECURE_TLS_NOTICES.clear()
