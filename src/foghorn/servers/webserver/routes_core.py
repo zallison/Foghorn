@@ -2169,6 +2169,27 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         pages = _collect_admin_pages_for_response()
         return {"server_time": _utc_now_iso(), "pages": _json_safe(pages)}
 
+    @app.get("/api/v1/plugin_docs/{doc_name}", dependencies=[Depends(auth_dep)])
+    async def get_plugin_doc(doc_name: str) -> dict[str, Any]:
+        """Brief: Return Markdown documentation for one plugin doc name.
+
+        Inputs:
+          - doc_name: Bare doc name (no extension), e.g. "proxmox_hosts".
+
+        Outputs:
+          - JSON object with keys name and markdown.
+
+        Raises:
+          - HTTPException 404 when the name is unsafe or no doc file exists.
+        """
+        payload = _admin_logic.build_plugin_doc_payload(doc_name)
+        if payload is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="plugin doc not found",
+            )
+        return payload
+
     @app.get("/api/v1/plugins/ui", dependencies=[Depends(auth_dep)])
     async def list_plugin_ui_descriptors() -> dict[str, Any]:
         items = _collect_plugin_ui_descriptors()

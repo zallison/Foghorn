@@ -2286,3 +2286,28 @@ def test_threaded_feature_gates_default_off() -> None:
         conn.close()
         t.join(timeout=1.0)
     assert status == 404
+
+
+def test_threaded_plugin_docs_endpoint() -> None:
+    """Brief: Threaded /api/v1/plugin_docs/{name} serves repo Markdown docs.
+
+    Inputs:
+      - None (docs resolve from the repo docs/plugins tree).
+
+    Outputs:
+      - None (asserts 200 markdown for a known doc, 404 for unknown names).
+    """
+    cfg = {"webserver": {"auth": {"mode": "none"}}}
+
+    status, _hdrs, body = _one_shot_http_request(
+        method="GET", path="/api/v1/plugin_docs/proxmox_hosts", config=cfg, plugins=[]
+    )
+    assert status == 200
+    data = json.loads(body.decode("utf-8"))
+    assert data["name"] == "proxmox_hosts"
+    assert data["markdown"].startswith("# ")
+
+    status2, _hdrs2, body2 = _one_shot_http_request(
+        method="GET", path="/api/v1/plugin_docs/no_such_doc_xyz", config=cfg, plugins=[]
+    )
+    assert status2 == 404

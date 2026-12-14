@@ -3221,6 +3221,32 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             },
         )
 
+    def _handle_plugin_doc_route(self, path: str) -> None:
+        """Brief: Handle GET /api/v1/plugin_docs/{doc_name}.
+
+        Inputs:
+          - path: Request path including the doc name segment.
+
+        Outputs:
+          - None (sends JSON with name/markdown, or 404 when missing/unsafe).
+        """
+        if not self._require_auth():
+            return
+        prefix = "/api/v1/plugin_docs/"
+        name = path[len(prefix) :]
+        payload = (
+            _admin_logic.build_plugin_doc_payload(name)
+            if name and "/" not in name
+            else None
+        )
+        if payload is None:
+            self._send_json(
+                404,
+                {"detail": "plugin doc not found", "server_time": _utc_now_iso()},
+            )
+            return
+        self._send_json(200, payload)
+
     def _handle_plugins_ui_descriptors(self) -> None:
         """Brief: Handle GET /api/v1/plugins/ui for the threaded admin server.
 
@@ -4202,6 +4228,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             return
         if path.startswith("/api/v1/plugin_pages/"):
             return self._handle_plugin_page_detail_route(path)
+        if path.startswith("/api/v1/plugin_docs/"):
+            return self._handle_plugin_doc_route(path)
         # plugin named snapshots and plugin-specific suffix-based routes
         for suffix, label in [
             ("/docker_hosts", "DockerHosts"),

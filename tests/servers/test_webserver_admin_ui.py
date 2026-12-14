@@ -156,6 +156,25 @@ def test_list_plugin_pages_and_detail(web_app: TestClient) -> None:
     assert resp3.status_code == 404
 
 
+def test_plugin_doc_endpoint(web_app: TestClient) -> None:
+    # The endpoint serves repo docs/plugins/resolve/<name>.md by bare name.
+    resp = web_app.get("/api/v1/plugin_docs/proxmox_hosts")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["name"] == "proxmox_hosts"
+    assert data["markdown"].startswith("# ")
+
+    # Unknown name -> 404.
+    resp2 = web_app.get("/api/v1/plugin_docs/no_such_doc_xyz")
+    assert resp2.status_code == 404
+
+    # Unsafe names (extra segment, traversal-ish) -> 404, never a read.
+    resp3 = web_app.get("/api/v1/plugin_docs/no/such/doc")
+    assert resp3.status_code == 404
+    resp4 = web_app.get("/api/v1/plugin_docs/a.b")
+    assert resp4.status_code == 404
+
+
 def test_list_plugin_ui_descriptors_and_title_normalisation(
     web_app: TestClient,
 ) -> None:

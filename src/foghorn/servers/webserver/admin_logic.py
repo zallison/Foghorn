@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import os
+import re
 import time
 import json
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cmp_to_key
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from dnslib import QTYPE
 
@@ -861,6 +864,69 @@ def find_admin_page_detail(
             "html_right": str(html_right) if html_right is not None else None,
         }
 
+    return None
+
+
+_DOCS_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def plugin_docs_root() -> Optional[Path]:
+    """Brief: Locate the docs/plugins directory served by the doc endpoint.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - Path to an existing docs/plugins directory, or None when unavailable.
+
+    Notes:
+      - FOGHORN_DOCS_DIR overrides the lookup; its value must contain plugins/.
+      - Otherwise walk up from the package directory so a source checkout
+        finds <repo>/docs/plugins. Installed wheels ship no docs, so the
+        endpoint 404s there and clients fall back to their own copies.
+    """
+    env = os.environ.get("FOGHORN_DOCS_DIR")
+    if env:
+        candidate = Path(env)
+        return candidate / "plugins" if (candidate / "plugins").is_dir() else None
+    pkg_dir = Path(__file__).resolve().parents[2]
+    for base in (pkg_dir, *pkg_dir.parents):
+        candidate = base / "docs" / "plugins"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def build_plugin_doc_payload(doc_name: str) -> Optional[Dict[str, Any]]:
+    """Brief: Build the /api/v1/plugin_docs/{doc_name} payload.
+
+    Inputs:
+      - doc_name: Bare documentation name without extension, e.g.
+        "proxmox_hosts".
+
+    Outputs:
+      - Dict with keys name and markdown, or None when the name is not a
+        safe single path segment or no matching doc file exists.
+
+    Notes:
+      - docs/plugins/resolve/ entries are preferred over top-level
+        docs/plugins/ entries (secrets.md and friends).
+    """
+    name = str(doc_name or "").strip()
+    if not _DOCS_NAME_RE.match(name):
+        return None
+    root = plugin_docs_root()
+    if root is None:
+        return None
+    for sub in ("resolve", ""):
+        path = (root / sub / (name + ".md")) if sub else (root / (name + ".md"))
+        try:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        return {"name": name, "markdown": text}
     return None
 
 
