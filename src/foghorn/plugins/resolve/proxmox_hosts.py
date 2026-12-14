@@ -54,6 +54,7 @@ class ProxmoxEndpointConfig(BaseModel):
     """Brief: Per-endpoint Proxmox API connection settings.
 
     Inputs:
+      - id: Optional short label preferred in logs and admin UI (falls back to url)
       - url: Base URL, e.g. https://pve1.lan:8006
       - token_id: Full token id USER@REALM!TOKENID (or token name only with user)
       - token_secret: Token secret UUID
@@ -70,6 +71,7 @@ class ProxmoxEndpointConfig(BaseModel):
       - ProxmoxEndpointConfig instance.
     """
 
+    id: str | None = None
     url: str
     token_id: str | None = None
     token_secret: str | dict[str, object] | None = None
@@ -158,6 +160,8 @@ class _PveClient:
 
     Inputs:
       - base_url, auth fields, TLS settings from endpoint config.
+      - label: Optional operator-facing label (endpoint id) for the
+        insecure-TLS notice; falls back to base_url when unset.
 
     Outputs:
       - JSON helpers via get_json().
@@ -174,6 +178,7 @@ class _PveClient:
         verify: bool | str,
         tls_server_name: str | None = None,
         timeout: float = 15.0,
+        label: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/") + "/"
         self.token_id = (token_id or "").strip() or None
@@ -190,9 +195,10 @@ class _PveClient:
         self._csrf: str | None = None
         self._ticket_expires: float = 0.0
         # verify=False triggers urllib3 InsecureRequestWarning on every request;
-        # silence that flood and emit one compact notice per URL instead.
+        # silence that flood and emit one compact notice per endpoint instead.
+        # Prefer the configured endpoint id over the API URL (unifi/k8s parity).
         if verify is False:
-            note_insecure_tls(self.base_url, log=logger)
+            note_insecure_tls(label or self.base_url, log=logger)
 
     def close(self) -> None:
         """Brief: Close the underlying HTTP session.
@@ -563,9 +569,11 @@ class ProxmoxHosts(DynamicHostsPlugin):
             ep_suffix = (
                 normalize_suffix(item.get("suffix")) if item.get("suffix") else ""
             )
+            ep_id = str(item.get("id") or "").strip() or None
 
             endpoints_cfg.append(
                 {
+                    "id": ep_id,
                     "url": url_raw.rstrip("/"),
                     "token_id": token_id,
                     "token_secret": token_secret,
@@ -626,6 +634,9 @@ class ProxmoxHosts(DynamicHostsPlugin):
         """
 
         url = str(endpoint["url"])
+        # Operator-facing label: configured id when set, else the URL. Client
+        # cache and condition keys stay URL-based for stability.
+        label = str(endpoint.get("id") or "").strip() or url
         client = self._clients.get(url)
         if client is not None:
             return client
@@ -638,18 +649,19 @@ class ProxmoxHosts(DynamicHostsPlugin):
                 password=endpoint.get("password"),  # type: ignore[arg-type]
                 verify=endpoint["verify"],  # type: ignore[arg-type]
                 tls_server_name=endpoint.get("tls_server_name"),  # type: ignore[arg-type]
+                label=label,
             )
         except Exception as exc:
             condition_log.note_condition_failure(
                 self,
                 f"endpoint:{url}",
                 "failed to create client for %s: %s",
-                url,
+                label,
                 exc,
             )
             return None
         self._clients[url] = client
-        logger.info("using endpoint %s", url)
+        logger.info("using endpoint %s", label)
         return client
 
     def _fetch_cluster_vms(self, client: _PveClient) -> list[dict[str, Any]]:
@@ -1344,6 +1356,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
                     "type": "table",
                     "path": "summary.endpoints",
                     "columns": [
+                        {"key": "id", "label": "ID"},
                         {"key": "url", "label": "URL"},
                         {"key": "interval", "label": "Interval (s)"},
                         {"key": "suffix", "label": "Suffix"},
@@ -1391,6 +1404,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
                     continue
                 endpoints_view.append(
                     {
+                        "id": ep.get("id"),
                         "url": str(ep.get("url", "")),
                         "interval": float(ep.get("interval", 0.0) or 0.0),
                         "suffix": ep.get("suffix") or self._suffix or None,

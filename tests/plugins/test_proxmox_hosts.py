@@ -860,3 +860,172 @@ def test_reload_maps_hook_calls_reload_from_proxmox(monkeypatch):
     plugin._reload_maps()
     assert calls["n"] == 1
     plugin.shutdown()
+
+
+def test_endpoint_id_normalized_into_endpoints_cfg(monkeypatch):
+    """Brief: Endpoint id survives normalization; missing id stays None.
+
+    Inputs:
+      - monkeypatch: pytest fixture.
+    Outputs:
+      - None.
+    """
+
+    mod = importlib.import_module("foghorn.plugins.resolve.proxmox_hosts")
+    plugin = mod.ProxmoxHosts(
+        endpoints=[
+            {
+                "id": "pve-main",
+                "url": "https://pve1.example:8006",
+                "token_id": "foghorn@pve!dns",
+                "token_secret": "s",
+                "verify_tls": False,
+            },
+            {
+                "url": "https://pve2.example:8006",
+                "token_id": "foghorn@pve!dns",
+                "token_secret": "s",
+                "verify_tls": False,
+            },
+        ],
+        reload_interval_second=0,
+    )
+    monkeypatch.setattr(plugin, "_reload_from_proxmox", lambda: None)
+    plugin.setup()
+    try:
+        eps = plugin._endpoints
+        assert len(eps) == 2
+        assert eps[0]["id"] == "pve-main"
+        assert eps[1]["id"] is None
+    finally:
+        plugin.shutdown()
+
+
+def test_insecure_tls_notice_prefers_endpoint_id(caplog):
+    """Brief: Insecure-TLS warning names the endpoint id, not the URL.
+
+    Inputs:
+      - caplog: pytest logging fixture.
+    Outputs:
+      - None.
+    """
+
+    import logging
+
+    mod = importlib.import_module("foghorn.plugins.resolve.proxmox_hosts")
+    plugin = mod.ProxmoxHosts(reload_interval_second=0)
+    plugin._clients = {}
+    hosts_common._INSECURE_TLS_NOTICES.clear()
+
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        client = plugin._get_client(
+            {
+                "id": "pve-main",
+                "url": "https://pve-insecure.example:8006",
+                "token_id": "u@pve!t",
+                "token_secret": "s",
+                "user": None,
+                "password": None,
+                "verify": False,
+                "tls_server_name": None,
+            }
+        )
+    try:
+        msgs = [
+            r.getMessage()
+            for r in caplog.records
+            if "TLS verify disabled" in r.getMessage()
+        ]
+        assert msgs == ["TLS verify disabled for pve-main"]
+    finally:
+        if client is not None:
+            client.close()
+        hosts_common._INSECURE_TLS_NOTICES.clear()
+
+
+def test_insecure_tls_notice_falls_back_to_url_without_id(caplog):
+    """Brief: Without an endpoint id the warning still names the URL.
+
+    Inputs:
+      - caplog: pytest logging fixture.
+    Outputs:
+      - None.
+    """
+
+    import logging
+
+    mod = importlib.import_module("foghorn.plugins.resolve.proxmox_hosts")
+    plugin = mod.ProxmoxHosts(reload_interval_second=0)
+    plugin._clients = {}
+    hosts_common._INSECURE_TLS_NOTICES.clear()
+
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        client = plugin._get_client(
+            {
+                "id": None,
+                "url": "https://pve-insecure.example:8006",
+                "token_id": "u@pve!t",
+                "token_secret": "s",
+                "user": None,
+                "password": None,
+                "verify": False,
+                "tls_server_name": None,
+            }
+        )
+    try:
+        msgs = [
+            r.getMessage()
+            for r in caplog.records
+            if "TLS verify disabled" in r.getMessage()
+        ]
+        assert msgs == ["TLS verify disabled for https://pve-insecure.example:8006"]
+    finally:
+        if client is not None:
+            client.close()
+        hosts_common._INSECURE_TLS_NOTICES.clear()
+
+
+def test_snapshot_and_admin_ui_include_endpoint_id(monkeypatch):
+    """Brief: Snapshot endpoint rows and admin table expose the id.
+
+    Inputs:
+      - monkeypatch: pytest fixture.
+    Outputs:
+      - None.
+    """
+
+    mod = importlib.import_module("foghorn.plugins.resolve.proxmox_hosts")
+    routes = {
+        "cluster/resources?type=vm": _guest_rows(),
+        "nodes/pve1/qemu/100/agent/network-get-interfaces": _agent_payload(
+            WEB_V4, WEB_V6
+        ),
+        "nodes/pve2/qemu/101/agent/network-get-interfaces": _agent_payload(DB_V4),
+    }
+    fake = _FakeClient(routes)
+    plugin = mod.ProxmoxHosts(
+        endpoints=[
+            {
+                "id": "pve-main",
+                "url": "https://pve.example:8006",
+                "token_id": "foghorn@pve!dns",
+                "token_secret": "secret",
+                "verify_tls": False,
+            }
+        ],
+        reload_interval_second=0,
+    )
+    monkeypatch.setattr(plugin, "_get_client", lambda endpoint: fake)
+    monkeypatch.setattr(mod, "_PveClient", lambda **kwargs: fake)
+    plugin.setup()
+    try:
+        snap = plugin.get_http_snapshot()
+        eps = snap["summary"]["endpoints"]
+        assert eps[0]["id"] == "pve-main"
+
+        desc = plugin.get_admin_ui_descriptor()
+        sections = {s["id"]: s for s in desc["layout"]["sections"]}
+        cols = [c["key"] for c in sections["endpoints"]["columns"]]
+        assert "id" in cols
+    finally:
+        plugin.shutdown()
