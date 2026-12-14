@@ -24,6 +24,7 @@ from foghorn.servers.webserver.admin_logic import (
     build_plugin_zone_records_dns_update_zone_payload,
     build_query_log_aggregate_payload,
     build_query_log_payload,
+    build_table_page_payload,
     build_upstream_status_payload,
     collect_admin_pages_for_response,
     collect_plugin_ui_descriptors,
@@ -1201,3 +1202,65 @@ class TestZoneRecordsAdminHelpers:
                 zone="missing.example.com",
             )
         assert exc_info.value.status_code == 404
+
+
+class TestTablePagePayloadIpSort:
+    """Tests for IP-aware ordering in build_table_page_payload."""
+
+    def test_ip_strings_sort_in_address_order(self) -> None:
+        """Brief: IP-like strings sort in address order, not lexically.
+
+        Inputs:
+          - Rows whose sort column holds IPv4 strings.
+
+        Outputs:
+          - Assert 192.168.2.1 precedes 192.168.100.1 when ascending.
+        """
+
+        rows = [{"ip": "192.168.100.1"}, {"ip": "192.168.2.1"}]
+        payload = build_table_page_payload(rows, sort_key="ip", sort_dir="asc")
+        assert [r["ip"] for r in payload["items"]] == ["192.168.2.1", "192.168.100.1"]
+
+    def test_ip_lists_sort_by_first_address(self) -> None:
+        """Brief: Cells holding a list of addresses sort by their first IP."""
+
+        rows = [
+            {"name": "web", "ipv4": ["192.168.88.200"]},
+            {"name": "nextcloud", "ipv4": ["192.168.88.21"]},
+            {"name": "hassio", "ipv4": ["192.168.88.134"]},
+        ]
+        payload = build_table_page_payload(rows, sort_key="ipv4", sort_dir="asc")
+        assert [r["name"] for r in payload["items"]] == ["nextcloud", "hassio", "web"]
+
+    def test_ipv4_before_ipv6_and_none_last(self) -> None:
+        """Brief: IPv4 groups before IPv6; None values stay last ascending."""
+
+        rows = [
+            {"ip": None},
+            {"ip": "2001:db8::1"},
+            {"ip": "192.168.88.21"},
+        ]
+        payload = build_table_page_payload(rows, sort_key="ip", sort_dir="asc")
+        assert [r["ip"] for r in payload["items"]] == [
+            "192.168.88.21",
+            "2001:db8::1",
+            None,
+        ]
+
+    def test_desc_reverses_ip_order(self) -> None:
+        """Brief: Descending sort reverses address order."""
+
+        rows = [{"ip": "192.168.2.1"}, {"ip": "192.168.100.1"}]
+        payload = build_table_page_payload(rows, sort_key="ip", sort_dir="desc")
+        assert [r["ip"] for r in payload["items"]] == ["192.168.100.1", "192.168.2.1"]
+
+    def test_non_ip_columns_keep_previous_order(self) -> None:
+        """Brief: Numeric and plain-string columns sort as before."""
+
+        nums = [{"a": 3}, {"a": 1}, {"a": 2}, {"a": None}]
+        payload = build_table_page_payload(nums, sort_key="a", sort_dir="asc")
+        assert [r["a"] for r in payload["items"]] == [1, 2, 3, None]
+
+        strs = [{"s": "b"}, {"s": "a"}, {"s": "c"}]
+        payload = build_table_page_payload(strs, sort_key="s", sort_dir="asc")
+        assert [r["s"] for r in payload["items"]] == ["a", "b", "c"]

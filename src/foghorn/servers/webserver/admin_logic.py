@@ -9,6 +9,7 @@ The functions here deliberately avoid importing FastAPI or http.server types.
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import time
 import json
@@ -270,6 +271,36 @@ def _resolve_path(obj: Any, path: str) -> Any:
     return cur
 
 
+def _ip_sort_key(v: Any) -> Optional[tuple[int, bytes]]:
+    """Brief: Build a comparable sort key for IP-address-like values.
+
+    Inputs:
+      - v: Cell value; a string or a list/tuple of strings (table cells may
+        hold several addresses).
+
+    Outputs:
+      - (version, packed bytes) for the first address-like entry, else None.
+
+    Notes:
+      - Lets IP columns sort in address order instead of lexically, so
+        "192.168.2.1" precedes "192.168.100.1". IPv4 groups before IPv6.
+    """
+
+    entries = v if isinstance(v, (list, tuple)) else [v]
+    for entry in entries:
+        if not isinstance(entry, str):
+            continue
+        text = entry.strip()
+        if not text:
+            continue
+        try:
+            addr = ipaddress.ip_address(text)
+        except ValueError:
+            continue
+        return (addr.version, addr.packed)
+    return None
+
+
 def build_table_page_payload(
     rows: Iterable[dict[str, Any]] | None,
     *,
@@ -299,6 +330,11 @@ def build_table_page_payload(
     Outputs:
       - Dict with keys: total, page, page_size, total_pages, sort_key, sort_dir,
         search, items.
+
+    Notes:
+      - IP-address-like cells (a string, or a list of strings) sort in address
+        order, so "192.168.2.1" precedes "192.168.100.1"; IPv4 groups before
+        IPv6 and non-IP values keep their previous ordering classes.
     """
 
     items: list[dict[str, Any]] = []
@@ -355,13 +391,16 @@ def build_table_page_payload(
     indexed: list[tuple[int, dict[str, Any]]] = list(enumerate(items))
 
     def _norm(v: Any) -> tuple[int, Any]:
-        # 0: numeric/bool, 1: string/other, 2: None (always last)
+        # 0: numeric/bool, 1: string/other, 2: IP address, 3: None (always last)
         if v is None:
-            return (2, 0)
+            return (3, 0)
         if isinstance(v, bool):
             return (0, int(v))
         if isinstance(v, (int, float)):
             return (0, float(v))
+        ip_key = _ip_sort_key(v)
+        if ip_key is not None:
+            return (2, ip_key)
         if isinstance(v, str):
             try:
                 return (0, float(v))
