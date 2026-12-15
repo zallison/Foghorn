@@ -943,6 +943,7 @@ class BaseStatsStore:
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Brief: Enqueue a DNS query entry for async logging.
 
@@ -959,6 +960,8 @@ class BaseStatsStore:
           - error: Optional error message summary.
           - first: Optional first answer record representation.
           - result_json: Structured result payload as JSON text.
+          - latency_ms: Optional per-query end-to-end latency in milliseconds;
+            None when the caller has no timing (backends may omit the field).
 
         Outputs:
           - None; returns after queuing the operation. The worker thread will
@@ -993,6 +996,7 @@ class BaseStatsStore:
                             error,
                             first,
                             result_json,
+                            latency_ms,
                         ),
                         {},
                     )
@@ -1017,6 +1021,7 @@ class BaseStatsStore:
                     error,
                     first,
                     result_json,
+                    latency_ms,
                 )
             else:
                 raise NotImplementedError(
@@ -1095,7 +1100,9 @@ class BaseStatsStore:
             - end_ts: float
             - interval_seconds: int
             - items: list of bucket results (dense or sparse depending on
-              group_by semantics).
+              group_by semantics). Dense (single-series) items carry
+              "count" plus optional "avg_latency_ms"/"max_latency_ms" when
+              the backend records per-query latency.
         """
 
         raise NotImplementedError(

@@ -322,6 +322,7 @@ class MultiStatsStore(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Brief: Fan out insert_query_log calls to all backends.
 
@@ -336,6 +337,7 @@ class MultiStatsStore(BaseStatsStore):
           - error: Optional error summary.
           - first: Optional first answer.
           - result_json: JSON-encoded result payload.
+          - latency_ms: Optional end-to-end latency in milliseconds.
 
         Outputs:
           - None; errors are ignored per-backend.
@@ -354,6 +356,7 @@ class MultiStatsStore(BaseStatsStore):
                     error,
                     first,
                     result_json,
+                    latency_ms,
                 )
             except Exception:
                 continue
@@ -370,6 +373,7 @@ class MultiStatsStore(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Brief: Enqueue an insert_query_log operation via BaseStatsStore.
 
@@ -384,6 +388,7 @@ class MultiStatsStore(BaseStatsStore):
           - error: Optional error summary.
           - first: Optional first answer.
           - result_json: JSON-encoded result payload.
+          - latency_ms: Optional end-to-end latency in milliseconds.
 
         Outputs:
           - None; see BaseStatsStore.insert_query_log for details.
@@ -400,6 +405,7 @@ class MultiStatsStore(BaseStatsStore):
             error,
             first,
             result_json,
+            latency_ms,
         )
 
     def select_query_log(

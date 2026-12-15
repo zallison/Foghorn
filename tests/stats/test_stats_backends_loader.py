@@ -87,6 +87,7 @@ class DummyBackend(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:  # type: ignore[override]
         self._bump("insert_query_log")
 

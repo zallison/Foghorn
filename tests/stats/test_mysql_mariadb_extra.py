@@ -595,6 +595,7 @@ def test_select_query_log_all_filters(gap_mysql_driver) -> None:  # type: ignore
             None,
             "1.2.3.4",
             '{"source": "cache", "ede_code": 3}',
+            7.25,
         )
     ]
 
@@ -648,7 +649,7 @@ def test_aggregate_query_log_counts_filters_and_bad_rows(gap_mysql_driver) -> No
     assert grouped["items"][0]["group"] == "10.0.0.1"
     assert grouped["items"][0]["count"] == 5
 
-    conn.aggregate_rows_nogroup = [("bad", 5), (0.0, 3)]
+    conn.aggregate_rows_nogroup = [("bad", 5, None, None), (0.0, 3, 2.0, 9.0)]
     nogroup = plugin.aggregate_query_log_counts(0.0, 3600.0, 60)
     counts = {item["bucket"]: item["count"] for item in nogroup["items"]}
     assert len(counts) == 60

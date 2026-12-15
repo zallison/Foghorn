@@ -21,6 +21,7 @@ DEFAULT_QUERY_LOG_GROUP_BY_COLUMNS: dict[str, str] = {
     "qtype": "qtype",
     "qname": "name",
     "rcode": "rcode",
+    "status": "status",
 }
 
 

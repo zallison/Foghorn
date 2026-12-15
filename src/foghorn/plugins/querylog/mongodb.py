@@ -450,6 +450,7 @@ class MongoStatsStore(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Append a DNS query entry to the query_log collection.
 
@@ -464,6 +465,8 @@ class MongoStatsStore(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload.
+            latency_ms: Optional end-to-end latency in milliseconds (stored
+                as null when the caller has no timing).
 
         Outputs:
             None.
@@ -482,6 +485,7 @@ class MongoStatsStore(BaseStatsStore):
                 "error": error,
                 "first": first,
                 "result_json": result_json,
+                "latency_ms": float(latency_ms) if latency_ms is not None else None,
             }
             if not self._batch_writes:
                 self._query_log.insert_one(doc)

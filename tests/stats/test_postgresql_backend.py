@@ -298,6 +298,8 @@ def test_constructor_defaults_to_async_logging(
         connect_kwargs={"sslmode": "require"},
     )
     assert backend._async_logging is True
+
+
 def test_retention_default_prune_cadence_is_consistent(
     fake_postgres_driver,
 ) -> None:  # type: ignore[no-untyped-def]
@@ -320,8 +322,11 @@ def test_retention_default_prune_cadence_is_consistent(
         retention_max_records=10,
     )
     assert backend._query_log_retention_prune_interval_seconds is None  # type: ignore[attr-defined]
-    assert backend._query_log_retention_prune_every_n_inserts == int(  # type: ignore[attr-defined]
-        BaseStatsStore.DEFAULT_RETENTION_PRUNE_EVERY_N_INSERTS
+    assert (
+        backend._query_log_retention_prune_every_n_inserts
+        == int(  # type: ignore[attr-defined]
+            BaseStatsStore.DEFAULT_RETENTION_PRUNE_EVERY_N_INSERTS
+        )
     )
 
 
@@ -433,6 +438,7 @@ def test_query_log_presence_and_selection(fake_postgres_driver) -> None:  # type
             None,
             "1.2.3.4",
             '{"dnssec_status": "dnssec_secure"}',
+            12.5,
         ),
         # Non-dict JSON value.
         (
@@ -447,6 +453,7 @@ def test_query_log_presence_and_selection(fake_postgres_driver) -> None:  # type
             None,
             None,
             "[1, 2, 3]",
+            None,
         ),
         # Invalid JSON -> empty result dict.
         (
@@ -461,6 +468,7 @@ def test_query_log_presence_and_selection(fake_postgres_driver) -> None:  # type
             None,
             None,
             "not-json",
+            None,
         ),
     ]
 
@@ -507,8 +515,8 @@ def test_aggregate_query_log_counts_early_and_dense(fake_postgres_driver) -> Non
     # Non-grouped path with precomputed bucket rows.
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
     conn.aggregate_rows_nogroup = [
-        (0, 2),  # bucket 0 has count 2
-        (2, 1),  # bucket 2 has count 1
+        (0, 2, 15.0, 40.0),  # bucket 0: count 2, avg 15 ms, max 40 ms
+        (2, 1, None, None),  # bucket 2: count 1, no latency recorded
     ]
 
     res = backend.aggregate_query_log_counts(
@@ -1080,7 +1088,20 @@ def test_select_query_log_filters_are_normalized(
     backend = _make_backend(fake_postgres_driver)
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
     conn.select_rows = [
-        (1, 1.0, "1.2.3.4", "example.com", "A", None, "NOERROR", "ok", None, None, "{}")
+        (
+            1,
+            1.0,
+            "1.2.3.4",
+            "example.com",
+            "A",
+            None,
+            "NOERROR",
+            "ok",
+            None,
+            None,
+            "{}",
+            3.0,
+        )
     ]
     conn.executed.clear()
 
@@ -1137,7 +1158,7 @@ def test_aggregate_query_log_counts_applies_filters_with_invalid_group_by(
 
     backend = _make_backend(fake_postgres_driver)
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
-    conn.aggregate_rows_nogroup = [(0, 4)]
+    conn.aggregate_rows_nogroup = [(0, 4, None, None)]
     conn.executed.clear()
 
     result = backend.aggregate_query_log_counts(
@@ -1184,7 +1205,7 @@ def test_aggregate_query_log_counts_skips_bad_rows_non_grouped(
 
     backend = _make_backend(fake_postgres_driver)
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
-    conn.aggregate_rows_nogroup = [("bad", 1), (1, "2")]
+    conn.aggregate_rows_nogroup = [("bad", 1, None, None), (1, "2", None, None)]
 
     result = backend.aggregate_query_log_counts(
         start_ts=0.0,
@@ -1244,7 +1265,7 @@ def test_aggregate_query_log_counts_handles_bucket_limit_rejection(
 
     backend = _make_backend(fake_postgres_driver)
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
-    conn.aggregate_rows_nogroup = [(0, 1)]
+    conn.aggregate_rows_nogroup = [(0, 1, None, None)]
 
     def _raise_value_error(*_args: Any, **_kwargs: Any) -> int:
         raise ValueError("too many buckets")

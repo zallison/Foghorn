@@ -596,6 +596,7 @@ def test_query_log_presence_and_selection(fake_mysql_driver) -> None:  # type: i
             None,
             "1.2.3.4",
             '{"dnssec_status": "dnssec_secure"}',
+            12.5,
         ),
         # Non-dict JSON value.
         (
@@ -610,6 +611,7 @@ def test_query_log_presence_and_selection(fake_mysql_driver) -> None:  # type: i
             None,
             None,
             "[1, 2, 3]",
+            None,
         ),
         # Invalid JSON -> empty result dict.
         (
@@ -624,6 +626,7 @@ def test_query_log_presence_and_selection(fake_mysql_driver) -> None:  # type: i
             None,
             None,
             "not-json",
+            None,
         ),
     ]
 
@@ -669,8 +672,8 @@ def test_aggregate_query_log_counts_early_and_dense(fake_mysql_driver) -> None: 
     # Non-grouped path with precomputed bucket rows.
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
     conn.aggregate_rows_nogroup = [
-        (0, 2),  # bucket 0 has count 2
-        (2, 1),  # bucket 2 has count 1
+        (0, 2, 15.0, 40.0),  # bucket 0: count 2, avg 15 ms, max 40 ms
+        (2, 1, None, None),  # bucket 2: count 1, no latency recorded
     ]
 
     res = backend.aggregate_query_log_counts(
@@ -685,6 +688,12 @@ def test_aggregate_query_log_counts_early_and_dense(fake_mysql_driver) -> None: 
     assert counts[0] == 2
     assert counts[1] == 0
     assert counts[2] == 1
+    avg = {i["bucket"]: i["avg_latency_ms"] for i in items}
+    mx = {i["bucket"]: i["max_latency_ms"] for i in items}
+    assert avg[0] == 15.0
+    assert mx[0] == 40.0
+    assert avg[1] is None
+    assert avg[2] is None
 
 
 def test_aggregate_query_log_counts_group_by(fake_mysql_driver) -> None:  # type: ignore[no-untyped-def]

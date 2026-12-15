@@ -1342,6 +1342,14 @@ def _handle_resolve_exception(
                 result_ctx = {"source": "server", "error": "unhandled_exception"}
                 result_ctx.update(request_result_meta)
                 if qtype_name:
+                    latency_ms = None
+                    if t0 is not None:
+                        try:
+                            latency_ms = round(
+                                (time_mod.perf_counter() - float(t0)) * 1000.0, 3
+                            )
+                        except (TypeError, ValueError):  # pragma: no cover - defensive
+                            latency_ms = None
                     stats.record_query_result(
                         client_ip=client_ip,
                         qname=qname,
@@ -1352,6 +1360,7 @@ def _handle_resolve_exception(
                         error=str(exc),
                         first=None,
                         result=result_ctx,
+                        latency_ms=latency_ms,
                     )
             except (
                 Exception

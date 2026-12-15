@@ -97,6 +97,16 @@ class StatsCollectorObserver:
             event.qtype_label or "UNKNOWN",
         )
 
+    def _query_latency_ms(self, event: ResolveEvent) -> float | None:
+        """Best-effort per-query latency in milliseconds, or None."""
+        elapsed = latency_since(event.t0)
+        if elapsed is None:
+            return None
+        try:
+            return round(elapsed * 1000.0, 3)
+        except (TypeError, ValueError):
+            return None
+
     def _on_gate_short_circuit(self, event: ResolveEvent) -> None:
         """Mirror server_resolve_context._finish_early_result stats path."""
         rcode = event.rcode_name or "UNKNOWN"
@@ -119,6 +129,7 @@ class StatsCollectorObserver:
                 error=event.error,
                 first=event.first,
                 result=result or None,
+                latency_ms=self._query_latency_ms(event),
             )
         self._record_latency(event)
 
@@ -174,6 +185,7 @@ class StatsCollectorObserver:
                     error=None,
                     first=None,
                     result=result_ctx,
+                    latency_ms=self._query_latency_ms(event),
                 )
             self._record_latency(event)
             return
@@ -216,6 +228,7 @@ class StatsCollectorObserver:
                     error=None,
                     first=event.first,
                     result=result_ctx,
+                    latency_ms=self._query_latency_ms(event),
                 )
             self._record_latency(event)
 
@@ -246,6 +259,7 @@ class StatsCollectorObserver:
             error=None,
             first=event.first,
             result=result_ctx,
+            latency_ms=self._query_latency_ms(event),
         )
         self._record_latency(event)
 
@@ -282,6 +296,7 @@ class StatsCollectorObserver:
             error=event.error,
             first=None,
             result=result_ctx or None,
+            latency_ms=self._query_latency_ms(event),
         )
         self._record_latency(event)
 
@@ -331,5 +346,6 @@ class StatsCollectorObserver:
             error=event.error,
             first=event.first,
             result=result_ctx,
+            latency_ms=self._query_latency_ms(event),
         )
         self._record_latency(event)

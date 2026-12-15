@@ -103,10 +103,19 @@ class _StatsSQLiteStoreCore:
                 status       TEXT,
                 error        TEXT,
                 first        TEXT,
-                result_json  TEXT NOT NULL
+                result_json  TEXT NOT NULL,
+                latency_ms   REAL
             )
             """
         )
+        # Migration: databases created before latency_ms existed gain the
+        # column in place; existing rows keep NULL (no timing recorded).
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(query_log)").fetchall()
+        }
+        if "latency_ms" not in cols:
+            conn.execute("ALTER TABLE query_log ADD COLUMN latency_ms REAL")
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_query_log_ts
@@ -290,6 +299,7 @@ class _StatsSQLiteStoreCore:
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Append a DNS query entry to the query_log table.
 
@@ -304,6 +314,8 @@ class _StatsSQLiteStoreCore:
             error: Optional error message summary.
             first: Optional first answer record representation.
             result_json: Structured result payload as JSON text.
+            latency_ms: Optional end-to-end latency in milliseconds (NULL when
+                the caller has no timing).
 
         Outputs:
             None
@@ -311,8 +323,8 @@ class _StatsSQLiteStoreCore:
         try:
             sql = (
                 "INSERT INTO query_log (ts, client_ip, name, qtype, upstream_id, rcode, "
-                "status, error, first, result_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                "status, error, first, result_json, latency_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             params: Tuple[Any, ...] = (
                 float(ts),
@@ -325,6 +337,7 @@ class _StatsSQLiteStoreCore:
                 error,
                 first,
                 result_json,
+                float(latency_ms) if latency_ms is not None else None,
             )
             self._execute(sql, params)
         except Exception as exc:  # pragma: no cover

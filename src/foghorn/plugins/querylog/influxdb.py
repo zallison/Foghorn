@@ -406,6 +406,7 @@ class InfluxLogging(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:  # type: ignore[override]
         """Enqueue or synchronously write a DNS query-log entry.
 
@@ -420,6 +421,7 @@ class InfluxLogging(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload from the resolver.
+            latency_ms: Optional end-to-end latency in milliseconds.
 
         Outputs:
             None; writes immediately when async_logging is False, otherwise
@@ -438,6 +440,7 @@ class InfluxLogging(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                latency_ms,
             )
         else:
             self._insert_query_log(
@@ -451,6 +454,7 @@ class InfluxLogging(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                latency_ms,
             )
 
     def _insert_query_log(
@@ -465,6 +469,7 @@ class InfluxLogging(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:  # type: ignore[override]
         """Write a DNS query-log entry to InfluxDB using line protocol.
 
@@ -479,6 +484,8 @@ class InfluxLogging(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload from the resolver.
+            latency_ms: Optional end-to-end latency in milliseconds; omitted
+                from the measurement when None.
 
         Outputs:
             None; best-effort HTTP write to the configured InfluxDB endpoint.
@@ -517,6 +524,12 @@ class InfluxLogging(BaseStatsStore):
             "error": error,
             "first": first,
         }
+
+        if latency_ms is not None:
+            try:
+                fields["latency_ms"] = float(latency_ms)
+            except (TypeError, ValueError):
+                pass
 
         if result_obj is not None:
             dnssec_status = result_obj.get("dnssec_status")

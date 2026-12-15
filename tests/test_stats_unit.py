@@ -251,6 +251,7 @@ class _FakeStore:
         error: str | None,
         first: str | None,
         result_json: str,
+        latency_ms: float | None = None,
     ) -> None:
         self.query_logs.append(
             {
@@ -264,6 +265,7 @@ class _FakeStore:
                 "error": error,
                 "first": first,
                 "result_json": result_json,
+                "latency_ms": latency_ms,
             }
         )
 

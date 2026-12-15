@@ -207,10 +207,22 @@ class PostgresStatsStore(BaseStatsStore):
                 status       TEXT NULL,
                 error        TEXT NULL,
                 first        TEXT NULL,
-                result_json  TEXT NOT NULL
+                result_json  TEXT NOT NULL,
+                latency_ms   DOUBLE PRECISION NULL
             )
             """
         )
+        # Migration: databases created before latency_ms existed gain the
+        # column in place; existing rows keep NULL (no timing recorded).
+        cur.execute(
+            "SELECT COUNT(*) FROM information_schema.columns "
+            "WHERE table_name = 'query_log' AND column_name = 'latency_ms'"
+        )
+        has_col = cur.fetchone()
+        if not has_col or int(has_col[0]) == 0:
+            cur.execute(
+                "ALTER TABLE query_log ADD COLUMN latency_ms DOUBLE PRECISION NULL"
+            )
         cur.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_query_log_ts
@@ -514,6 +526,7 @@ class PostgresStatsStore(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Dispatch a DNS query entry synchronously or via async worker.
 
@@ -528,6 +541,7 @@ class PostgresStatsStore(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload.
+            latency_ms: Optional end-to-end latency in milliseconds.
 
         Outputs:
             None; appends immediately when async_logging is False, otherwise
@@ -546,6 +560,7 @@ class PostgresStatsStore(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                latency_ms,
             )
         else:
             self._insert_query_log(
@@ -559,6 +574,7 @@ class PostgresStatsStore(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                latency_ms,
             )
 
     def _insert_query_log(
@@ -573,6 +589,7 @@ class PostgresStatsStore(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Append a DNS query entry to the query_log table.
 
@@ -587,6 +604,8 @@ class PostgresStatsStore(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload.
+            latency_ms: Optional end-to-end latency in milliseconds (NULL when
+                the caller has no timing).
 
         Outputs:
             None.
@@ -594,8 +613,8 @@ class PostgresStatsStore(BaseStatsStore):
 
         sql = (
             "INSERT INTO query_log (ts, client_ip, name, qtype, upstream_id, rcode, "
-            "status, error, first, result_json) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            "status, error, first, result_json, latency_ms) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         )
         self._execute(
             sql,
@@ -610,6 +629,7 @@ class PostgresStatsStore(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                float(latency_ms) if latency_ms is not None else None,
             ),
             mark_query_log_retention=True,
         )
@@ -1072,7 +1092,7 @@ class PostgresStatsStore(BaseStatsStore):
         offset = (page_i - 1) * page_size_i
         sql = (
             "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, "  # noqa: S608 - where_sql clauses are fixed allowlisted fragments
-            "error, first, result_json "
+            "error, first, result_json, latency_ms "
             f"FROM query_log{where_sql} "
             "ORDER BY ts DESC, id DESC LIMIT %s OFFSET %s"  # noqa: S608 - where_sql clauses are fixed allowlisted fragments
         )
@@ -1092,6 +1112,7 @@ class PostgresStatsStore(BaseStatsStore):
             error_row,
             first_row,
             result_json,
+            latency_ms_row,
         ) in cur2:
             try:
                 result_obj = json.loads(result_json or "{}")
@@ -1115,6 +1136,11 @@ class PostgresStatsStore(BaseStatsStore):
                     "error": str(error_row) if error_row is not None else None,
                     "first": str(first_row) if first_row is not None else None,
                     "result": result_obj,
+                    "latency_ms": (
+                        round(float(latency_ms_row), 3)
+                        if latency_ms_row is not None
+                        else None
+                    ),
                 }
             )
 
@@ -1188,6 +1214,9 @@ class PostgresStatsStore(BaseStatsStore):
         self._flush_pending_writes()
         cur = self._conn.cursor()
         rows: List[Tuple[int, Optional[str], int]] = []
+        # Dense (single-series) rows carry per-bucket latency summaries:
+        # (bucket, count, avg_latency_ms, max_latency_ms).
+        lat_rows: List[Tuple[int, int, Optional[float], Optional[float]]] = []
         if group_col:
             sql = (
                 "SELECT FLOOR((ts - %s) / %s)::BIGINT AS bucket, "  # noqa: S608 - group_col and where_sql are allowlisted
@@ -1214,18 +1243,27 @@ class PostgresStatsStore(BaseStatsStore):
                 )
         else:
             sql = (
-                "SELECT FLOOR((ts - %s) / %s)::BIGINT AS bucket, COUNT(1) AS c "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                "SELECT FLOOR((ts - %s) / %s)::BIGINT AS bucket, COUNT(1) AS c, "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                "AVG(latency_ms) AS avg_latency_ms, MAX(latency_ms) AS max_latency_ms "
                 f"FROM query_log{where_sql} "
                 "GROUP BY bucket ORDER BY bucket ASC"  # noqa: S608 - where_sql contains only fixed allowlisted clauses
             )
             cur.execute(sql, tuple([start_f, interval_i] + params))
-            for bucket, c in cur:
+            for bucket, c, avg_ms, max_ms in cur:
                 try:
                     b_i = int(bucket)
                     c_i = int(c)
                 except Exception:
                     continue
-                rows.append((b_i, None, c_i))
+                try:
+                    avg_f = float(avg_ms) if avg_ms is not None else None
+                except (TypeError, ValueError):
+                    avg_f = None
+                try:
+                    max_f = float(max_ms) if max_ms is not None else None
+                except (TypeError, ValueError):
+                    max_f = None
+                lat_rows.append((b_i, c_i, avg_f, max_f))
 
         if not group_col:
             try:
@@ -1242,17 +1280,24 @@ class PostgresStatsStore(BaseStatsStore):
                     "interval_seconds": interval_i,
                     "items": [],
                 }
-            by_bucket = {b: c for (b, _g, c) in rows}
+            by_bucket = {b: (c, avg, mx) for (b, c, avg, mx) in lat_rows}
             items: List[Dict[str, Any]] = []
             for b in range(num):
                 b_start = start_f + (b * interval_i)
                 b_end = min(end_f, b_start + interval_i)
+                count, avg_ms, max_ms = by_bucket.get(b, (0, None, None))
                 items.append(
                     {
                         "bucket": b,
                         "bucket_start_ts": b_start,
                         "bucket_end_ts": b_end,
-                        "count": int(by_bucket.get(b, 0)),
+                        "count": int(count),
+                        "avg_latency_ms": (
+                            round(avg_ms, 3) if avg_ms is not None else None
+                        ),
+                        "max_latency_ms": (
+                            round(max_ms, 3) if max_ms is not None else None
+                        ),
                     }
                 )
             return {

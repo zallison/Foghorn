@@ -269,10 +269,19 @@ class SqliteStatsStore(BaseStatsStore):
                 status       TEXT,
                 error        TEXT,
                 first        TEXT,
-                result_json  TEXT NOT NULL
+                result_json  TEXT NOT NULL,
+                latency_ms   REAL
             )
             """
         )
+        # Migration: databases created before latency_ms existed gain the
+        # column in place; existing rows keep NULL (no timing recorded).
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(query_log)").fetchall()
+        }
+        if "latency_ms" not in cols:
+            conn.execute("ALTER TABLE query_log ADD COLUMN latency_ms REAL")
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_query_log_ts
@@ -428,6 +437,7 @@ class SqliteStatsStore(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Brief: Append one DNS query-log row and apply retention policy checks.
 
@@ -442,6 +452,8 @@ class SqliteStatsStore(BaseStatsStore):
             error: Optional error text.
             first: Optional first-answer string.
             result_json: JSON payload string persisted with the row.
+            latency_ms: Optional end-to-end latency in milliseconds (NULL when
+                the caller has no timing).
 
         Outputs:
             None.
@@ -450,8 +462,8 @@ class SqliteStatsStore(BaseStatsStore):
         try:
             sql = (
                 "INSERT INTO query_log (ts, client_ip, name, qtype, upstream_id, rcode, "
-                "status, error, first, result_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                "status, error, first, result_json, latency_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             params: Tuple[Any, ...] = (
                 float(ts),
@@ -464,6 +476,7 @@ class SqliteStatsStore(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                float(latency_ms) if latency_ms is not None else None,
             )
             self._execute(sql, params)
             self._apply_query_log_retention()
@@ -793,7 +806,7 @@ class SqliteStatsStore(BaseStatsStore):
         items: List[Dict[str, Any]] = []
         try:
             sql = (
-                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, error, first, result_json "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, error, first, result_json, latency_ms "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
                 f"FROM query_log{where_sql} "
                 "ORDER BY ts DESC, id DESC "
                 "LIMIT ? OFFSET ?"  # noqa: S608 - where_sql contains only fixed allowlisted clauses
@@ -813,6 +826,7 @@ class SqliteStatsStore(BaseStatsStore):
                 error_row,
                 first_row,
                 result_json,
+                latency_ms_row,
             ) in cur2:
                 try:
                     result_obj = json.loads(result_json or "{}")
@@ -836,6 +850,11 @@ class SqliteStatsStore(BaseStatsStore):
                         "error": str(error_row) if error_row is not None else None,
                         "first": str(first_row) if first_row is not None else None,
                         "result": result_obj,
+                        "latency_ms": (
+                            round(float(latency_ms_row), 3)
+                            if latency_ms_row is not None
+                            else None
+                        ),
                     }
                 )
         except Exception as exc:  # pragma: no cover - defensive
@@ -940,6 +959,9 @@ class SqliteStatsStore(BaseStatsStore):
                 self._flush_locked()
 
         rows: List[Tuple[int, Optional[str], int]] = []
+        # Dense (single-series) rows carry per-bucket latency summaries:
+        # (bucket, count, avg_latency_ms, max_latency_ms).
+        lat_rows: List[Tuple[int, int, Optional[float], Optional[float]]] = []
         try:
             if group_col:
                 sql = (
@@ -981,7 +1003,8 @@ class SqliteStatsStore(BaseStatsStore):
                     )
             else:
                 sql = (
-                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, COUNT(1) AS c "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, COUNT(1) AS c, "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                    "AVG(latency_ms) AS avg_latency_ms, MAX(latency_ms) AS max_latency_ms "
                     f"FROM query_log{where_sql} "
                     "GROUP BY bucket "
                     "ORDER BY bucket ASC"  # noqa: S608 - where_sql contains only fixed allowlisted clauses
@@ -989,7 +1012,7 @@ class SqliteStatsStore(BaseStatsStore):
                 cur = self._conn.execute(
                     sql, tuple([start_f, interval_i] + params)
                 )  # type: ignore[attr-defined]
-                for bucket, c in cur:
+                for bucket, c, avg_ms, max_ms in cur:
                     try:
                         b_i = int(bucket)
                     except (
@@ -1002,7 +1025,15 @@ class SqliteStatsStore(BaseStatsStore):
                         Exception
                     ):  # pragma: nocover - SQLite COUNT yields integer-like values
                         c_i = 0
-                    rows.append((b_i, None, c_i))
+                    try:
+                        avg_f = float(avg_ms) if avg_ms is not None else None
+                    except (TypeError, ValueError):
+                        avg_f = None
+                    try:
+                        max_f = float(max_ms) if max_ms is not None else None
+                    except (TypeError, ValueError):
+                        max_f = None
+                    lat_rows.append((b_i, c_i, avg_f, max_f))
         except Exception as exc:  # pragma: no cover - defensive
             logger.error(
                 "SqliteStatsStore aggregate_query_log_counts error: %s",
@@ -1010,6 +1041,7 @@ class SqliteStatsStore(BaseStatsStore):
                 exc_info=True,
             )
             rows = []
+            lat_rows = []
 
         # Dense fill for the common single-series case.
         if not group_col:
@@ -1028,17 +1060,24 @@ class SqliteStatsStore(BaseStatsStore):
                     "items": [],
                 }
 
-            by_bucket = {b: c for (b, _g, c) in rows}
+            by_bucket = {b: (c, avg, mx) for (b, c, avg, mx) in lat_rows}
             items: List[Dict[str, Any]] = []
             for b in range(num):
                 b_start = start_f + (b * interval_i)
                 b_end = min(end_f, b_start + interval_i)
+                count, avg_ms, max_ms = by_bucket.get(b, (0, None, None))
                 items.append(
                     {
                         "bucket": b,
                         "bucket_start_ts": b_start,
                         "bucket_end_ts": b_end,
-                        "count": int(by_bucket.get(b, 0)),
+                        "count": int(count),
+                        "avg_latency_ms": (
+                            round(avg_ms, 3) if avg_ms is not None else None
+                        ),
+                        "max_latency_ms": (
+                            round(max_ms, 3) if max_ms is not None else None
+                        ),
                     }
                 )
             return {

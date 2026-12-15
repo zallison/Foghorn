@@ -231,6 +231,7 @@ class MqttLogging(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:  # type: ignore[override]
         """Dispatch a DNS query-log entry synchronously or via async worker.
 
@@ -245,6 +246,7 @@ class MqttLogging(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload from the resolver.
+            latency_ms: Optional end-to-end latency in milliseconds.
 
         Outputs:
             None; publishes immediately when async_logging is False, otherwise
@@ -263,6 +265,7 @@ class MqttLogging(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                latency_ms,
             )
         else:
             self._insert_query_log(
@@ -276,6 +279,7 @@ class MqttLogging(BaseStatsStore):
                 error,
                 first,
                 result_json,
+                latency_ms,
             )
 
     def _insert_query_log(
@@ -290,6 +294,7 @@ class MqttLogging(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:  # type: ignore[override]
         """Publish a DNS query-log entry as a JSON message to MQTT.
 
@@ -304,6 +309,8 @@ class MqttLogging(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload from the resolver.
+            latency_ms: Optional end-to-end latency in milliseconds; omitted
+                from the message when None.
 
         Outputs:
             None; best-effort publish to the configured MQTT topic.
@@ -323,6 +330,12 @@ class MqttLogging(BaseStatsStore):
             "error": error,
             "first": first,
         }
+
+        if latency_ms is not None:
+            try:
+                payload["latency_ms"] = float(latency_ms)
+            except (TypeError, ValueError):
+                pass
 
         # Include the original result_json as a nested object when possible so
         # that downstream consumers can access full resolver responses.

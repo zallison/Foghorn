@@ -290,6 +290,7 @@ class JsonLogging(BaseStatsStore):
         error: Optional[str],
         first: Optional[str],
         result_json: str,
+        latency_ms: Optional[float] = None,
     ) -> None:  # type: ignore[override]
         """Append a DNS query-log entry as a single-line JSON record.
 
@@ -304,6 +305,8 @@ class JsonLogging(BaseStatsStore):
             error: Optional error summary.
             first: Optional first answer value.
             result_json: JSON-encoded result payload from the resolver.
+            latency_ms: Optional end-to-end latency in milliseconds; omitted
+                from the record when None.
 
         Outputs:
             None; best-effort append to the configured log file. Append/rewrite
@@ -333,6 +336,12 @@ class JsonLogging(BaseStatsStore):
             "first": first,
             "hostname": hostname,
         }
+
+        if latency_ms is not None:
+            try:
+                payload["latency_ms"] = float(latency_ms)
+            except (TypeError, ValueError):
+                pass
 
         # Include parsed result when it is a JSON object; ignore malformed
         # payloads defensively.

@@ -489,6 +489,7 @@ class _StatsCollectorRecordUtils:
         first: Optional[str],
         result: Optional[Dict[str, Any]],
         ts: Optional[float] = None,
+        latency_ms: Optional[float] = None,
     ) -> None:
         """Record a completed DNS query into the persistent query log.
 
@@ -504,6 +505,8 @@ class _StatsCollectorRecordUtils:
             result: Optional structured result mapping to be JSON-encoded.
             ts: Optional Unix timestamp. When omitted, current time is used and
                 rounded to millisecond precision.
+            latency_ms: Optional end-to-end latency in milliseconds; stored as
+                NULL when the caller has no timing.
 
         Outputs:
             None.
@@ -551,6 +554,7 @@ class _StatsCollectorRecordUtils:
                 error=error,
                 first=first,
                 result_json=payload,
+                latency_ms=latency_ms,
             )
         except Exception:  # pragma: no cover
             logger.debug(
