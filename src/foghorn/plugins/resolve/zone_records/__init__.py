@@ -2301,6 +2301,67 @@ class ZoneRecords(BasePlugin):
             "records": rows,
         }
 
+    def get_admin_ui_descriptor(self) -> dict[str, object]:
+        """Brief: Describe ZoneRecords admin UI using a generic snapshot layout.
+
+        Inputs:
+          - None (uses the plugin instance name for routing).
+
+        Outputs:
+          - dict with keys:
+              * name: Effective plugin instance name.
+              * title: Human-friendly tab title.
+              * order: Integer ordering hint among plugin tabs.
+              * kind: Descriptor kind used for UI grouping and iconography.
+              * endpoints: Mapping with a "snapshot" URL.
+              * layout: Generic section/column description for the frontend.
+        """
+
+        plugin_name = str(getattr(self, "name", "") or "").strip()
+        base_title = "Zone Records"
+        title = f"{base_title} ({plugin_name})" if plugin_name else base_title
+        snapshot_url = f"/api/v1/plugins/{plugin_name}/snapshot"
+
+        layout: dict[str, object] = {
+            "sections": [
+                {
+                    "id": "summary",
+                    "title": "Summary",
+                    "type": "kv",
+                    "path": "summary",
+                    "rows": [
+                        {"key": "zones", "label": "Zones"},
+                        {"key": "rrsets", "label": "RRsets"},
+                        {"key": "records", "label": "Records"},
+                        {"key": "owners", "label": "Owners"},
+                    ],
+                },
+                {
+                    "id": "records",
+                    "title": "Records",
+                    "type": "table",
+                    "path": "records",
+                    "columns": [
+                        {"key": "zone", "label": "Zone"},
+                        {"key": "owner", "label": "Owner"},
+                        {"key": "qtype", "label": "Type"},
+                        {"key": "ttl", "label": "TTL", "align": "right"},
+                        {"key": "value", "label": "Value"},
+                        {"key": "sources", "label": "Sources"},
+                    ],
+                },
+            ]
+        }
+
+        return {
+            "name": plugin_name,
+            "title": title,
+            "order": 75,
+            "kind": "zone_records",
+            "endpoints": {"snapshot": snapshot_url},
+            "layout": layout,
+        }
+
     def _admin_editable_file_paths(self) -> list[str]:
         """Brief: Return normalized list of file paths allowed for admin persistence.
 
