@@ -135,7 +135,9 @@ class TestPluginPayloadBuilders:
             build_plugin_etc_hosts_lookup_payload([plugin], "etc", name=" ")
         assert exc.value.status_code == 400
 
-        out = build_plugin_etc_hosts_lookup_payload([plugin], "etc", name="example.com.")
+        out = build_plugin_etc_hosts_lookup_payload(
+            [plugin], "etc", name="example.com."
+        )
         assert out["entry"]["name"] == "example.com"
         assert out["entry"]["value"] == "192.0.2.4"
         assert out["entry"]["source"] == "/tmp/hosts"
@@ -179,7 +181,9 @@ class TestPluginPayloadBuilders:
             },
         )
         with pytest.raises(AdminLogicHttpError) as exc:
-            build_plugin_mdns_services_payload([plugin], "mdns", status="sideways", service_type=None)
+            build_plugin_mdns_services_payload(
+                [plugin], "mdns", status="sideways", service_type=None
+            )
         assert exc.value.status_code == 400
 
         out_all = build_plugin_mdns_services_payload(
@@ -251,7 +255,9 @@ class TestPluginPayloadBuilders:
         assert out["qname"] == "a.com"
 
         plugin._match_upstream_candidates = lambda _qname: "not-a-list"
-        out_empty = build_plugin_upstream_evaluate_payload([plugin], "router", qname="a.com")
+        out_empty = build_plugin_upstream_evaluate_payload(
+            [plugin], "router", qname="a.com"
+        )
         assert out_empty["matched"] is False
         assert out_empty["candidates"] == []
 
@@ -302,7 +308,9 @@ class TestRateLimitProfilesPayload:
         assert out["profiles"][0]["current_rps"] == 7.5
 
         with pytest.raises(AdminLogicHttpError) as bad_sort:
-            build_plugin_rate_limit_profiles_payload([plugin], "rl", limit=1, sort="bogus")
+            build_plugin_rate_limit_profiles_payload(
+                [plugin], "rl", limit=1, sort="bogus"
+            )
         assert bad_sort.value.status_code == 400
 
     def test_rate_limit_profile_unavailable_storage_and_query_failure(self) -> None:
@@ -311,7 +319,9 @@ class TestRateLimitProfilesPayload:
         plugin._db_lock = None
         plugin._conn = None
         with pytest.raises(AdminLogicHttpError) as unavailable:
-            build_plugin_rate_limit_profiles_payload([plugin], "rl", limit=10, sort=None)
+            build_plugin_rate_limit_profiles_payload(
+                [plugin], "rl", limit=10, sort=None
+            )
         assert unavailable.value.status_code == 404
 
         class _BrokenConn:
@@ -323,14 +333,18 @@ class TestRateLimitProfilesPayload:
         plugin2._db_lock = _Lock()
         plugin2._conn = _BrokenConn()
         with pytest.raises(AdminLogicHttpError) as broken:
-            build_plugin_rate_limit_profiles_payload([plugin2], "rl2", limit=10, sort=None)
+            build_plugin_rate_limit_profiles_payload(
+                [plugin2], "rl2", limit=10, sort=None
+            )
         assert broken.value.status_code == 500
 
 
 class TestAdminRuntimeAndConfigHelpers:
     """Branch coverage for runtime-status and config verification helpers."""
 
-    def test_build_admin_status_payload_with_metrics_and_restart(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_build_admin_status_payload_with_metrics_and_restart(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         store = SimpleNamespace(get_async_queue_metrics=lambda: {"queued": 2})
         stats = SimpleNamespace(_store=store)
         runtime = SimpleNamespace(get_restart_pending=lambda: {"reason": "config"})
@@ -379,7 +393,9 @@ class TestAdminRuntimeAndConfigHelpers:
         assert out["rate_limit"]["plugin_count"] == 1
         assert out["records"]["validate_supported"] is True
 
-    def test_build_config_verify_payload_branches(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_build_config_verify_payload_branches(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
         with pytest.raises(AdminLogicHttpError) as no_path:
             build_config_verify_payload(raw_yaml=None, config_path=None, current_cfg={})
         assert no_path.value.status_code == 500
@@ -394,11 +410,15 @@ class TestAdminRuntimeAndConfigHelpers:
                 return {"a": 1}
             raise ValueError("bad file")
 
-        monkeypatch.setattr(runtime_config, "load_config_from_disk", _load_config_from_disk)
+        monkeypatch.setattr(
+            runtime_config, "load_config_from_disk", _load_config_from_disk
+        )
         monkeypatch.setattr(
             runtime_config,
             "analyze_config_change",
-            lambda desired_cfg, current_cfg: {"restart_required": desired_cfg != current_cfg},
+            lambda desired_cfg, current_cfg: {
+                "restart_required": desired_cfg != current_cfg
+            },
         )
         cfg_path = tmp_path / "foghorn.yaml"
         cfg_path.write_text("a: 1\n", encoding="utf-8")
@@ -417,7 +437,9 @@ class TestAdminRuntimeAndConfigHelpers:
 
         monkeypatch.setattr(runtime_config, "load_config_from_disk", _raise_load)
         with pytest.raises(AdminLogicHttpError) as bad_parse:
-            build_config_verify_payload(raw_yaml=None, config_path=str(cfg_path), current_cfg={})
+            build_config_verify_payload(
+                raw_yaml=None, config_path=str(cfg_path), current_cfg={}
+            )
         assert bad_parse.value.status_code == 400
 
 
@@ -452,10 +474,14 @@ class TestExecuteHelpers:
         out = execute_query_log_clear(store=_Store(), filters={"a": 1}, dry_run=True)
         assert out["matched"] == 3
         assert out["deleted"] == 2
-        fallback = execute_query_log_clear(store=_Store(), filters={"non_dict": True}, dry_run=False)
+        fallback = execute_query_log_clear(
+            store=_Store(), filters={"non_dict": True}, dry_run=False
+        )
         assert fallback["matched"] == 0
         with pytest.raises(AdminLogicHttpError) as err:
-            execute_query_log_clear(store=_Store(), filters={"explode": True}, dry_run=False)
+            execute_query_log_clear(
+                store=_Store(), filters={"explode": True}, dry_run=False
+            )
         assert err.value.status_code == 500
 
     def test_execute_query_log_export_branches_and_csv_escaping(self) -> None:
@@ -659,7 +685,9 @@ class TestExecuteHelpers:
 
         conn_b = _Conn()
         store_b = StatsSQLiteStore(batch=False, conn=conn_b)
-        out_opt = execute_query_log_compact(store=store_b, mode="optimize", dry_run=False)
+        out_opt = execute_query_log_compact(
+            store=store_b, mode="optimize", dry_run=False
+        )
         assert out_opt["status"] == "ok"
         assert out_opt["mode"] == "optimize"
         assert "PRAGMA optimize" in conn_b.ops
@@ -682,9 +710,7 @@ class TestExecuteHelpers:
 
         boom_store = StatsSQLiteStore(batch=False, conn=_BoomConn())
         with pytest.raises(AdminLogicHttpError) as compact_error:
-            execute_query_log_compact(
-                store=boom_store, mode="vacuum", dry_run=False
-            )
+            execute_query_log_compact(store=boom_store, mode="vacuum", dry_run=False)
         assert compact_error.value.status_code == 500
 
     def test_execute_rate_limit_keys_list_and_clear(self) -> None:
@@ -804,7 +830,12 @@ class TestExecuteHelpers:
             plugins=[plugin],
             target="etc_hosts",
             plugin_name="etc",
-            payload={"name": "a.example", "value": "192.0.2.7", "persist": False, "ttl": 45},
+            payload={
+                "name": "a.example",
+                "value": "192.0.2.7",
+                "persist": False,
+                "ttl": 45,
+            },
             runtime_state=runtime,
         )
         assert out_temp["status"] == "ok"
@@ -835,7 +866,12 @@ class TestExecuteHelpers:
             plugins=[plugin],
             target="zone_records",
             plugin_name="zr",
-            payload={"owner": "example.com", "qtype": "A", "value": "192.0.2.5", "ttl": 60},
+            payload={
+                "owner": "example.com",
+                "qtype": "A",
+                "value": "192.0.2.5",
+                "ttl": 60,
+            },
         )
         assert validated["result"]["validated"]["ttl"] == 60
 
@@ -843,7 +879,12 @@ class TestExecuteHelpers:
             plugins=[plugin],
             target="zone_records",
             plugin_name="zr",
-            payload={"owner": "example.com", "qtype": "A", "value": "192.0.2.5", "ttl": 60},
+            payload={
+                "owner": "example.com",
+                "qtype": "A",
+                "value": "192.0.2.5",
+                "ttl": 60,
+            },
         )
         assert applied["status"] == "ok"
 
@@ -880,12 +921,47 @@ class TestExecuteHelpers:
             def list_temporary_records(self, **kwargs: Any) -> list[dict[str, Any]]:
                 _ = kwargs
                 return [
-                    {"key": "k1", "payload": {"owner": "example.com", "qtype": "A", "value": "192.0.2.1"}},
-                    {"key": "k2", "payload": {"owner": "example.com.", "qtype": "AAAA", "value": "2001:db8::1"}},
-                    {"key": "k3", "payload": {"owner": "other.example", "qtype": "A", "value": "192.0.2.9"}},
-                    {"key": "", "payload": {"owner": "example.com", "qtype": "TXT", "value": "x"}},
+                    {
+                        "key": "k1",
+                        "payload": {
+                            "owner": "example.com",
+                            "qtype": "A",
+                            "value": "192.0.2.1",
+                        },
+                    },
+                    {
+                        "key": "k2",
+                        "payload": {
+                            "owner": "example.com.",
+                            "qtype": "AAAA",
+                            "value": "2001:db8::1",
+                        },
+                    },
+                    {
+                        "key": "k3",
+                        "payload": {
+                            "owner": "other.example",
+                            "qtype": "A",
+                            "value": "192.0.2.9",
+                        },
+                    },
+                    {
+                        "key": "",
+                        "payload": {
+                            "owner": "example.com",
+                            "qtype": "TXT",
+                            "value": "x",
+                        },
+                    },
                     {"key": "k4", "payload": "bad"},
-                    {"key": "k5", "payload": {"owner": "example.com", "qtype": "MX", "value": "mail.example"}},
+                    {
+                        "key": "k5",
+                        "payload": {
+                            "owner": "example.com",
+                            "qtype": "MX",
+                            "value": "mail.example",
+                        },
+                    },
                 ]
 
         out = execute_records_delete(
@@ -897,6 +973,7 @@ class TestExecuteHelpers:
         )
         assert out["status"] == "ok"
         assert set(removed_keys) == {"k1", "k2", "k5"}
+
     def test_execute_records_list_uses_default_limit_and_include_expired(self) -> None:
         """Brief: records-list helper applies default include_expired and limit values.
 
@@ -915,6 +992,7 @@ class TestExecuteHelpers:
                 return [{"key": "etc_hosts:eh:a.example"}]
 
         payload = admin_logic.execute_records_list(
+            plugins=[SimpleNamespace(name="eh")],
             runtime_state=_Runtime(),
             target="etc_hosts",
             plugin_name="eh",
@@ -924,6 +1002,25 @@ class TestExecuteHelpers:
         assert calls
         assert calls[0]["include_expired"] is True
         assert calls[0]["limit"] == 500
+
+    def test_execute_records_list_rejects_unknown_plugin(self) -> None:
+        """Brief: records-list helper rejects plugin names that are not loaded.
+
+        Inputs:
+          - None; passes a plugin list that does not contain the requested name.
+
+        Outputs:
+          - None; asserts AdminLogicHttpError with status_code 404.
+        """
+
+        with pytest.raises(admin_logic.AdminLogicHttpError) as exc_info:
+            admin_logic.execute_records_list(
+                plugins=[SimpleNamespace(name="other")],
+                runtime_state=None,
+                target="etc_hosts",
+                plugin_name="eh",
+            )
+        assert exc_info.value.status_code == 404
 
     def test_find_plugin_instance_by_name_still_works_with_new_branches(self) -> None:
         plugin = SimpleNamespace(name="target")
@@ -951,7 +1048,9 @@ class TestAdditionalBranchCoverage:
                 return {"root": {"a": 2, "b": "x"}, "old": True}
             raise ValueError("bad path")
 
-        monkeypatch.setattr(runtime_config, "load_config_from_disk", _load_config_from_disk)
+        monkeypatch.setattr(
+            runtime_config, "load_config_from_disk", _load_config_from_disk
+        )
         monkeypatch.setattr(
             runtime_config,
             "analyze_config_change",
@@ -1077,7 +1176,9 @@ class TestAdditionalBranchCoverage:
         rl.name = "rl"
         rl._db_lock = _Lock()
         rl._conn = _BrokenConn()
-        rl._get_current_window_rps_snapshot = lambda limit=0: (_ for _ in ()).throw(RuntimeError("snap down"))
+        rl._get_current_window_rps_snapshot = lambda limit=0: (_ for _ in ()).throw(
+            RuntimeError("snap down")
+        )
 
         out = execute_rate_limit_hot_keys(plugins=[rl], plugin_name="rl", limit=5)
         assert out["status"] == "ok"
@@ -1090,30 +1191,56 @@ class TestAdditionalBranchCoverage:
     def test_execute_records_purge_expired_paths(self) -> None:
         """Brief: cover purge-expired success, filtering, and failure branches."""
 
-        assert execute_records_purge_expired(
-            runtime_state=None,
-            plugins=[],
-            target="etc_hosts",
-            plugin_name="etc",
-        )["removed"] == 0
+        assert (
+            execute_records_purge_expired(
+                runtime_state=None,
+                plugins=[],
+                target="etc_hosts",
+                plugin_name="etc",
+            )["removed"]
+            == 0
+        )
 
         class _RuntimeNoFn:
             pass
 
-        assert execute_records_purge_expired(
-            runtime_state=_RuntimeNoFn(),
-            plugins=[],
-            target="etc_hosts",
-            plugin_name="etc",
-        )["failed"] == 0
+        assert (
+            execute_records_purge_expired(
+                runtime_state=_RuntimeNoFn(),
+                plugins=[],
+                target="etc_hosts",
+                plugin_name="etc",
+            )["failed"]
+            == 0
+        )
 
         class _Runtime:
             def purge_expired_temporary_records(self) -> list[dict[str, Any]]:
                 return [
-                    {"key": "a", "target": "etc_hosts", "plugin": "etc", "payload": {"name": "x.example"}},
-                    {"key": "b", "target": "etc_hosts", "plugin": "etc", "payload": {"name": "boom.example"}},
-                    {"key": "c", "target": "zone_records", "plugin": "zr", "payload": {"owner": "a", "qtype": "A", "value": "1.1.1.1"}},
-                    {"key": "d", "target": "etc_hosts", "plugin": "other", "payload": {"name": "skip.example"}},
+                    {
+                        "key": "a",
+                        "target": "etc_hosts",
+                        "plugin": "etc",
+                        "payload": {"name": "x.example"},
+                    },
+                    {
+                        "key": "b",
+                        "target": "etc_hosts",
+                        "plugin": "etc",
+                        "payload": {"name": "boom.example"},
+                    },
+                    {
+                        "key": "c",
+                        "target": "zone_records",
+                        "plugin": "zr",
+                        "payload": {"owner": "a", "qtype": "A", "value": "1.1.1.1"},
+                    },
+                    {
+                        "key": "d",
+                        "target": "etc_hosts",
+                        "plugin": "other",
+                        "payload": {"name": "skip.example"},
+                    },
                 ]
 
         plugin = EtcHosts()
@@ -1154,9 +1281,7 @@ class TestAdditionalBranchCoverage:
 
         upstreams = [{"host": "8.8.8.8", "port": 53}]
         snap_obj = SimpleNamespace(
-            upstreams={
-                "8.8.8.8:53": {"success": 4, "timeout": 2, "ok": 3, "bad": -4}
-            }
+            upstreams={"8.8.8.8:53": {"success": 4, "timeout": 2, "ok": 3, "bad": -4}}
         )
 
         class _Collector:
@@ -1188,7 +1313,10 @@ class TestAdditionalBranchCoverage:
         """Brief: upstream status handles malformed collector snapshot and backup rows."""
 
         upstreams = [{"host": "1.1.1.1", "port": 53}, "bad-upstream"]
-        backup = [{"host": "9.9.9.9", "port": 53}, {"endpoint": "https://dns.example/dns-query"}]
+        backup = [
+            {"host": "9.9.9.9", "port": 53},
+            {"endpoint": "https://dns.example/dns-query"},
+        ]
 
         class _CollectorNoSnapshot:
             snapshot = None
@@ -1232,8 +1360,8 @@ class TestAdditionalBranchCoverage:
             )
         assert unsupported_apply.value.status_code == 400
 
-        plugin.admin_apply_record_mutation = (
-            lambda **kwargs: (_ for _ in ()).throw(ValueError("apply failed"))
+        plugin.admin_apply_record_mutation = lambda **kwargs: (_ for _ in ()).throw(
+            ValueError("apply failed")
         )
         with pytest.raises(AdminLogicHttpError) as apply_failed:
             execute_records_apply(
@@ -1244,8 +1372,8 @@ class TestAdditionalBranchCoverage:
             )
         assert apply_failed.value.status_code == 400
 
-        plugin.admin_delete_record_mutation = (
-            lambda **kwargs: (_ for _ in ()).throw(ValueError("delete failed"))
+        plugin.admin_delete_record_mutation = lambda **kwargs: (_ for _ in ()).throw(
+            ValueError("delete failed")
         )
         with pytest.raises(AdminLogicHttpError) as delete_failed:
             execute_records_delete(

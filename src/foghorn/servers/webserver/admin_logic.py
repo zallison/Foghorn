@@ -3042,6 +3042,7 @@ def execute_rate_limit_reset_counters(
 
 def execute_records_list(
     *,
+    plugins: Iterable[object],
     runtime_state: object | None,
     target: str,
     plugin_name: str,
@@ -3051,6 +3052,7 @@ def execute_records_list(
     """Brief: List tracked temporary records for one plugin/target.
 
     Inputs:
+      - plugins: Loaded plugin instances.
       - runtime_state: Optional admin runtime state.
       - target: Record target namespace.
       - plugin_name: Plugin instance name.
@@ -3060,6 +3062,10 @@ def execute_records_list(
     Outputs:
       - Dict with temporary-record rows.
     """
+
+    plugin = find_plugin_instance_by_name(plugins, plugin_name)
+    if plugin is None:
+        raise AdminLogicHttpError(status_code=404, detail="plugin not found")
 
     if runtime_state is None:
         return {"status": "ok", "items": [], "count": 0}
