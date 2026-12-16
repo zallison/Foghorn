@@ -17,9 +17,11 @@ from datetime import datetime, timezone
 import pytest
 
 import foghorn.plugins.resolve.file_downloader as file_downloader_mod
+from foghorn.plugins.resolve.base import AdminPageSpec
 from foghorn.plugins.resolve.file_downloader import FileDownloader
 from foghorn.servers.webserver.admin_logic import (
     build_plugin_snapshot_payload,
+    collect_admin_pages_for_response,
     collect_plugin_ui_descriptors,
 )
 
@@ -327,3 +329,29 @@ def test_snapshot_payload_via_admin_logic(downloader):
     assert isinstance(data["lists"], list)
     assert "downloader" in data
     json.dumps(payload)
+
+
+def test_admin_pages_shape(downloader):
+    """Brief: FileDownloader exposes a single documentation admin page.
+
+    Inputs:
+      - downloader: FileDownloader fixture.
+
+    Outputs:
+      - None; assertions validate the page spec and admin-logic collection.
+    """
+
+    pages = downloader.get_admin_pages()
+    assert isinstance(pages, list) and len(pages) == 1
+    spec = pages[0]
+    assert isinstance(spec, AdminPageSpec)
+    assert spec.slug == "file-downloader"
+    assert spec.title == "File Downloader"
+    assert spec.kind == "file_downloader"
+    assert spec.layout == "one_column"
+    assert spec.description
+
+    collected = collect_admin_pages_for_response([downloader])
+    assert any(
+        p["plugin"] == "lists_dl" and p["slug"] == "file-downloader" for p in collected
+    )

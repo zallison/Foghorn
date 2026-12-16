@@ -43,6 +43,9 @@ class CachePlugin:
     """
 
     aliases: tuple[str, ...] = ()
+    # Canonical admin-UI identity: the descriptor name fallback, the plugin
+    # card id chip and admin page routing all use this name.
+    name: str = "cache"
 
     def get_admin_ui_descriptor(self) -> Optional[dict[str, object]]:
         """Brief: Describe this cache plugin's admin web UI surface (if any).

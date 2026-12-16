@@ -189,6 +189,55 @@ def test_list_plugin_ui_descriptors_and_title_normalisation(
     assert any(t.startswith("Docker") for t in titles)
 
 
+def test_cache_admin_pages_and_detail(
+    monkeypatch: pytest.MonkeyPatch, web_config: dict[str, Any]
+) -> None:
+    """Brief: The global DNS cache surfaces its docs page via plugin_pages routes.
+
+    Inputs:
+      - monkeypatch/web_config fixtures; DNS_CACHE replaced with a real
+        in-memory cache backend, then a descriptor-less backend.
+
+    Outputs:
+      - /api/v1/plugin_pages lists the cache page; the detail route serves it;
+        /api/v1/plugin_docs/cache serves the Markdown doc; a backend without
+        admin pages contributes nothing.
+    """
+
+    from foghorn.plugins.cache.in_memory_ttl import InMemoryTTLCache
+    from foghorn.plugins.cache.none import NullCache
+    from foghorn.plugins.resolve import base as plugin_base
+
+    monkeypatch.setattr(plugin_base, "DNS_CACHE", InMemoryTTLCache(), raising=False)
+    app = create_app(None, web_config, None, None, None, plugins=[])
+    client = TestClient(app)
+
+    resp = client.get("/api/v1/plugin_pages")
+    assert resp.status_code == 200
+    pages = resp.json()["pages"]
+    assert any(
+        p["plugin"] == "cache" and p["slug"] == "cache" and p["kind"] == "cache"
+        for p in pages
+    )
+
+    detail = client.get("/api/v1/plugin_pages/cache/cache")
+    assert detail.status_code == 200
+    page = detail.json()["page"]
+    assert page["plugin"] == "cache"
+    assert page["title"] == "DNS Cache"
+    assert page["kind"] == "cache"
+
+    doc = client.get("/api/v1/plugin_docs/cache")
+    assert doc.status_code == 200
+    assert doc.json()["markdown"].startswith("# DNS cache")
+
+    # A backend without admin pages contributes no pages.
+    monkeypatch.setattr(plugin_base, "DNS_CACHE", NullCache(), raising=False)
+    resp2 = client.get("/api/v1/plugin_pages")
+    assert resp2.status_code == 200
+    assert not any(p["plugin"] == "cache" for p in resp2.json()["pages"])
+
+
 def test_cache_snapshot_404_and_success(
     monkeypatch: pytest.MonkeyPatch, web_config: dict[str, Any]
 ) -> None:

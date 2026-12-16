@@ -1378,6 +1378,41 @@ def test_threaded_schedule_restart_calls_signal_helper(
     assert captured == [(int(signal.SIGHUP), 2.5)]
 
 
+def test_threaded_plugin_pages_include_dns_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Brief: Threaded plugin_pages routes surface the global DNS cache docs page.
+
+    Inputs:
+      - monkeypatch fixture replacing the global DNS cache with a real
+        in-memory backend.
+
+    Outputs:
+      - /api/v1/plugin_pages lists the cache page and the detail route serves it.
+    """
+
+    from foghorn.plugins.cache.in_memory_ttl import InMemoryTTLCache
+    from foghorn.plugins.resolve import base as plugin_base
+
+    cfg = {"webserver": {"auth": {"mode": "none"}}}
+    monkeypatch.setattr(plugin_base, "DNS_CACHE", InMemoryTTLCache(), raising=False)
+
+    st, _h, b = _one_shot_http_request(
+        method="GET", path="/api/v1/plugin_pages", config=cfg
+    )
+    assert st == 200
+    pages = json.loads(b.decode("utf-8"))["pages"]
+    assert any(p["plugin"] == "cache" and p["slug"] == "cache" for p in pages)
+
+    st2, _h2, b2 = _one_shot_http_request(
+        method="GET", path="/api/v1/plugin_pages/cache/cache", config=cfg
+    )
+    assert st2 == 200
+    page = json.loads(b2.decode("utf-8"))["page"]
+    assert page["plugin"] == "cache"
+    assert page["title"] == "DNS Cache"
+
+
 def test_threaded_cache_snapshot_and_table_branches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

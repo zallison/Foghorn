@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from foghorn.security_limits import maybe_parse_content_length
 from foghorn.utils import condition_logging as condition_log
 
-from .base import BasePlugin
+from .base import AdminPageSpec, BasePlugin
 
 logger = logging.getLogger(__name__)
 
@@ -1382,6 +1382,30 @@ class FileDownloader(BasePlugin):
             FAILURE_BACKOFF_BASE_SECONDS * (2 ** max(0, count - 1)),
         )
         return (now - last_failure) < backoff
+
+    def get_admin_pages(self) -> list[AdminPageSpec]:
+        """Brief: Describe the FileDownloader admin documentation page.
+
+        Inputs:
+          - None; uses the plugin instance name for routing.
+
+        Outputs:
+          - list[AdminPageSpec]: A single page descriptor for the downloader
+            documentation.
+        """
+
+        return [
+            AdminPageSpec(
+                slug="file-downloader",
+                title="File Downloader",
+                description=(
+                    "How the file downloader fetches and refreshes "
+                    "domain-list files that other plugins consume."
+                ),
+                layout="one_column",
+                kind="file_downloader",
+            )
+        ]
 
     def get_admin_ui_descriptor(self) -> dict[str, object]:
         """Brief: Describe FileDownloader admin UI using a generic snapshot layout.

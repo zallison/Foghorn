@@ -289,3 +289,56 @@ def test_in_memory_ttl_cache_purge_and_admin_descriptor() -> None:
     assert "layout" in desc and isinstance(desc["layout"], dict)
     sections = desc["layout"].get("sections")
     assert isinstance(sections, list) and sections
+
+
+def test_cache_plugin_default_name_and_admin_pages() -> None:
+    """Brief: CachePlugin names itself "cache" and admin-capable backends expose a docs page.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts the class-level name and the admin page spec shape, and
+        that admin-logic collection routes the page under plugin "cache".
+    """
+
+    from foghorn.servers.webserver.admin_logic import (
+        collect_admin_pages_for_response,
+    )
+
+    # The base class carries the canonical admin-UI identity.
+    assert CachePlugin.name == "cache"
+    plugin = InMemoryTTLCache()
+    assert plugin.name == "cache"
+
+    pages = plugin.get_admin_pages()
+    assert isinstance(pages, list) and len(pages) == 1
+    spec = pages[0]
+    assert spec["slug"] == "cache"
+    assert spec["title"] == "DNS Cache"
+    assert spec["kind"] == "cache"
+    assert spec["layout"] == "one_column"
+    assert spec["description"]
+
+    collected = collect_admin_pages_for_response([plugin])
+    assert any(p["plugin"] == "cache" and p["slug"] == "cache" for p in collected)
+
+
+def test_cache_admin_pages_sqlite_backend(tmp_path) -> None:
+    """Brief: The sqlite backend mirrors the same cache documentation page spec.
+
+    Inputs:
+      - tmp_path: Pytest-provided temporary directory for the database file.
+
+    Outputs:
+      - None; asserts the page spec shape on a SQLite3Cache instance.
+    """
+
+    from foghorn.plugins.cache.sqlite_cache import SQLite3Cache
+
+    cache = SQLite3Cache(db_path=str(tmp_path / "cache.db"))
+    assert cache.name == "cache"
+    pages = cache.get_admin_pages()
+    assert isinstance(pages, list) and len(pages) == 1
+    assert pages[0]["slug"] == "cache"
+    assert pages[0]["kind"] == "cache"

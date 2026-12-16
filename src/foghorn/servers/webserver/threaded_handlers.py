@@ -3196,6 +3196,43 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         self._apply_cors_headers()
         self.end_headers()
 
+    def _append_dns_cache_for_admin(self, plugins_list: list[object]) -> list[object]:
+        """Brief: Append the global DNS cache when it exposes admin UI.
+
+        Inputs:
+          - plugins_list: Mutable list of plugin instances (modified in place).
+
+        Outputs:
+          - The same list with the DNS cache appended when the global cache
+            exposes an admin UI descriptor and its name is not API-disabled.
+
+        Notes:
+          - Mirrors the cache append in _handle_plugins_ui_descriptors so page
+            endpoints and descriptor endpoints agree on cache inclusion.
+        """
+
+        try:
+            from ...plugins.resolve import base as plugin_base
+
+            cache = getattr(plugin_base, "DNS_CACHE", None)
+        except Exception:  # pragma: no cover - import/env failure is runtime-dependent
+            cache = None
+
+        if cache is not None:
+            try:
+                get_desc = getattr(cache, "get_admin_ui_descriptor", None)
+            except Exception:
+                get_desc = None
+            if callable(get_desc):
+                cache_name = str(getattr(cache, "name", "") or "").strip()
+                if (
+                    not cache_name
+                    or cache_name not in self._plugin_api_disabled_names()
+                ):
+                    plugins_list.append(cache)
+
+        return plugins_list
+
     def _handle_plugin_pages_list(self) -> None:
         """Brief: Handle GET /api/v1/plugin_pages for the threaded admin server.
 
@@ -3211,6 +3248,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         plugins_list = self._filter_plugins_for_api(
             getattr(self._server(), "plugins", []) or []
         )
+        self._append_dns_cache_for_admin(plugins_list)
         pages = _admin_logic.collect_admin_pages_for_response(plugins_list)
 
         self._send_json(
@@ -3675,6 +3713,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         plugins_list = self._filter_plugins_for_api(
             getattr(self._server(), "plugins", []) or []
         )
+        self._append_dns_cache_for_admin(plugins_list)
         detail = _admin_logic.find_admin_page_detail(
             plugins_list, plugin_name, page_slug
         )

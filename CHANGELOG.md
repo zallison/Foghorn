@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 ### Added
+- Cache and FileDownloader admin documentation: the in-memory-TTL/sqlite cache backends and FileDownloader expose `get_admin_pages()` (page kinds `cache` / `file_downloader`), so admin plugin cards link a Documentation page; the CachePlugin base now carries a canonical `name` of `cache`; adds `docs/plugins/cache.md` covering cache backends/aliases, `server.cache` configuration, eviction policies, and hit/miss statistics.
 - Per-query latency lands in the query log: every backend accepts `latency_ms` on insert (sqlite/mysql/mariadb/postgres gain the column via an in-place `ALTER TABLE` migration; the legacy `StatsSQLiteStore` too), aggregate buckets carry `avg_latency_ms`/`max_latency_ms` (SQL AVG/MAX skip NULL rows), and `status` joins the group-by allowlist — the admin UI charts hit rate and latency trend per time bucket from these.
 - `/api/v1/stats` and `/stats` expose `latency_buckets`: per-bin counts from the cumulative latency histogram (25 log-ms bins plus a ≥ 10 s overflow entry with `upper_ms` null), powering the admin UI latency-distribution chart; summary `latency` keys unchanged.
 - UnifiHosts `strip_mac_suffix` (default `true`): drop trailing full/partial MAC tails from UniFi client/device names before DNS labels are published (e.g. `Ryan's Laptop 00:FF` → `ryan-s-laptop`); set `false` to keep the previous MAC-in-label behavior.

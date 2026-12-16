@@ -485,6 +485,35 @@ class SQLite3Cache(CachePlugin):
 
         return {"summary": summary, "caches": caches, "decorated": decorated_rows}
 
+    def get_admin_pages(self) -> list[dict[str, object]]:
+        """Brief: Describe the cache admin documentation page.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - list[dict]: One page spec routed as plugin "cache", slug "cache".
+
+        Notes:
+          - Plain dict specs keep cache plugins independent of the resolve
+            plugin base (importing it here would create an import cycle).
+          - kind "cache" maps the page to the bundled cache.md documentation
+            and the cache icon in the admin UI.
+        """
+
+        return [
+            {
+                "slug": "cache",
+                "title": "DNS Cache",
+                "description": (
+                    "How foghorn caches DNS answers: backends, configuration, "
+                    "eviction policies and hit/miss statistics."
+                ),
+                "layout": "one_column",
+                "kind": "cache",
+            }
+        ]
+
     def get_admin_ui_descriptor(self) -> dict[str, object]:
         """Brief: Describe SQLite cache admin UI using a generic snapshot layout.
 
