@@ -13,9 +13,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from foghorn.plugins.resolve.base import AdminPageSpec
 from foghorn.plugins.resolve.zone_records import ZoneRecords
 from foghorn.servers.webserver.admin_logic import (
     build_plugin_snapshot_payload,
+    collect_admin_pages_for_response,
     collect_plugin_ui_descriptors,
 )
 
@@ -178,5 +180,36 @@ def test_snapshot_matches_descriptor_paths(tmp_path: Path) -> None:
         # The generic snapshot endpoint wraps the same payload.
         wrapped = build_plugin_snapshot_payload([plugin], "zone_records")
         json.dumps(wrapped)
+    finally:
+        plugin.close()
+
+
+def test_admin_pages_shape(tmp_path: Path) -> None:
+    """Brief: ZoneRecords exposes a single documentation admin page.
+
+    Inputs:
+      - tmp_path: pytest temporary directory.
+
+    Outputs:
+      - None; assertions validate the page spec and admin-logic collection.
+    """
+
+    plugin = _make_zone_records(tmp_path)
+    try:
+        pages = plugin.get_admin_pages()
+        assert isinstance(pages, list) and len(pages) == 1
+        spec = pages[0]
+        assert isinstance(spec, AdminPageSpec)
+        assert spec.slug == "zone-records"
+        assert spec.title == "Zone Records"
+        assert spec.kind == "zone_records"
+        assert spec.layout == "one_column"
+        assert spec.description
+
+        collected = collect_admin_pages_for_response([plugin])
+        assert any(
+            p["plugin"] == "zone_records" and p["slug"] == "zone-records"
+            for p in collected
+        )
     finally:
         plugin.close()

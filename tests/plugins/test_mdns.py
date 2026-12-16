@@ -741,6 +741,7 @@ def test_mdns_bridge_get_admin_ui_descriptor_shape() -> None:
     plugin_name = getattr(plugin, "name", "mdns")
     assert desc["name"] == str(plugin_name)
     assert isinstance(desc["title"], str)
+    assert desc["kind"] == "mdns"
 
     endpoints = desc["endpoints"]
     assert isinstance(endpoints, dict)

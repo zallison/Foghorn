@@ -1404,6 +1404,7 @@ class DockerHosts(DynamicHostsPlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 50,
+            "kind": "docker_hosts",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }

@@ -17,6 +17,7 @@ from dnslib import OPCODE, QTYPE, RCODE, DNSHeader, DNSRecord
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from foghorn.plugins.resolve.base import (
+    AdminPageSpec,
     BasePlugin,
     PluginContext,
     PluginDecision,
@@ -2300,6 +2301,30 @@ class ZoneRecords(BasePlugin):
             "zones": zones,
             "records": rows,
         }
+
+    def get_admin_pages(self) -> list[AdminPageSpec]:
+        """Brief: Describe the ZoneRecords admin documentation page.
+
+        Inputs:
+          - None; uses the plugin instance name for routing.
+
+        Outputs:
+          - list[AdminPageSpec]: A single page descriptor for the zone records
+            documentation.
+        """
+
+        return [
+            AdminPageSpec(
+                slug="zone-records",
+                title="Zone Records",
+                description=(
+                    "How ZoneRecords serves custom DNS records: zone files, "
+                    "inline records, RRsets and per-record sources."
+                ),
+                layout="one_column",
+                kind="zone_records",
+            )
+        ]
 
     def get_admin_ui_descriptor(self) -> dict[str, object]:
         """Brief: Describe ZoneRecords admin UI using a generic snapshot layout.

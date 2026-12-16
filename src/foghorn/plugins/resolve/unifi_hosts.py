@@ -1783,6 +1783,7 @@ class UnifiHosts(DynamicHostsPlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 55,
+            "kind": "unifi_hosts",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }

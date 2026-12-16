@@ -394,6 +394,7 @@ class AccessControl(BasePlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 80,
+            "kind": "access_control",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }

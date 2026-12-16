@@ -659,5 +659,6 @@ def test_admin_pages_and_ui_descriptor(tmp_path):
 
     desc = plugin.get_admin_ui_descriptor()
     assert desc["name"] == plugin.name
+    assert desc["kind"] == "etc_hosts"
     assert "snapshot" in desc["endpoints"]
     assert "layout" in desc

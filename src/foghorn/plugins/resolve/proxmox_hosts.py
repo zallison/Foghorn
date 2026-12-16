@@ -1383,6 +1383,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 55,
+            "kind": "proxmox_hosts",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }

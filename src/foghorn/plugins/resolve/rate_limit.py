@@ -3006,6 +3006,7 @@ class RateLimit(BasePlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 40,
+            "kind": "rate_limit",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }

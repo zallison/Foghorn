@@ -2319,6 +2319,7 @@ def test_admin_descriptor_snapshot_and_shutdown_branches(tmp_path):
     snapshot_stats = plugin._get_snapshot_rps_stats()
     assert pages
     assert descriptor.get("name")
+    assert descriptor.get("kind") == "rate_limit"
     # The raw config table was dropped; Settings is the single section and
     # carries the config-only knobs as labeled rows.
     sections = (descriptor.get("layout") or {}).get("sections") or []

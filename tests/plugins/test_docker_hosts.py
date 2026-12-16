@@ -1849,6 +1849,7 @@ def test_docker_hosts_admin_pages_and_ui_descriptor_shape():
     desc = plugin.get_admin_ui_descriptor()
     assert desc["name"] == str(getattr(plugin, "name", "docker"))
     assert isinstance(desc["title"], str)
+    assert desc["kind"] == "docker_hosts"
     endpoints = desc["endpoints"]
     assert isinstance(endpoints, dict)
     assert "snapshot" in endpoints

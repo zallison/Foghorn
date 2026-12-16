@@ -2159,6 +2159,7 @@ class MdnsBridge(BasePlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 60,
+            "kind": "mdns",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }

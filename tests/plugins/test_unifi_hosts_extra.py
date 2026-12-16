@@ -2159,6 +2159,7 @@ def test_admin_ui_descriptor_normal() -> None:
     assert d["name"] == plugin.name
     assert d["title"] == f"UniFi ({plugin.name})"
     assert d["order"] == 55
+    assert d["kind"] == "unifi_hosts"
     assert d["endpoints"]["snapshot"] == f"/api/v1/plugins/{plugin.name}/unifi_hosts"
     assert [s["id"] for s in d["layout"]["sections"]] == [
         "summary",

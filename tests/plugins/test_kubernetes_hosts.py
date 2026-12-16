@@ -455,3 +455,36 @@ def test_kubernetes_hosts_dns_name_label(monkeypatch):
     assert any(n.startswith("web-7d9f8c-xk2m.default") for n in names)
     assert plugin._forward_v4["api.default.cluster.local"] == [pod_ip]
     plugin.shutdown()
+
+
+def test_kubernetes_hosts_admin_pages_and_descriptor():
+    """Brief: get_admin_pages and get_admin_ui_descriptor describe Kubernetes UI.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts page slug/title/kind and descriptor kind/endpoint shape.
+    """
+
+    mod = importlib.import_module("foghorn.plugins.resolve.kubernetes_hosts")
+    KubernetesHosts = mod.KubernetesHosts
+
+    plugin = KubernetesHosts(
+        name="k8s",
+        api_server="https://k8s.example",
+        token="test-token",
+        tls_verify=False,
+    )
+
+    pages = plugin.get_admin_pages()
+    assert len(pages) == 1
+    page = pages[0]
+    assert page.slug == "k8s-hosts"
+    assert page.title == "Kubernetes"
+    assert page.kind == "kubernetes_hosts"
+
+    desc = plugin.get_admin_ui_descriptor()
+    assert desc["name"] == "k8s"
+    assert desc["kind"] == "kubernetes_hosts"
+    assert desc["endpoints"]["snapshot"] == "/api/v1/plugins/k8s/k8s_hosts"

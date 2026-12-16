@@ -553,6 +553,7 @@ def test_access_control_admin_pages_descriptor_snapshot() -> None:
 
     descriptor = plugin.get_admin_ui_descriptor()
     assert descriptor["name"] == "acl_custom"
+    assert descriptor["kind"] == "access_control"
     assert "snapshot" in descriptor["endpoints"]
 
     snapshot = plugin.get_http_snapshot()

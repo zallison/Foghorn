@@ -1273,7 +1273,7 @@ class KubernetesHosts(DynamicHostsPlugin):
                     "(uses /api/v1/plugins/{name}/k8s_hosts for data)."
                 ),
                 layout="one_column",
-                kind="k8s_hosts",
+                kind="kubernetes_hosts",
             )
         ]
 
@@ -1324,6 +1324,7 @@ class KubernetesHosts(DynamicHostsPlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 55,
+            "kind": "kubernetes_hosts",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }

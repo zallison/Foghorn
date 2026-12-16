@@ -1616,6 +1616,7 @@ def test_get_admin_pages_and_descriptor(monkeypatch: pytest.MonkeyPatch) -> None
     descriptor = plugin.get_admin_ui_descriptor()
     assert descriptor["name"] == "proxmox"
     assert descriptor["title"] == "Proxmox (proxmox)"
+    assert descriptor["kind"] == "proxmox_hosts"
     assert (
         descriptor["endpoints"]["snapshot"] == "/api/v1/plugins/proxmox/proxmox_hosts"
     )

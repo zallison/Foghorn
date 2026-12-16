@@ -443,6 +443,7 @@ class EtcHosts(BasePlugin):
             "name": str(plugin_name),
             "title": str(title),
             "order": 70,
+            "kind": "etc_hosts",
             "endpoints": {"snapshot": snapshot_url},
             "layout": layout,
         }
