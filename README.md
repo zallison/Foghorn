@@ -266,7 +266,7 @@ For local development there is a `Makefile` with a few convenience targets:
 - `make clean` – remove the venv, build artefacts, and temporary files.
 - `make docker`, `make docker-build`, `make docker-run`, `make docker-logs`, `make docker-clean`, `make docker-ship` – build and run Docker images/containers.
 - `make package-build` / `make package-publish` / `make package-publish-dev` – build and (optionally) publish Python packages.
-- `make ssl-cert` – generate a self-signed TLS key and certificate under `./var` using `openssl req -x509`.
+- `make ssl-cert` – generate a CA-signed server TLS key and certificate under `./keys` (section 3.5 covers SAN names via `SAN_EXTRA`).
 
 ### Rendering config diagrams (Graphviz dot)
 
@@ -788,7 +788,7 @@ For quick local testing, the `Makefile` includes convenience targets that genera
 
 - `make ssl-ca` – create `foghorn_ca.key` and a self-signed `foghorn_ca.crt` with CA key usage.
 - `make ssl-ca-pem` – export the CA certificate as `foghorn_ca.pem` for use as a trust anchor (e.g. `upstreams.*.tls.ca_file`).
-- `make ssl-cert CNAME=myserver` – create a server key and certificate signed by the local CA, named `foghorn_${CNAME}.key` / `.crt`.
+- `make ssl-cert CNAME=myserver` – create a server key and certificate signed by the local CA, named `foghorn_${CNAME}.key` / `.crt`. Add extra names via `SAN_EXTRA="name1 name2 IP:1.2.3.4"` (bare names become DNS entries, `IP:` prefixes an address); they land in the certificate's subjectAltName.
 - `make ssl-server-pem CNAME=myserver` – build a combined `foghorn_${CNAME}.pem` containing the server certificate and key.
 
 Use `ca.pem` when Foghorn is a TLS **client** and needs to *trust* an internal CA (for example for DoT/DoH upstreams via `tls.ca_file`). Use `server.pem` when Foghorn is acting as a TLS **server** and you need a single file containing both cert and key for a listener.
@@ -1266,7 +1266,12 @@ Variables are resolved in this order (highest priority last):
 2. Environment variables.
 3. The `vars:` section at the top of the config file.
 
-Later sources override earlier ones for the same variable name.
+Later sources override earlier ones for the same variable name. That includes
+**secret-backed vars**: if `vars.MYSQL_PASSWORD` is a secrets consumer ref, an
+environment variable or `--var MYSQL_PASSWORD=…` of the same name still wins and
+the catalog secret is not used for that key. Prefer env/`--var` for ephemeral
+overrides; keep defaults in `vars:` + `secrets:` for committed config. See
+`docs/plugins/secrets.md` (vars section).
 
 ### 6.1 Basic usage
 
@@ -1335,14 +1340,16 @@ plugins:
 - **Less repetition**: Define shared values (subnets, hostnames, DNS names) once
   and reuse them throughout the config.
 - **Safer secrets**: Keep API tokens, passwords, and other sensitive data out of
-  the main config by passing them via environment variables or command-line
-  overrides, or load them from named secrets backends (`secrets.backends[]`;
-  see `docs/plugins/secrets.md`) for TLS, TSIG, tokens, and DNSSEC keys.
+  committed config by loading them from named secrets backends
+  (`secrets.backends[]` + ALL_CAPS secret refs under `vars:`; see
+  `docs/plugins/secrets.md`), and/or by injecting them at runtime via
+  environment variables or `--var` (same override rules as other ALL_CAPS vars).
 - **Environment-specific overrides**: In CI/CD or container setups you can keep
   a single base config file and override only the variables per environment.
-  - In local dev, you might rely on the `vars:` section.
+  - In local dev, you might rely on the `vars:` section (including secret refs).
   - In staging/prod, environment variables or `--var` flags can redefine a few
-	keys (for example, stats database DSN, upstreams, or listen addresses).
+	keys (for example listen addresses, or the same names as secret-backed vars
+	to bypass the catalog for that run).
 - **Caveat for IDEs**: Some editors/IDEs run JSON/YAML schema validation on the
   raw file and do not interpolate `${VAR}` placeholders first. In that case the
   config may show spurious validation errors even though Foghorn will load it
