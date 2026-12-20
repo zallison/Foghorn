@@ -10,9 +10,14 @@ instead of (or in addition to) inline config values and ad-hoc file paths.
 | `tls` | Certificate / key / CA PEMs |
 | `tsig` | TSIG key name + base64 secret + algorithm |
 | `token` | Opaque API tokens (admin HTTP, plugins) |
+| `credentials` | Username + password login pairs (DB, basic auth, etc.) |
 | `dnssec` | Zone KSK/ZSK private key PEMs |
 | `gnupg` | Accepted for catalog/meta only (no secret blobs yet) |
 | `https` | Reserved (not implemented) |
+
+`credentials` aliases: `credential`, `creds`, `userpass`, `basic_auth`, `login`.
+Fields: `username`/`user` + `password`/`secret` (catalog/inline) or
+`username_file`/`user_file` + `password_file` (file backend).
 
 Public DNSSEC trust anchors stay under `server.dnssec.trust_anchors` (not secrets).
 
@@ -96,6 +101,63 @@ server:
 
 Bare strings are not accepted for consumer refs.
 
+### `vars` section
+
+Top-level `vars` / `variables` values may also be secrets consumer refs. They
+are resolved **before** `${VAR}` expansion so the rest of the config can use
+plain interpolation:
+
+```yaml
+vars:
+  # field= selects which attribute to pull from a multi-field secret
+  # (type=credentials holds username + password together).
+  MYSQL_USER: { id: catalog, key: mysql-stats, field: username }
+  MYSQL_PASSWORD: { id: catalog, key: mysql-stats, field: password }
+  ADMIN_PASSWORD: { id: catalog, key: admin-password }
+
+logging:
+  backends:
+    - id: stats-mysql
+      backend: mysql
+      config:
+        user: ${MYSQL_USER}
+        password: ${MYSQL_PASSWORD}
+
+server:
+  http:
+    auth:
+      password: ${ADMIN_PASSWORD}
+```
+
+Keep secret *refs* under ``vars`` (and the material under ``secrets:``). Downstream
+sections should use plain ``${VAR}`` strings so logging/server/plugins stay free
+of embedded secret-ref mappings.
+
+Notes:
+
+- Only ALL_CAPS vars participate in interpolation (same rule as plain vars).
+- **Environment / CLI override secrets the same way they override plain vars.**
+  Variable sources are merged before secret refs are resolved, with precedence
+  (highest last):
+
+  1. `vars:` / `variables:` in the config file (may be secret refs)
+  2. Environment variables of the same name
+  3. CLI `-v` / `--var KEY=...`
+
+  If `MYSQL_PASSWORD` is set in the environment (or via `--var`), that string
+  replaces the config secret ref and the catalog value is never loaded for that
+  key. Example: with
+  `MYSQL_PASSWORD: { id: catalog, key: mysql-stats, field: password }` in
+  `vars:`, running `MYSQL_PASSWORD=from-env foghorn serve …` makes
+  `${MYSQL_PASSWORD}` expand to `from-env`.
+- `secrets.backends` is bootstrapped first so refs can resolve; backends may
+  still use plain `${ENV}` vars for their own config (for example a DB password
+  used only to open a MySQL secrets backend), but they must not depend on vars
+  whose values are themselves secret refs.
+- Wrapper forms `{secret|from_secret|secret_ref: {id|backend, key}}` are accepted.
+  Optional `field:` / `attr:` on a ref selects which attribute to read from a
+  multi-field secret (e.g. `username` vs `password` on `type: credentials`).
+
 ### TSIG `key_sources`
 
 ```yaml
@@ -161,26 +223,31 @@ Aliases: `inline`, `config`, `embedded`, `literal`.
 - Intended for fixtures and tightly controlled environments; prefer `file` or
   `mysql` in production
 
-### `json`
+### `catalog`
 
-Aliases: `json`, `json_files`.
+Aliases: `catalog`, `catalog_files`, `json`, `json_files`, `yaml`, `yaml_files`
+(`json*` kept for backward compatibility).
 
-Reads catalog files from disk in JSON, JSON Lines (`.jsonl` / `.ndjson`), or
-JSONC (`.jsonc`: `//` and `/* */` comments plus trailing commas; handled by a
-small built-in stripper, no extra dependency).
+Reads catalog files from disk in JSON, JSON Lines (`.jsonl` / `.ndjson`),
+JSONC (`.jsonc`: `//` and `/* */` comments plus trailing commas; built-in
+stripper), or YAML (`.yaml` / `.yml` via PyYAML `safe_load`).
 
 - `files`: path strings, `{path|file, id|name, format}` mappings, or a
   `{label: path-or-list-of-paths}` mapping
-- `dir`: scan a directory for `*.json` / `*.jsonl` / `*.ndjson` / `*.jsonc`
+- `dir`: scan a directory for `*.json` / `*.jsonl` / `*.ndjson` / `*.jsonc` /
+  `*.yaml` / `*.yml`
 - `root` / `base_dir`: base for relative paths
 - `format`: `auto` (default: extension, then content sniffing) | `json` |
-  `jsonl` | `jsonc`; settable per file or backend-wide
-- Document shapes: a JSON array of entries, an object with `entries` /
+  `jsonl` | `jsonc` | `yaml` (`yml` accepted as an alias); settable per file
+  or backend-wide
+- Document shapes: an array of entries, an object with `entries` /
   `secrets` wrapping the array, a single entry object, or a `{label: entry}`
   mapping (the label becomes the entry id)
 - Entry fields follow the `inline` / `file` conventions:
   - token: `token` / `value` / `secret` (or `value_file` / `token_file` /
     `secret_file`)
+  - credentials: `username`/`user` + `password`/`secret` (or
+    `username_file`/`user_file` + `password_file`)
   - tsig: `secret` / `secret_file` plus `name` / `algorithm` / allow-list
     extras
   - tls: `cert_pem` / `key_pem` / `ca_pem`, a nested `values: {cert, key, ca}`
@@ -193,7 +260,7 @@ small built-in stripper, no extra dependency).
   more than one file, bare lookups use the last definition (a warning is
   logged) and scoped keys keep both
 - `put()` updates the in-memory catalog only; source files are never rewritten
-  (a JSONC round-trip would destroy comments)
+  (a JSONC/YAML round-trip would destroy comments)
 - Explicit `files` entries must exist and parse (startup fails otherwise, and
   duplicate ids within one file are an error); files discovered under `dir`
   that fail to load are warned about and skipped
