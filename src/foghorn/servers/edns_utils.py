@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from dnslib import EDNS0, QTYPE, DNSHeader, DNSRecord, EDNSOption
 from foghorn.utils.exception_logging import warn_suppressed_exception
+from foghorn.utils.type_coercion import as_int
 
 logger = logging.getLogger("foghorn.server")
 
@@ -202,11 +203,10 @@ def serialize_ecs_option(ecs: Dict[str, Any]) -> Optional[EDNSOption]:
 
     if not isinstance(ecs, dict):
         return None
-    try:
-        family = int(ecs.get("family"))
-        source_prefix = int(ecs.get("source_prefix"))
-        scope_prefix = int(ecs.get("scope_prefix", 0))
-    except Exception:
+    family = as_int(ecs.get("family"))
+    source_prefix = as_int(ecs.get("source_prefix"))
+    scope_prefix = as_int(ecs.get("scope_prefix", 0))
+    if family is None or source_prefix is None or scope_prefix is None:
         return None
 
     family_info = _family_bits_and_class(family)

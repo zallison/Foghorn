@@ -6,6 +6,7 @@ from typing import Any, Optional, Tuple
 from dnslib import RCODE, DNSRecord
 
 from foghorn.plugins.cache.backends.foghorn_ttl import FoghornTTLCache
+from foghorn.utils.type_coercion import as_float, as_int
 
 from .base import CachePlugin, cache_aliases
 
@@ -47,27 +48,22 @@ class InMemoryTTLCache(CachePlugin):
         """
 
         min_cache_ttl_cfg = config.get("min_cache_ttl", 0)
-        try:
-            min_cache_ttl_val = (
-                int(min_cache_ttl_cfg) if min_cache_ttl_cfg is not None else 0
-            )
-        except Exception:
+        min_cache_ttl_val = as_int(min_cache_ttl_cfg)
+        if min_cache_ttl_val is None:
             min_cache_ttl_val = 0
-        self.min_cache_ttl = max(0, int(min_cache_ttl_val))
+        self.min_cache_ttl = max(0, min_cache_ttl_val)
 
         max_size_cfg = config.get("max_size", 65536)
-        try:
-            max_size_val = int(max_size_cfg) if max_size_cfg is not None else 65536
-        except Exception:
+        max_size_val = as_int(max_size_cfg)
+        if max_size_val is None:
             max_size_val = 65536
-        self.max_size = max(1, min(65536, int(max_size_val)))
+        self.max_size = max(1, min(65536, max_size_val))
 
         pct_cfg = config.get("pct_nxdomain", 0.10)
-        try:
-            pct = float(pct_cfg) if pct_cfg is not None else 0.10
-        except Exception:
+        pct = as_float(pct_cfg)
+        if pct is None:
             pct = 0.10
-        self.pct_nxdomain = max(0.0, min(1.0, float(pct)))
+        self.pct_nxdomain = max(0.0, min(1.0, pct))
 
         eviction_policy_cfg = config.get("eviction_policy", "lfu")
         self.eviction_policy = (

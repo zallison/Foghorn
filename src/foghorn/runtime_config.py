@@ -39,7 +39,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any
 
 from .config.config_parser import (
     load_plugins,
@@ -49,6 +49,7 @@ from .config.config_parser import (
 )
 from .plugins.setup import install_plugin_dns_runtime, run_setup_plugins
 from .utils.exception_logging import warn_suppressed_exception
+from .utils.type_coercion import as_int
 
 logger = logging.getLogger("foghorn.runtime_config")
 
@@ -351,9 +352,8 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
         minimum: int,
         maximum: int,
     ) -> int:
-        try:
-            parsed = int(value)
-        except Exception:
+        parsed = as_int(value)
+        if parsed is None:
             parsed = int(default)
         return max(int(minimum), min(int(maximum), int(parsed)))
 
@@ -485,7 +485,6 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
         token = str(raw or "").strip().lower()
         if not token:
             continue
-        expanded: list[str]
         if token == "secure":
             expanded = ["dot", "doh"]
         elif token in {"unsecure", "insecure"}:
@@ -641,7 +640,7 @@ _LOCK = threading.Lock()
 _ACTIVE: RuntimeSnapshot | None = None
 _CONFIG_PATH: str | None = None
 _CLI_VARS: list[str] = []
-_UNKNOWN_KEYS_POLICY: Final[str] = "error"
+_UNKNOWN_KEYS_POLICY: str = "error"
 
 # Background teardown tracking for old plugin instances.
 _OLD_PLUGINS_LOCK = threading.Lock()

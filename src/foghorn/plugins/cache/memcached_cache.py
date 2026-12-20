@@ -6,6 +6,8 @@ import pickle
 import time
 from typing import Any, Optional, Tuple
 
+from foghorn.utils.type_coercion import as_int
+
 from .base import CachePlugin, cache_aliases
 from .safe_codec import (
     RAW_BYTES_FLAG,
@@ -131,7 +133,7 @@ class MemcachedCache(CachePlugin):
           - None.
         """
 
-        self.min_cache_ttl: int = max(0, int(config.get("min_cache_ttl", 0) or 0))
+        self.min_cache_ttl: int = max(0, as_int(config.get("min_cache_ttl", 0)) or 0)
 
         namespace = config.get("namespace", "foghorn:dns_cache:")
         if not isinstance(namespace, str) or not namespace.strip():
@@ -139,10 +141,7 @@ class MemcachedCache(CachePlugin):
         self.namespace: str = str(namespace)
 
         host = str(config.get("host", "127.0.0.1") or "127.0.0.1")
-        try:
-            port = int(config.get("port", 11211) or 11211)
-        except Exception:
-            port = 11211
+        port = as_int(config.get("port", 11211)) or 11211
 
         connect_timeout = config.get("connect_timeout")
         timeout = config.get("timeout")

@@ -19,6 +19,8 @@ import ipaddress
 import math
 from collections.abc import AsyncIterable
 
+from foghorn.utils.type_coercion import as_float, as_int
+
 # DNS-over-TCP maximum message size.
 #
 # RFC 7766 uses a 16-bit length prefix, so the protocol max is 65535 bytes.
@@ -46,6 +48,11 @@ MAX_QUERY_LOG_AGG_BUCKETS: int = 20000
 # Maximum number of grouped rows allowed for query-log aggregate APIs.
 # This bounds memory and CPU used by high-cardinality sparse grouped responses.
 MAX_QUERY_LOG_AGG_GROUPED_RESULTS: int = 50000
+# Maximum number of raw latency samples fetched for per-bucket percentile
+# computation in backends without a native percentile aggregate (MySQL/MariaDB).
+# A range exceeding the cap omits percentile fields instead of bounding memory
+# by table size; backends with SQL-side percentiles ignore this cap.
+MAX_QUERY_LOG_LATENCY_SAMPLES: int = 50000
 # Maximum JSON body size accepted by admin config/restart POST endpoints.
 MAX_ADMIN_JSON_BODY_BYTES: int = 5_000_000
 
@@ -153,10 +160,8 @@ def clamp_positive_int(value: object, *, default: int, minimum: int = 1) -> int:
         unexpected failures are not silently swallowed.
     """
 
-    try:
-        out = int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        out = int(default)
+    parsed = as_int(value)
+    out = parsed if parsed is not None else int(default)
     if out < int(minimum):
         return int(minimum)
     return int(out)
@@ -199,15 +204,13 @@ def compute_query_log_aggregate_bucket_count(
         non-positive/empty windows.
     """
 
-    try:
-        start_f = float(start_ts)  # type: ignore[arg-type]
-        end_f = float(end_ts)  # type: ignore[arg-type]
-    except Exception:
+    start_f = as_float(start_ts)
+    end_f = as_float(end_ts)
+    if start_f is None or end_f is None:
         return 0
 
-    try:
-        interval_i = int(interval_seconds)  # type: ignore[arg-type]
-    except Exception:
+    interval_i = as_int(interval_seconds)
+    if interval_i is None:
         return 0
 
     if interval_i <= 0 or end_f <= start_f:
@@ -279,9 +282,8 @@ def enforce_query_log_aggregate_grouped_result_limit(
       - ValueError: When grouped_result_count exceeds max_grouped_results.
     """
 
-    try:
-        count = int(grouped_result_count)  # type: ignore[arg-type]
-    except Exception:
+    count = as_int(grouped_result_count)
+    if count is None:
         count = 0
     count = max(count, 0)
 

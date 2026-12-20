@@ -7,6 +7,7 @@ from typing import Any, Optional, Tuple
 from dnslib import RCODE, DNSRecord
 
 from foghorn.plugins.cache.backends.sqlite_ttl import SQLite3TTLCache
+from foghorn.utils.type_coercion import as_float, as_int
 
 from .base import CachePlugin, cache_aliases
 
@@ -75,21 +76,19 @@ class SQLite3Cache(CachePlugin):
 
         resolved_db_path = os.path.abspath(os.path.expanduser(str(db_path)))
         self.db_path: str = resolved_db_path
-        self.min_cache_ttl: int = max(0, int(config.get("min_cache_ttl", 0) or 0))
+        self.min_cache_ttl: int = max(0, as_int(config.get("min_cache_ttl", 0)) or 0)
 
         max_size_cfg = config.get("max_size", 65536)
-        try:
-            max_size_val = int(max_size_cfg) if max_size_cfg is not None else 65536
-        except Exception:
+        max_size_val = as_int(max_size_cfg)
+        if max_size_val is None:
             max_size_val = 65536
-        self.max_size = max(1, min(65536, int(max_size_val)))
+        self.max_size = max(1, min(65536, max_size_val))
 
         pct_cfg = config.get("pct_nxdomain", 0.10)
-        try:
-            pct = float(pct_cfg) if pct_cfg is not None else 0.10
-        except Exception:
+        pct = as_float(pct_cfg)
+        if pct is None:
             pct = 0.10
-        self.pct_nxdomain = max(0.0, min(1.0, float(pct)))
+        self.pct_nxdomain = max(0.0, min(1.0, pct))
 
         nxdomain_budget = int(round(self.max_size * self.pct_nxdomain))
         nxdomain_budget = max(0, min(self.max_size - 1, int(nxdomain_budget)))

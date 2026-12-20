@@ -10,6 +10,7 @@ from .edns_utils import (
     upsert_ecs_option,
 )
 from foghorn.utils.exception_logging import warn_suppressed_exception
+from foghorn.utils.type_coercion import as_int
 
 
 def _apply_search_domain_qualification(
@@ -36,10 +37,7 @@ def _apply_search_domain_qualification(
             return qname
         _search = str(getattr(snap, "search_domain", "") or "")
         if _search:
-            try:
-                _qtype_num = int(qtype)
-            except Exception:
-                _qtype_num = int(qtype or 0)
+            _qtype_num = as_int(qtype) or 0
             if _qtype_num in excluded_qtypes:
                 _search = ""
         if _search:

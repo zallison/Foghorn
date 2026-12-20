@@ -187,7 +187,7 @@ def load_cache_plugin(cfg: Optional[object]) -> CachePlugin:
         # Special-case explicit null module as an alias for disabling caching.
         # Omitting the cache key entirely still means "use the default cache".
         if "module" in cfg and cfg.get("module") is None:
-            module = "none"
+            module: str | None = "none"
         else:
             module = cfg.get("module")
             if isinstance(module, str):

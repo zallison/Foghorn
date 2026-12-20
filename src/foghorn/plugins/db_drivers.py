@@ -11,10 +11,10 @@ Outputs:
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 
-def import_mqtt_driver() -> object:
+def import_mqtt_driver() -> Any:
     """Brief: Import and return a paho-mqtt style client module.
 
     Inputs:
@@ -44,7 +44,7 @@ def import_mqtt_driver() -> object:
         ) from exc
 
 
-def import_mongo_driver() -> object:
+def import_mongo_driver() -> Any:
     """Brief: Import and return a MongoDB driver module exposing MongoClient.
 
     Inputs:
@@ -68,14 +68,14 @@ def import_mongo_driver() -> object:
         ) from exc
 
 
-def import_postgres_driver(*, consumer_name: str) -> object:
+def import_postgres_driver(*, consumer_name: str) -> Any:
     """Brief: Import and return a DB-API compatible PostgreSQL driver module.
 
     Inputs:
       - consumer_name: Backend name used in RuntimeError text.
 
     Outputs:
-      - object: Driver module exposing a ``connect`` callable.
+      - Any: Driver module exposing a ``connect`` callable.
 
     Raises:
       - RuntimeError: When no supported PostgreSQL driver is available.
@@ -217,7 +217,7 @@ def import_mysql_driver(
     driver: object = None,
     driver_fallback: object = None,
     consumer_name: str,
-) -> tuple[object, str]:
+) -> tuple[Any, str]:
     """Brief: Import and return a DB-API compatible MySQL/MariaDB driver.
 
     Inputs:
@@ -226,8 +226,8 @@ def import_mysql_driver(
       - consumer_name: Backend name used in RuntimeError text.
 
     Outputs:
-      - tuple[object, str]:
-        - object: Imported driver module.
+      - tuple[Any, str]:
+        - Any: Imported driver module.
         - str: Param style ('qmark' for '?', 'format' for '%s').
     """
 

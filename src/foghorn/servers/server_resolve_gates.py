@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from dnslib import QTYPE, RCODE
+from dnslib import QTYPE, RCODE, DNSRecord
+
+from foghorn.utils.type_coercion import as_int
 
 from .query_validation import QueryValidationError, validate_tsig_key_name
 from .server_opcode import _ResolveCoreResult
@@ -18,7 +20,7 @@ from .server_response_utils import (
 )
 
 
-def _qname_from_req(req: object) -> str:
+def _qname_from_req(req: DNSRecord) -> str:
     """Brief: Best-effort qname from a parsed request for gate stats.
 
     Inputs:
@@ -36,7 +38,7 @@ def _qname_from_req(req: object) -> str:
 
 def _handle_dns_cookies(
     *,
-    req: object,
+    req: DNSRecord,
     handler: object,
     client_ip: str,
     listener: str | None,
@@ -127,7 +129,7 @@ def _handle_dns_cookies(
 def _handle_tsig(
     *,
     data: bytes,
-    req: object,
+    req: DNSRecord,
     handler: object,
     client_ip: str,
     listener: str | None,
@@ -350,7 +352,7 @@ def _handle_tsig(
 
 def _handle_refuse_any(
     *,
-    req: object,
+    req: DNSRecord,
     handler: object,
     client_ip: str,
     qname: str,
@@ -384,10 +386,7 @@ def _handle_refuse_any(
     if not refuse_any:
         return None
 
-    try:
-        qtype_num = int(qtype)
-    except Exception:
-        qtype_num = int(qtype or 0)
+    qtype_num = as_int(qtype) or 0
     if qtype_num != int(getattr(QTYPE, "ANY", 255)):
         return None
 
@@ -420,7 +419,7 @@ def _handle_refuse_any(
 
 def _handle_local_blocked(
     *,
-    req: object,
+    req: DNSRecord,
     handler: object,
     client_ip: str,
     qname: str,

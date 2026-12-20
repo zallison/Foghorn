@@ -431,7 +431,7 @@ class FoghornTTLCache:
         else:
             # For LRU/LFU/FIFO/AlmostExpired the smallest score is the best
             # candidate for eviction.
-            victims = sorted(scores.keys(), key=scores.get)[:need]
+            victims = sorted(scores.keys(), key=lambda k: scores[k])[:need]
 
         removed = 0
         for k in victims:

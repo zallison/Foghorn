@@ -110,7 +110,7 @@ class MySQLTTLCache:
           - None.
         """
 
-        driver, param_style = import_mysql_driver(
+        driver_mod, param_style = import_mysql_driver(
             driver=driver,
             driver_fallback=driver_fallback,
             consumer_name="MySQLTTLCache",
@@ -152,7 +152,7 @@ class MySQLTTLCache:
         if connect_kwargs:
             kwargs.update(dict(connect_kwargs))
 
-        self._conn = driver.connect(**kwargs)
+        self._conn = driver_mod.connect(**kwargs)
         self._ensure_schema()
 
     def _ensure_schema(self) -> None:

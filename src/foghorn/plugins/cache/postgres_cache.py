@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any, Optional, Tuple
 
+from foghorn.utils.type_coercion import as_int
+
 from .backends.postgres_ttl import PostgresTTLCache
 from .base import CachePlugin, cache_aliases
 
@@ -52,13 +54,10 @@ class PostgresCache(CachePlugin):
           - None.
         """
 
-        self.min_cache_ttl: int = max(0, int(config.get("min_cache_ttl", 0) or 0))
+        self.min_cache_ttl: int = max(0, as_int(config.get("min_cache_ttl", 0)) or 0)
 
         host = str(config.get("host", "127.0.0.1") or "127.0.0.1")
-        try:
-            port = int(config.get("port", 5432) or 5432)
-        except Exception:
-            port = 5432
+        port = as_int(config.get("port", 5432)) or 5432
 
         user = config.get("user")
         password = config.get("password")

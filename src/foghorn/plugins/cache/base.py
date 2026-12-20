@@ -22,7 +22,7 @@ def cache_aliases(*aliases: str):
     """
 
     def _wrap(cls: type) -> type:
-        cls.aliases = tuple(aliases)
+        setattr(cls, "aliases", tuple(aliases))
         return cls
 
     return _wrap

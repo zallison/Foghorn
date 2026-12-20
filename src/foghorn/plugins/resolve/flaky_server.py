@@ -8,6 +8,8 @@ from typing import List, Optional, Union
 from dnslib import QTYPE, RCODE, DNSRecord
 from pydantic import BaseModel, Field, ConfigDict
 
+from foghorn.utils.type_coercion import as_float
+
 from .base import BasePlugin, PluginContext, PluginDecision, plugin_aliases
 
 logger = logging.getLogger(__name__)
@@ -261,9 +263,8 @@ class FlakyServer(BasePlugin):
         Outputs:
           - float: Percent value clamped into the inclusive range [0.0, 100.0].
         """
-        try:
-            pct = float(value)
-        except Exception:
+        pct = as_float(value)
+        if pct is None:
             logger.warning(
                 "FlakyServer: %s non-numeric percent %r -> default to 0", key, value
             )
