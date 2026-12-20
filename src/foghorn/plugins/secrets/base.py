@@ -1,8 +1,10 @@
 """Abstract base for secrets backends.
 
 Brief:
-  Defines SecretRecord types and the SecretsStore interface used by file, inline, json, MySQL, and related secret backends. Concrete stores are discovered via
-  registry aliases (same pattern as cache/querylog plugins).
+  Defines SecretRecord types and the SecretsStore interface used by file,
+  inline, catalog (JSON/YAML), MySQL, and related secret backends. Concrete
+  stores are discovered via registry aliases (same pattern as cache/querylog
+  plugins).
 
 Inputs:
   - Backend constructors take free-form config mappings from secrets.backends[].
@@ -13,11 +15,12 @@ Outputs:
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-SECRET_TYPES = frozenset({"tls", "tsig", "token", "dnssec", "gnupg"})
+SECRET_TYPES = frozenset({"tls", "tsig", "token", "credentials", "dnssec", "gnupg"})
 
 # Catalog identity fields stripped from gnupg/unknown-type meta.
 SECRET_IDENTITY_KEYS = frozenset({"id", "name", "kind", "type", "comment"})
@@ -28,6 +31,9 @@ SECRET_FIELD_KEYS = frozenset(
         "token",
         "value",
         "secret",
+        "username",
+        "user",
+        "password",
         "cert_pem",
         "key_pem",
         "ca_pem",
@@ -36,6 +42,9 @@ SECRET_FIELD_KEYS = frozenset(
         "value_file",
         "token_file",
         "secret_file",
+        "username_file",
+        "user_file",
+        "password_file",
         "cert_file",
         "key_file",
         "ca_file",
@@ -45,6 +54,31 @@ SECRET_FIELD_KEYS = frozenset(
         "ca",
     }
 )
+
+# Accepted type aliases normalized to the canonical SECRET_TYPES value.
+SECRET_TYPE_ALIASES: dict[str, str] = {
+    "credential": "credentials",
+    "creds": "credentials",
+    "userpass": "credentials",
+    "basic_auth": "credentials",
+    "login": "credentials",
+}
+
+
+def normalize_secret_type(raw: object) -> str:
+    """Brief: Normalize a catalog type/kind string to a canonical type.
+
+    Inputs:
+      - raw: Entry type or kind value.
+
+    Outputs:
+      - Lowercased canonical type (aliases mapped); empty when unset.
+    """
+
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    return SECRET_TYPE_ALIASES.get(text, text)
 
 
 def entry_keys_for_log(entry: dict[str, Any]) -> list[str]:
@@ -88,7 +122,7 @@ def secret_aliases(*aliases: str):
     """
 
     def _wrap(cls: type) -> type:
-        cls.aliases = tuple(aliases)
+        setattr(cls, "aliases", tuple(aliases))
         return cls
 
     return _wrap
@@ -100,9 +134,10 @@ class SecretRecord:
 
     Inputs (fields):
       - id: Secret id within the backend.
-      - type: tls | tsig | token | dnssec | gnupg.
+      - type: tls | tsig | token | credentials | dnssec | gnupg.
       - backend_id: Owning backend instance id (set by router when known).
-      - Type-specific optional fields (tls PEMs, tsig name/secret, etc.).
+      - Type-specific optional fields (tls PEMs, tsig name/secret, credentials
+        username/password, etc.).
       - meta: Optional free-form metadata (never logged as secrets).
 
     Outputs:
@@ -126,6 +161,9 @@ class SecretRecord:
     secret: str | None = None
     # token
     token: str | None = None
+    # credentials (username + password login pairs)
+    username: str | None = None
+    password: str | None = None
     # dnssec
     zone: str | None = None
     key_type: str | None = None  # ksk | zsk
@@ -211,7 +249,7 @@ class SecretsStore:
         """Brief: List secrets, optionally filtered by type.
 
         Inputs:
-          - type: Optional type filter (tls/tsig/token/dnssec/gnupg).
+          - type: Optional type filter (tls/tsig/token/credentials/dnssec/gnupg).
 
         Outputs:
           - list[SecretRecord] (may omit secret material for some backends).
@@ -262,7 +300,7 @@ class SecretsStore:
         *,
         secret_ids: Sequence[str] | None = None,
         type: str | None = "tsig",
-    ) -> list[dict[str, Any]]:
+    ) -> builtins.list[dict[str, Any]]:
         """Brief: Return TSIG key dicts from this backend.
 
         Inputs:

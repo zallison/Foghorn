@@ -38,7 +38,7 @@ def resolve_secret_string(
     value: object,
     *,
     router: SecretsRouter | None = None,
-    prefer: tuple[str, ...] = ("token", "secret", "password"),
+    prefer: tuple[str, ...] = ("token", "secret", "password", "username"),
 ) -> str | None:
     """Brief: Resolve a plain string or secrets ref mapping to a secret string.
 
@@ -62,22 +62,35 @@ def resolve_secret_string(
     if not isinstance(value, dict):
         return None
 
+    # Optional field/attr on the ref overrides prefer (vars / consumers).
+    field_raw = value.get("field")
+    if field_raw is None:
+        field_raw = value.get("attr")
+    effective_prefer = prefer
+    if field_raw is not None and str(field_raw).strip():
+        field_name = str(field_raw).strip().lower()
+        if field_name in {"user"}:
+            field_name = "username"
+        effective_prefer = (field_name,)
+
+    # Router only needs backend selector + key; strip presentation-only keys.
+    lookup_ref = {
+        k: v for k, v in value.items() if k not in {"field", "attr", "comment"}
+    }
+
     r = _router(router)
     if r is None:
         logger.warning("secrets ref provided but no secrets backends are configured")
         return None
     try:
-        rec = r.resolve_ref(value, require=False)
+        rec = r.resolve_ref(lookup_ref, require=False)
     except Exception as exc:
         logger.warning("Failed resolving secrets ref: %s", exc)
         return None
     if rec is None:
         return None
-    for field_name in prefer:
+    for field_name in effective_prefer:
         raw = getattr(rec, field_name, None)
-        if raw is None and field_name == "password":
-            # password is not a SecretRecord field; fall through.
-            continue
         if raw is None:
             continue
         text = str(raw).strip()
@@ -92,6 +105,68 @@ def resolve_secret_string(
             except Exception:
                 continue
     return None
+
+
+def resolve_credentials_pair(
+    value: object,
+    *,
+    router: SecretsRouter | None = None,
+) -> tuple[str | None, str | None]:
+    """Brief: Resolve a secrets ref to a (username, password) pair.
+
+    Inputs:
+      - value: Plain mapping with username/password, or {id|backend, key} ref
+        to a credentials (or token/password) secret.
+      - router: Optional secrets router override.
+
+    Outputs:
+      - (username, password) strings when available; either side may be None.
+
+    Notes:
+      - Prefer type=credentials records (username + password fields).
+      - Falls back to token/secret as password-only material.
+    """
+
+    if value is None:
+        return None, None
+    if isinstance(value, dict) and not (
+        ("id" in value or "backend" in value) and "key" in value
+    ):
+        # Inline mapping form: {username|user, password}.
+        user = value.get("username")
+        if user is None:
+            user = value.get("user")
+        password = value.get("password")
+        user_s = str(user).strip() if user is not None else None
+        pass_s = str(password).strip() if password is not None else None
+        return (user_s or None, pass_s or None)
+
+    r = _router(router)
+    if r is None:
+        logger.warning(
+            "credentials ref provided but no secrets backends are configured"
+        )
+        return None, None
+    try:
+        rec = r.resolve_ref(value, require=False)
+    except Exception as exc:
+        logger.warning("Failed resolving credentials ref: %s", exc)
+        return None, None
+    if rec is None:
+        return None, None
+    user = str(rec.username).strip() if rec.username is not None else None
+    password = str(rec.password).strip() if rec.password is not None else None
+    if not password and rec.secret is not None:
+        password = str(rec.secret).strip() or None
+    if not password and rec.token is not None:
+        password = str(rec.token).strip() or None
+    if (
+        not user
+        and rec.name
+        and str(rec.type).lower() in {"credentials", "credential", "creds"}
+    ):
+        user = str(rec.name).strip() or None
+    return (user or None, password or None)
 
 
 def resolve_token_value(

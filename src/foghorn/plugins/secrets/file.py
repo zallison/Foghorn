@@ -26,6 +26,7 @@ from .base import (
     SecretsStore,
     entry_keys_for_log,
     nonsecret_entry_meta,
+    normalize_secret_type,
     secret_aliases,
 )
 
@@ -52,6 +53,9 @@ _INLINE_FIELD_KEYS = frozenset(
         "token",
         "value",
         "secret",
+        "username",
+        "user",
+        "password",
         "private_key_pem",
     }
 )
@@ -227,9 +231,9 @@ class FileSecrets(SecretsStore):
         """
 
         sid = str(entry.get("id") or entry.get("name") or "").strip()
-        secret_type = str(entry.get("type") or "").strip().lower()
+        secret_type = normalize_secret_type(entry.get("type"))
         if not secret_type and "kind" in entry:
-            secret_type = str(entry.get("kind") or "").strip().lower()
+            secret_type = normalize_secret_type(entry.get("kind"))
             if secret_type:
                 logger.warning(
                     "secrets entry %r uses deprecated 'kind'; rename it to 'type'",
@@ -298,6 +302,32 @@ class FileSecrets(SecretsStore):
                     "value_file (or token_file/secret_file)"
                 )
             rec.token = _read_text(value_file)
+
+        elif secret_type == "credentials":
+            user_file = _resolve_path(
+                entry.get("username_file") or entry.get("user_file"),
+                base=self._base,
+            )
+            pass_file = _resolve_path(entry.get("password_file"), base=self._base)
+            if not user_file or not user_file.is_file():
+                raise ValueError(
+                    f"file secrets entry {sid!r} type=credentials requires "
+                    "readable username_file (or user_file)"
+                )
+            if not pass_file or not pass_file.is_file():
+                raise ValueError(
+                    f"file secrets entry {sid!r} type=credentials requires "
+                    "readable password_file"
+                )
+            user_s = _read_text(user_file).strip()
+            pass_s = _read_text(pass_file).strip()
+            if not user_s or not pass_s:
+                raise ValueError(
+                    f"file secrets entry {sid!r} type=credentials username/"
+                    "password files must be non-empty"
+                )
+            rec.username = user_s
+            rec.password = pass_s
 
         elif secret_type == "dnssec":
             from foghorn.utils import dns_names
@@ -442,6 +472,8 @@ class FileSecrets(SecretsStore):
             algorithm=rec.algorithm,
             secret=rec.secret,
             token=rec.token,
+            username=rec.username,
+            password=rec.password,
             zone=rec.zone,
             key_type=rec.key_type,
             private_key_pem=rec.private_key_pem,
@@ -501,6 +533,8 @@ class FileSecrets(SecretsStore):
             algorithm=record.algorithm,
             secret=record.secret,
             token=record.token,
+            username=record.username,
+            password=record.password,
             zone=record.zone,
             key_type=record.key_type,
             private_key_pem=record.private_key_pem,

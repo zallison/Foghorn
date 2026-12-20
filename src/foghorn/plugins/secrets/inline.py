@@ -22,6 +22,7 @@ from .base import (
     SecretsStore,
     entry_keys_for_log,
     nonsecret_entry_meta,
+    normalize_secret_type,
     secret_aliases,
 )
 
@@ -139,9 +140,9 @@ class InlineSecrets(SecretsStore):
         """
 
         sid = str(entry.get("id") or entry.get("name") or "").strip()
-        secret_type = str(entry.get("type") or "").strip().lower()
+        secret_type = normalize_secret_type(entry.get("type"))
         if not secret_type and "kind" in entry:
-            secret_type = str(entry.get("kind") or "").strip().lower()
+            secret_type = normalize_secret_type(entry.get("kind"))
             if secret_type:
                 logger.warning(
                     "secrets entry %r uses deprecated 'kind'; rename it to 'type'",
@@ -197,6 +198,28 @@ class InlineSecrets(SecretsStore):
                     "token, value, or secret"
                 )
 
+        elif secret_type == "credentials":
+            user = entry.get("username")
+            if user is None:
+                user = entry.get("user")
+            password = entry.get("password")
+            if password is None:
+                password = entry.get("secret")
+            if user is None or password is None:
+                raise ValueError(
+                    f"inline secrets entry {sid!r} type=credentials requires "
+                    "username (or user) and password (or secret)"
+                )
+            user_s = str(user).strip()
+            pass_s = str(password).strip()
+            if not user_s or not pass_s:
+                raise ValueError(
+                    f"inline secrets entry {sid!r} type=credentials username/"
+                    "password must be non-empty"
+                )
+            rec.username = user_s
+            rec.password = pass_s
+
         elif secret_type == "dnssec":
             from foghorn.utils import dns_names
 
@@ -209,7 +232,9 @@ class InlineSecrets(SecretsStore):
                     f"inline secrets entry {sid!r} type=dnssec requires private_key_pem"
                 )
             rec.private_key_pem = (
-                raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode("utf-8")
+                bytes(raw)
+                if isinstance(raw, (bytes, bytearray))
+                else str(raw).encode("utf-8")
             )
 
         elif secret_type == "gnupg":
@@ -264,6 +289,8 @@ class InlineSecrets(SecretsStore):
             algorithm=rec.algorithm,
             secret=rec.secret,
             token=rec.token,
+            username=rec.username,
+            password=rec.password,
             zone=rec.zone,
             key_type=rec.key_type,
             private_key_pem=rec.private_key_pem,
@@ -320,6 +347,8 @@ class InlineSecrets(SecretsStore):
             algorithm=record.algorithm,
             secret=record.secret,
             token=record.token,
+            username=record.username,
+            password=record.password,
             zone=record.zone,
             key_type=record.key_type,
             private_key_pem=record.private_key_pem,

@@ -20,6 +20,7 @@ from typing import Any
 
 from foghorn.plugins.db_drivers import import_mysql_driver
 from foghorn.plugins.sql_safety import validate_sql_identifier, validate_sql_placeholder
+from foghorn.utils.type_coercion import as_int
 
 from .base import SecretRecord, SecretsStore, secret_aliases
 
@@ -70,10 +71,7 @@ class MySqlSecrets(SecretsStore):
         )
 
         host = str(config.get("host", "127.0.0.1") or "127.0.0.1")
-        try:
-            port = int(config.get("port", 3306) or 3306)
-        except Exception:
-            port = 3306
+        port = as_int(config.get("port", 3306)) or 3306
         user = config.get("user")
         password = config.get("password")
         database = str(config.get("database") or "foghorn_secrets")
@@ -309,14 +307,29 @@ class MySqlSecrets(SecretsStore):
                     "Failed to parse meta_json for secret %s", sid, exc_info=True
                 )
 
+        type_s = str(secret_type)
+        secret_text = self._text_from_blob(secret)
+        name_text = str(name) if name is not None else None
+        username = None
+        password = None
+        if type_s.strip().lower() in {"credentials", "credential", "creds", "userpass"}:
+            # Credentials rows store username in name and password in secret.
+            username = name_text
+            password = secret_text
+            if username is None and isinstance(extra.get("username"), str):
+                username = str(extra.get("username")).strip() or None
+            if password is None and isinstance(extra.get("password"), str):
+                password = str(extra.get("password")).strip() or None
         return SecretRecord(
             id=str(sid),
-            type=str(secret_type),
+            type=type_s,
             backend_id=self.backend_id,
-            name=str(name) if name is not None else None,
+            name=name_text,
             algorithm=str(algorithm) if algorithm is not None else None,
-            secret=self._text_from_blob(secret),
+            secret=secret_text,
             token=self._text_from_blob(token),
+            username=username,
+            password=password,
             cert_pem=bytes(cert_pem) if cert_pem is not None else None,
             key_pem=bytes(key_pem) if key_pem is not None else None,
             ca_pem=bytes(ca_pem) if ca_pem is not None else None,
@@ -419,7 +432,20 @@ class MySqlSecrets(SecretsStore):
             raise ValueError("SecretRecord.id is required for put()")
         secret_type = str(record.type).strip().lower()
         now = float(time.time())
-        extra_json = json.dumps(record.extra or {}) if record.extra else None
+        extra = dict(record.extra or {})
+        name_val = record.name
+        secret_val = record.secret
+        if secret_type in {"credentials", "credential", "creds", "userpass"}:
+            if record.username is not None:
+                name_val = record.username
+            if record.password is not None:
+                secret_val = record.password
+            # Keep a copy in extra for dual-column-safe reloads.
+            if record.username is not None:
+                extra["username"] = record.username
+            if record.password is not None:
+                extra["password"] = record.password
+        extra_json = json.dumps(extra) if extra else None
         meta_json = json.dumps(record.meta or {}) if record.meta else None
 
         ph = self._ph(15)
@@ -432,9 +458,9 @@ class MySqlSecrets(SecretsStore):
         params = (
             sid,
             secret_type,
-            record.name,
+            name_val,
             record.algorithm,
-            self._blob(record.secret),
+            self._blob(secret_val),
             self._blob(record.token),
             record.cert_pem,
             record.key_pem,
