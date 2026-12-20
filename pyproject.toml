@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "foghorn"
-version = "0.7.2"
+version = "0.8.0"
 description = "Pluggable DNS server with caching, filtering, and routing. Supports UDP, TCP, DoT, and DoH upstream and downstream, plus DNSSEC."
 authors = [ { name = "Zack Allison", email = "zack@zackallison.com" } ]
 license = "GPL-3.0-or-later"
@@ -81,6 +81,11 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 addopts = "--ff --maxfail=1 --disable-warnings -m 'not docker'"
+# dnspython registers DNSSEC DSA at import time; cryptography warns. Foghorn
+# does not use DSA — keep CI logs clean when tests import dns.dnssec directly.
+filterwarnings = [
+  "ignore:.*DSA is deprecated.*:cryptography.utils.CryptographyDeprecationWarning",
+]
 
 # Docker tests download and runs containers of database servers to test against.
 # This ensures everything works in a real environment. This is expensive, so
@@ -99,3 +104,28 @@ markers = [
 
 [tool.isort]
 profile = "black"
+
+# Third-party modules that ship no type stubs / py.typed marker, plus optional
+# example-plugin deps that may not be installed. Ignoring missing imports for
+# these keeps mypy focused on Foghorn's own code instead of failing on their
+# imports; every other import is still type-checked.
+[[tool.mypy.overrides]]
+module = [
+  "dnslib",
+  "dnslib.*",
+  "yaml",
+  "yaml.*",
+  "paramiko",
+  "paramiko.*",
+  "jsonschema",
+  "jsonschema.*",
+  "publicsuffix2",
+  "publicsuffix2.*",
+  "docker",
+  "docker.*",
+  "whois",
+  "whois.*",
+  "pythonwhois",
+  "pythonwhois.*",
+]
+ignore_missing_imports = true
