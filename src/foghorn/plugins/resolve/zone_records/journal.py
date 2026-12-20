@@ -109,11 +109,12 @@ def filter_records_for_zone(
             continue
         if not _is_owner_in_zone(owner_norm, zone_apex):
             continue
+        entry_raw: Any = entry
         try:
-            ttl, values, sources = entry
+            ttl, values, sources = entry_raw
         except (TypeError, ValueError):
             try:
-                ttl, values = entry
+                ttl, values = entry_raw
                 sources = []
             except (TypeError, ValueError):
                 continue
@@ -148,11 +149,12 @@ def replace_zone_records(
             continue
         if _is_owner_in_zone(owner_norm, zone_apex):
             continue
+        entry_raw: Any = entry
         try:
-            ttl, values, sources = entry
+            ttl, values, sources = entry_raw
         except (TypeError, ValueError):
             try:
-                ttl, values = entry
+                ttl, values = entry_raw
                 sources = []
             except (TypeError, ValueError):
                 continue
@@ -916,7 +918,7 @@ class JournalReader:
         last_hash: Optional[str] = None
 
         if not os.path.exists(self.journal_path):
-            return []
+            return
 
         try:
             with open(self.journal_path, "r", encoding="utf-8") as f:
@@ -980,7 +982,7 @@ class JournalReader:
 
         except IOError as exc:
             logger.error("Failed to read journal: %s", exc)
-        return []
+        return
 
     def read_entries(
         self, start_seq: int = 0, validate: bool = True

@@ -428,7 +428,7 @@ def collect_update_file_paths(dns_update_config: dict) -> List[str]:
     Notes:
       - Includes both zone-level lists and per-TSIG-key / per-PSK-token scope files.
     """
-    file_set = set()
+    file_set: set[str] = set()
     zones = dns_update_config.get("zones", []) or []
 
     def _collect_scope_files(scope: dict) -> None:
@@ -644,7 +644,7 @@ def parse_domain_name_wire(data: bytes, offset: int) -> Tuple[Optional[str], int
     Outputs:
       - Tuple of (domain_name, new_offset) or (None, offset) on error.
     """
-    labels = []
+    labels: list[str] = []
     pos = offset
 
     while pos < len(data):

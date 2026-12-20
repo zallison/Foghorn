@@ -816,3 +816,48 @@ def test_load_records_assigns_state_without_lock(tmp_path):
 
     loader.load_records(plugin)
     assert ("example.com", int(QTYPE.A)) in plugin.records
+
+
+def test_load_records_logs_info_when_reading_files(tmp_path, caplog):
+    """Brief: load_records logs INFO lines naming each record/zone file it reads.
+
+    Inputs:
+      - tmp_path: pytest temporary path.
+      - caplog: pytest log capture fixture.
+
+    Outputs:
+      - None: asserts record-file and BIND-zone-file read lines are INFO.
+    """
+
+    records_file = tmp_path / "records.txt"
+    records_file.write_text("example.com|A|60|192.0.2.10\n", encoding="utf-8")
+    bind_file = tmp_path / "zone.db"
+    bind_file.write_text(
+        "$ORIGIN example.com.\n"
+        "@ 300 IN SOA ns1.example.com. hostmaster.example.com. 1 3600 600 604800 300\n"
+        "@ 300 IN A 192.0.2.11\n",
+        encoding="utf-8",
+    )
+
+    plugin = _make_zone_records(
+        file_paths=[str(records_file)],
+        bind_paths=[str(bind_file)],
+        watchdog_enabled=False,
+        watchdog_poll_interval_seconds=0.0,
+    )
+    try:
+        with caplog.at_level(logging.INFO):
+            plugin.setup()
+        info_messages = [
+            rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO
+        ]
+        assert any(
+            "reading record file:" in message and str(records_file) in message
+            for message in info_messages
+        )
+        assert any(
+            "reading BIND zone file:" in message and str(bind_file) in message
+            for message in info_messages
+        )
+    finally:
+        plugin.close()

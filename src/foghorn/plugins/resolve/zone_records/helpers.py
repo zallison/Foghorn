@@ -10,13 +10,15 @@ import logging
 import os
 import pathlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from foghorn.utils import dns_names
 from foghorn.utils.register_caches import registered_lru_cache
+from foghorn.utils.type_coercion import as_int
 
 logger = logging.getLogger(__name__)
-_ZONE_SUFFIX_TERMINAL = object()
+_ZONE_SUFFIX_TERMINAL: Any = object()
 _WILDCARD_PATTERN_CACHE: dict[int, tuple[int, list[str]]] = {}
 
 
@@ -429,10 +431,9 @@ def normalize_axfr_notify_targets(raw: object) -> list[dict[str, object]]:
             )
             continue
 
-        try:
-            port_i = int(port_val)
-            timeout_i = int(timeout_val)
-        except (TypeError, ValueError):
+        port_i = as_int(port_val)
+        timeout_i = as_int(timeout_val)
+        if port_i is None or timeout_i is None:
             logger.warning(
                 "ZoneRecords axfr_notify[%d] ignored: invalid port/timeout %r/%r",
                 idx,
@@ -738,7 +739,7 @@ def find_zone_for_name(
 
 
 def build_zone_suffix_index(
-    zone_soa: dict[str, tuple[int, list[str]]],
+    zone_soa: Mapping[str, object],
 ) -> dict[str, object]:
     """Brief: Build a reverse-label index for authoritative zone lookup.
 
@@ -1034,7 +1035,7 @@ def sort_wildcard_patterns(patterns: Iterable[str]) -> list[str]:
 
 
 def get_cached_wildcard_patterns(
-    name_index: dict[str, dict[int, tuple[int, list[str]]]],
+    name_index: dict[str, dict[int, tuple[int, list[str], object]]],
 ) -> list[str]:
     """Brief: Fetch or compute sorted wildcard patterns for a name index.
 
@@ -1066,9 +1067,9 @@ def get_cached_wildcard_patterns(
 
 def find_best_rrsets_for_name(
     name: str,
-    name_index: dict[str, dict[int, tuple[int, list[str]]]],
+    name_index: dict[str, dict[int, tuple[int, list[str], object]]],
     wildcard_patterns: list[str] | None = None,
-) -> tuple[str | None, dict[int, tuple[int, list[str]]]]:
+) -> tuple[str | None, dict[int, tuple[int, list[str], object]]]:
     """Brief: Find the best matching RRsets for *name* using wildcard owners.
 
     Inputs:
@@ -1122,7 +1123,7 @@ def find_best_rrsets_for_name(
 
 def snapshot_zone_state(
     zone_apex: str,
-    name_index: dict[str, dict[int, tuple[int, list[str]]]],
+    name_index: dict[str, dict[int, tuple[int, list[str], object]]],
 ) -> set[tuple[str, int, int, tuple[str, ...]]]:
     """Brief: Build a hashable snapshot of RRsets for a given zone.
 
@@ -1161,9 +1162,9 @@ def snapshot_zone_state(
 
 
 def compute_changed_zones(
-    old_name_index: dict[str, dict[int, tuple[int, list[str]]]],
+    old_name_index: dict[str, dict[int, tuple[int, list[str], object]]],
     old_zone_soa: dict[str, tuple[int, list[str]]],
-    new_name_index: dict[str, dict[int, tuple[int, list[str]]]],
+    new_name_index: dict[str, dict[int, tuple[int, list[str], object]]],
     new_zone_soa: dict[str, tuple[int, list[str]]],
 ) -> list[str]:
     """Brief: Determine which authoritative zones changed between snapshots.

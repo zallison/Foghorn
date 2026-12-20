@@ -398,11 +398,11 @@ def commit_record_actions(
         snapshot_records = getattr(plugin, "records", None)
         if snapshot_records is None:
             snapshot_records = {}
-            plugin.records = snapshot_records
+            setattr(plugin, "records", snapshot_records)
         snapshot_name_index = getattr(plugin, "_name_index", None)
         if snapshot_name_index is None:
             snapshot_name_index = {}
-            plugin._name_index = snapshot_name_index
+            setattr(plugin, "_name_index", snapshot_name_index)
         compare_name_index_identity = True
         snapshot_generation = int(getattr(plugin, "_records_generation", 0) or 0)
         return (
@@ -946,11 +946,13 @@ def commit_record_actions(
                 wildcard_set.add(owner_norm)
             else:
                 wildcard_set.discard(owner_norm)
-        plugin._wildcard_owners = zone_helpers.sort_wildcard_patterns(
-            list(wildcard_set)
+        setattr(
+            plugin,
+            "_wildcard_owners",
+            zone_helpers.sort_wildcard_patterns(list(wildcard_set)),
         )
-        plugin._name_index = live_name_index
-        plugin.records = live_records
+        setattr(plugin, "_name_index", live_name_index)
+        setattr(plugin, "records", live_records)
         return live_records
 
     conflict_error = "Concurrent update conflict detected"
@@ -992,7 +994,9 @@ def commit_record_actions(
                 actions_applied=normalized_actions,
             )
         if journal_writer is not None and journal_append_kwargs is not None:
-            journal_entry = journal_writer.append_entry(**journal_append_kwargs)
+            journal_entry = getattr(journal_writer, "append_entry")(
+                **journal_append_kwargs
+            )
             if journal_entry is None:
                 return CommitResult(
                     ok=False,
@@ -1003,7 +1007,7 @@ def commit_record_actions(
                     actions_applied=normalized_actions,
                 )
         committed_records = _apply_commit_delta()
-        plugin._records_generation = current_generation + 1
+        setattr(plugin, "_records_generation", current_generation + 1)
         if mark_update_managed:
             update_managed_owners = getattr(plugin, "_update_managed_owners", None)
             if isinstance(update_managed_owners, set):
@@ -1038,7 +1042,7 @@ def commit_record_actions(
             )
             should_compact = False
             reader = JournalReader(
-                zone_apex=apex_norm, base_dir=journal_writer.base_dir
+                zone_apex=apex_norm, base_dir=getattr(journal_writer, "base_dir")
             )
             if max_journal_bytes > 0 and reader.get_size_bytes() > max_journal_bytes:
                 should_compact = True
@@ -1048,7 +1052,7 @@ def commit_record_actions(
                 try:
                     manifest = load_manifest(
                         zone_apex=apex_norm,
-                        base_dir=journal_writer.base_dir,
+                        base_dir=getattr(journal_writer, "base_dir"),
                     )
                     compacted_seq = int(getattr(manifest, "last_compacted_seq", 0) or 0)
                 except Exception:
@@ -1058,14 +1062,16 @@ def commit_record_actions(
             if should_compact:
                 compacted = compact_zone_journal(
                     zone_apex=apex_norm,
-                    base_dir=journal_writer.base_dir,
+                    base_dir=getattr(journal_writer, "base_dir"),
                     records=committed_records,
                     seq=int(getattr(journal_entry, "seq", 0) or 0),
                 )
                 if compacted:
                     try:
-                        plugin._dns_update_compact_count = int(
-                            getattr(plugin, "_dns_update_compact_count", 0) + 1
+                        setattr(
+                            plugin,
+                            "_dns_update_compact_count",
+                            int(getattr(plugin, "_dns_update_compact_count", 0) + 1),
                         )
                     except Exception:
                         pass
@@ -1081,12 +1087,12 @@ def commit_record_actions(
         try:
             if lock is None:
                 serial_after = bump_soa_serial_for_zone(
-                    plugin.records, apex_norm, plugin=plugin
+                    getattr(plugin, "records"), apex_norm, plugin=plugin
                 )
             else:
                 with lock:
                     serial_after = bump_soa_serial_for_zone(
-                        plugin.records, apex_norm, plugin=plugin
+                        getattr(plugin, "records"), apex_norm, plugin=plugin
                     )
             if serial_after is None:
                 serial_after = serial_before
@@ -1114,15 +1120,19 @@ def commit_record_actions(
 
             notify_mod.send_notify_for_zones(plugin, [apex_norm])
             try:
-                plugin._dns_update_notify_sent = int(
-                    getattr(plugin, "_dns_update_notify_sent", 0) + 1
+                setattr(
+                    plugin,
+                    "_dns_update_notify_sent",
+                    int(getattr(plugin, "_dns_update_notify_sent", 0) + 1),
                 )
             except Exception:  # pragma: no cover - defensive notify metric path
                 pass
         except Exception:
             try:
-                plugin._dns_update_notify_failed = int(
-                    getattr(plugin, "_dns_update_notify_failed", 0) + 1
+                setattr(
+                    plugin,
+                    "_dns_update_notify_failed",
+                    int(getattr(plugin, "_dns_update_notify_failed", 0) + 1),
                 )
             except Exception:
                 pass

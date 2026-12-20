@@ -72,7 +72,7 @@ try:  # watchdog is used for cross-platform file watching
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 except Exception:  # pragma: no cover - defensive fallback when watchdog is unavailable
-    FileSystemEventHandler = object  # type: ignore[assignment]
+    FileSystemEventHandler = object  # type: ignore[assignment, misc]
     Observer = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
@@ -240,7 +240,7 @@ class WatchdogHandler(FileSystemEventHandler):
         src = getattr(event, "src_path", None)
         dest = getattr(event, "dest_path", None)
         if self._should_reload(src, dest):
-            self._plugin._reload_records_from_watchdog()
+            getattr(self._plugin, "_reload_records_from_watchdog")()
 
 
 def start_watchdog(plugin: object) -> None:
@@ -272,7 +272,7 @@ def start_watchdog(plugin: object) -> None:
         directories = directories[:max_directories]
 
     if not directories:
-        plugin._observer = None
+        setattr(plugin, "_observer", None)
         return
 
     handler = WatchdogHandler(plugin, watched_files)
@@ -285,7 +285,7 @@ def start_watchdog(plugin: object) -> None:
             logger.warning("Failed to watch directory %s: %s", directory, exc)
     observer.daemon = True
     observer.start()
-    plugin._observer = observer
+    setattr(plugin, "_observer", observer)
 
 
 def start_polling(plugin: object) -> None:
@@ -322,7 +322,7 @@ def start_polling(plugin: object) -> None:
     )
     thread.daemon = True
     thread.start()
-    plugin._poll_thread = thread
+    setattr(plugin, "_poll_thread", thread)
 
 
 def _poll_loop(plugin: object) -> None:
@@ -342,7 +342,7 @@ def _poll_loop(plugin: object) -> None:
     while not stop_event.is_set():
         try:
             if have_files_changed(plugin):
-                plugin._reload_records_from_watchdog()
+                getattr(plugin, "_reload_records_from_watchdog")()
             condition_log.note_condition_ok(
                 plugin, "poll-loop", "ZoneRecords polling loop recovered"
             )
@@ -374,7 +374,7 @@ def have_files_changed(plugin: object) -> bool:
     file_paths = _resolve_watched_record_paths(plugin)
     max_entries = int(getattr(plugin, "_watchdog_snapshot_max_entries", 4096) or 4096)
     max_entries = max(1, max_entries)
-    snapshot = []
+    snapshot: list[tuple[str, tuple[int, int, float] | None]] = []
     for fp in file_paths:
         fp_text = str(fp)
         try:
@@ -403,7 +403,7 @@ def have_files_changed(plugin: object) -> bool:
 
     last = getattr(plugin, "_last_stat_snapshot", None)
     if last is None or snapshot != last:
-        plugin._last_stat_snapshot = snapshot
+        setattr(plugin, "_last_stat_snapshot", snapshot)
         return True
     return False
 
@@ -426,7 +426,7 @@ def schedule_debounced_reload(plugin: object, delay: float) -> None:
     if delay <= 0.0:
         # If there is effectively no delay, fall back to an immediate
         # reload attempt.
-        plugin._reload_records_from_watchdog()
+        getattr(plugin, "_reload_records_from_watchdog")()
         return
 
     lock = getattr(plugin, "_reload_timer_lock", None)
@@ -450,9 +450,9 @@ def schedule_debounced_reload(plugin: object, delay: float) -> None:
             # minimum interval will have elapsed, so the reload will be
             # performed.
             with lock:
-                plugin._reload_debounce_timer = None
+                setattr(plugin, "_reload_debounce_timer", None)
             try:
-                plugin._reload_records_from_watchdog()
+                getattr(plugin, "_reload_records_from_watchdog")()
                 condition_log.note_condition_ok(
                     plugin,
                     "deferred-reload",
@@ -468,7 +468,7 @@ def schedule_debounced_reload(plugin: object, delay: float) -> None:
 
         timer = threading.Timer(delay, _timer_cb)
         timer.daemon = True
-        plugin._reload_debounce_timer = timer
+        setattr(plugin, "_reload_debounce_timer", timer)
     timer.start()
 
 
@@ -522,10 +522,10 @@ def reload_records_from_watchdog(
             old_name_index = dict(getattr(plugin, "_name_index", {}) or {})
             old_zone_soa = dict(getattr(plugin, "_zone_soa", {}) or {})
 
-    plugin._last_watchdog_reload_ts = now
+    setattr(plugin, "_last_watchdog_reload_ts", now)
     logger.info("Reloading records mapping due to filesystem change")
     try:
-        plugin._load_records()
+        getattr(plugin, "_load_records")()
         condition_log.note_condition_ok(
             plugin,
             "watchdog-reload",

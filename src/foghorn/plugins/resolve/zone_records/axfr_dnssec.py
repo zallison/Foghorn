@@ -4,13 +4,14 @@ import ipaddress  # reused by DNSSEC auto-sign helper when building PTRs, kept f
 import logging
 import socket
 import time
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from dnslib import QTYPE, RR
 
 from foghorn.dnssec import zone_helpers as _zone_helpers
 from foghorn.servers.transports.axfr import AXFRError, axfr_transfer
 from foghorn.utils import dns_names
+from foghorn.utils.type_coercion import as_float, as_int
 
 logger = logging.getLogger(__name__)
 
@@ -35,17 +36,23 @@ def should_reload_axfr_zone(
     if force_reload:
         return True
 
-    minimum_reload_time = float(zone_cfg.get("minimum_reload_time", 0))
+    minimum_reload_time_raw = as_float(zone_cfg.get("minimum_reload_time", 0))
+    if minimum_reload_time_raw is None:
+        minimum_reload_time_raw = 0.0
+    minimum_reload_time = minimum_reload_time_raw
     if minimum_reload_time == 0:
         # Zero means reload on every load
         return True
 
     metadata = zone_metadata.get(zone_name, {})
-    last_loaded = metadata.get("last_loaded", 0)
-    last_notify = metadata.get("last_notify", 0)
+    last_loaded = as_float(metadata.get("last_loaded", 0))
+    last_notify = as_float(metadata.get("last_notify", 0))
 
     current_time = time.time()
-    last_event = max(last_loaded, last_notify)
+    last_event = max(
+        last_loaded if last_loaded is not None else 0.0,
+        last_notify if last_notify is not None else 0.0,
+    )
 
     time_elapsed = current_time - last_event
     return time_elapsed >= minimum_reload_time
@@ -103,13 +110,14 @@ def should_attempt_axfr_zone(
         return False
 
     metadata = zone_metadata.get(zone_name, {})
-    failure_count = int(metadata.get("failure_count", 0) or 0)
-    last_failure = float(metadata.get("last_failure", 0) or 0.0)
+    failure_count_raw = as_int(metadata.get("failure_count", 0) or 0)
+    failure_count = failure_count_raw if failure_count_raw is not None else 0
+    last_failure_raw = as_float(metadata.get("last_failure", 0) or 0.0)
+    last_failure = last_failure_raw if last_failure_raw is not None else 0.0
 
     max_retries = zone_cfg.get("max_retries_per_zone")
-    try:
-        max_retries_i = int(max_retries) if max_retries is not None else 0
-    except (TypeError, ValueError):
+    max_retries_i = as_int(max_retries)
+    if max_retries_i is None:
         max_retries_i = 0
     if max_retries_i > 0 and failure_count >= max_retries_i:
         logger.warning(
@@ -119,13 +127,11 @@ def should_attempt_axfr_zone(
         )
         return False
 
-    try:
-        backoff_initial = float(zone_cfg.get("failure_backoff_initial_seconds", 0))
-    except (TypeError, ValueError):
+    backoff_initial = as_float(zone_cfg.get("failure_backoff_initial_seconds", 0))
+    if backoff_initial is None:
         backoff_initial = 0.0
-    try:
-        backoff_max = float(zone_cfg.get("failure_backoff_max_seconds", 0))
-    except (TypeError, ValueError):
+    backoff_max = as_float(zone_cfg.get("failure_backoff_max_seconds", 0))
+    if backoff_max is None:
         backoff_max = 0.0
 
     backoff = _compute_axfr_failure_backoff_seconds(
@@ -180,10 +186,8 @@ def update_axfr_metadata(
     if failed:
         now = time.time()
         current = zone_metadata[zone_name].get("failure_count", 0)
-        try:
-            failure_count = int(current) + 1
-        except (TypeError, ValueError):
-            failure_count = 1
+        current_i = as_int(current)
+        failure_count = current_i + 1 if current_i is not None else 1
         zone_metadata[zone_name]["failure_count"] = failure_count
         zone_metadata[zone_name]["last_failure"] = now
 
@@ -363,16 +367,14 @@ def _axfr_transfer_for_zone(
     # tests can monkeypatch); fall back to the module-level axfr_transfer
     # import when no callable is provided.
     fn: Callable[..., List[RR]] = axfr_fn or axfr_transfer
-    try:
-        max_rrs_i = int(max_rrs_per_zone) if max_rrs_per_zone is not None else 0
-    except (TypeError, ValueError):
+    max_rrs_i = as_int(max_rrs_per_zone)
+    if max_rrs_i is None:
         max_rrs_i = 0
     if max_rrs_i <= 0:
         max_rrs_i = 0
 
-    try:
-        max_bytes_i = int(max_bytes_per_zone) if max_bytes_per_zone is not None else 0
-    except (TypeError, ValueError):
+    max_bytes_i = as_int(max_bytes_per_zone)
+    if max_bytes_i is None:
         max_bytes_i = 0
     if max_bytes_i <= 0:
         max_bytes_i = 0
@@ -421,10 +423,9 @@ def _axfr_transfer_for_zone(
                 host_text,
                 zone_text,
             )
-        try:
-            port_i = int(port)
-            timeout_i = int(timeout_ms)
-        except (TypeError, ValueError):
+        port_i = as_int(port)
+        timeout_i = as_int(timeout_ms)
+        if port_i is None or timeout_i is None:
             continue
 
         try:
@@ -602,7 +603,7 @@ def _merge_transferred_rrs_into_mappings(
             continue
 
         key = (owner, int(qtype_code))
-        existing = mapping.get(key)
+        existing: Any = mapping.get(key)
 
         if existing is None:
             stored_ttl = ttl

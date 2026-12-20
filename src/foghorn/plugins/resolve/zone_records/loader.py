@@ -9,7 +9,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import pathlib
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from dnslib import QTYPE, RR
 
@@ -55,12 +55,12 @@ def _validate_input_path(
     try:
         raw_path = pathlib.Path(str(path_text).strip()).expanduser()
     except Exception:
-        logger.warning("ZoneRecords: invalid path value ignored: %r", path_text)
+        logger.warning("invalid path value ignored: %r", path_text)
         return None
 
     if _path_has_parent_traversal(str(raw_path)):
         logger.warning(
-            "ZoneRecords: refusing path with parent traversal segments: %r",
+            "refusing path with parent traversal segments: %r",
             path_text,
         )
         return None
@@ -80,13 +80,11 @@ def _validate_input_path(
             except Exception:
                 continue
         if not in_allowlist:
-            logger.warning(
-                "ZoneRecords: refusing path outside path_allowlist: %s", resolved
-            )
+            logger.warning("refusing path outside path_allowlist: %s", resolved)
             return None
     elif raw_path.is_absolute():
         logger.warning(
-            "ZoneRecords: loading absolute path without path_allowlist: %s",
+            "loading absolute path without path_allowlist: %s",
             resolved,
         )
 
@@ -150,7 +148,7 @@ def _enforce_record_budget_or_raise(
 
 
 def _count_record_values(
-    mapping: Dict[Tuple[str, int], Tuple[int, List[str], Set[str]]],
+    mapping: Dict[Tuple[str, int], Any],
 ) -> int:
     """Brief: Count total value entries across all RRsets in a mapping.
 
@@ -174,7 +172,7 @@ def _count_record_values(
 
 
 def _clone_records_mapping(
-    records: Dict[Tuple[str, int], Tuple[int, List[str]]],  # noqa: ARG001
+    records: Dict[Tuple[str, int], Any],  # noqa: ARG001
 ) -> Dict[Tuple[str, int], Tuple[int, List[str], Set[str]]]:
     """Brief: Deep-clone the (name,qtype)->(ttl,values,sources) mapping.
 
@@ -214,7 +212,7 @@ def _clone_records_mapping(
 
 
 def _clone_name_index(
-    name_index: Dict[str, Dict[int, Tuple[int, List[str]]]],
+    name_index: Dict[str, Dict[int, Any]],
 ) -> Dict[str, Dict[int, Tuple[int, List[str], Set[str]]]]:
     """Brief: Deep-clone the per-owner name index.
 
@@ -253,7 +251,7 @@ def _clone_name_index(
 
 
 def _clone_zone_soa(
-    zone_soa: Dict[str, Tuple[int, List[str]]],
+    zone_soa: Dict[str, Any],
 ) -> Dict[str, Tuple[int, List[str], Set[str]]]:
     """Brief: Deep-clone the zone apex SOA mapping.
 
@@ -328,7 +326,7 @@ def _merge_rr_value(
     owner_norm = dns_names.normalize_name(owner)
     key = (owner_norm, int(qtype_code))
 
-    existing = mapping.get(key)
+    existing: Any = mapping.get(key)
 
     if merge_policy == "overwrite":
         if existing is not None and key not in seen_rrsets:
@@ -353,7 +351,7 @@ def _merge_rr_value(
     if existing is None:
         stored_ttl = int(ttl)
         values: List[str] = []
-        sources_set: Set[str] = {source_label}
+        sources_set = {source_label}
     else:
         try:
             stored_ttl, values, sources_set = existing
@@ -513,7 +511,7 @@ def process_record_line(
 
 def _normalize_bind_zone_entry(
     entry: object,
-) -> Optional[Dict[str, object]]:
+) -> Optional[Dict[str, Any]]:
     """Brief: Normalize a bind_paths entry into a mapping with path/origin/ttl.
 
     Inputs:
@@ -619,13 +617,13 @@ def _strip_bind_directives_when_overridden(
 
     if strip_origin and found_origin:
         logger.warning(
-            "ZoneRecords: BIND zone file %s contains $ORIGIN; overriding with config origin=%r",
+            "BIND zone file %s contains $ORIGIN; overriding with config origin=%r",
             zone_path,
             origin_override,
         )
     if strip_ttl and found_ttl:
         logger.warning(
-            "ZoneRecords: BIND zone file %s contains $TTL; overriding with config ttl=%r",
+            "BIND zone file %s contains $TTL; overriding with config ttl=%r",
             zone_path,
             ttl_override,
         )
@@ -659,7 +657,7 @@ def load_records(plugin: object) -> None:
         max_file_size_bytes = 16 * 1024 * 1024
     if max_file_size_bytes <= 0:
         logger.warning(
-            "ZoneRecords: invalid max_file_size_bytes=%r; using default %d",
+            "invalid max_file_size_bytes=%r; using default %d",
             cfg.get("max_file_size_bytes"),
             16 * 1024 * 1024,
         )
@@ -671,7 +669,7 @@ def load_records(plugin: object) -> None:
         max_records = 500000
     if max_records <= 0:
         logger.warning(
-            "ZoneRecords: invalid max_records=%r; using default %d",
+            "invalid max_records=%r; using default %d",
             cfg.get("max_records"),
             500000,
         )
@@ -683,7 +681,7 @@ def load_records(plugin: object) -> None:
         max_record_value_length = 4096
     if max_record_value_length <= 0:
         logger.warning(
-            "ZoneRecords: invalid max_record_value_length=%r; using default %d",
+            "invalid max_record_value_length=%r; using default %d",
             cfg.get("max_record_value_length"),
             4096,
         )
@@ -696,7 +694,7 @@ def load_records(plugin: object) -> None:
         max_auto_ptr_records = 100000
     if max_auto_ptr_records <= 0:
         logger.warning(
-            "ZoneRecords: invalid max_auto_ptr_records=%r; using default %d",
+            "invalid max_auto_ptr_records=%r; using default %d",
             cfg.get("max_auto_ptr_records"),
             100000,
         )
@@ -707,14 +705,14 @@ def load_records(plugin: object) -> None:
 
     if load_mode not in {"replace", "merge", "first"}:
         logger.warning(
-            "ZoneRecords: invalid load_mode=%r; expected 'replace', 'merge', or 'first'",
+            "invalid load_mode=%r; expected 'replace', 'merge', or 'first'",
             load_mode,
         )
         load_mode = "replace"
 
     if merge_policy not in {"add", "overwrite"}:
         logger.warning(
-            "ZoneRecords: invalid merge_policy=%r; expected 'add' or 'overwrite'",
+            "invalid merge_policy=%r; expected 'add' or 'overwrite'",
             merge_policy,
         )
         merge_policy = "add"
@@ -728,7 +726,7 @@ def load_records(plugin: object) -> None:
             base_records = dict(getattr(plugin, "records", {}) or {})
             base_name_index = dict(getattr(plugin, "_name_index", {}) or {})
             base_zone_soa = dict(getattr(plugin, "_zone_soa", {}) or {})
-            base_dnssec_axfr = (
+            base_dnssec_axfr: Set[str] = (
                 getattr(plugin, "_dnssec_classified_axfr", set()) or set()
             )
         else:
@@ -798,7 +796,7 @@ def load_records(plugin: object) -> None:
 
     # Merge inline records (highest priority)
     if selected in {"all", "inline"}:
-        seen_rrsets = set()
+        seen_rrsets: Set[Tuple[str, int]] = set()
         for lineno, raw_line in enumerate(inline_records, start=1):
             try:
                 text = str(raw_line)
@@ -841,7 +839,7 @@ def load_records(plugin: object) -> None:
             zone_metadata=zone_metadata,
             force_reload=not getattr(plugin, "_axfr_loaded_once", False),
         )
-        plugin._axfr_loaded_once = True
+        setattr(plugin, "_axfr_loaded_once", True)
 
     # Load custom pipe-delimited files
     if selected in {"all", "files"}:
@@ -856,8 +854,8 @@ def load_records(plugin: object) -> None:
                 path=records_path,
                 max_file_size_bytes=max_file_size_bytes,
             )
-            logger.debug("reading recordfile: %s", records_path)
-            seen_rrsets: Set[Tuple[str, int]] = set()
+            logger.info("reading record file: %s", records_path)
+            seen_rrsets = set()
             with records_path.open("r", encoding="utf-8") as f:
                 for lineno, raw_line in enumerate(f, start=1):
                     process_record_line(
@@ -884,7 +882,7 @@ def load_records(plugin: object) -> None:
             entry = _normalize_bind_zone_entry(raw_entry)
             if not entry:
                 logger.warning(
-                    "ZoneRecords: skipping invalid bind_paths entry at index %d (type=%s)",
+                    "skipping invalid bind_paths entry at index %d (type=%s)",
                     idx,
                     type(raw_entry).__name__,
                 )
@@ -903,7 +901,7 @@ def load_records(plugin: object) -> None:
                 path=zone_path,
                 max_file_size_bytes=max_file_size_bytes,
             )
-            logger.debug("reading bind zonefile: %s", zone_path)
+            logger.info("reading BIND zone file: %s", zone_path)
             try:
                 text = zone_path.read_text(encoding="utf-8")
             except Exception as exc:
@@ -1033,7 +1031,7 @@ def load_records(plugin: object) -> None:
                         inferred_apex not in zone_soa
                     ):
                         try:
-                            default_ttl = int(plugin.config.get("ttl", 300))  # type: ignore[union-attr]
+                            default_ttl = int(getattr(plugin, "config").get("ttl", 300))
                         except Exception:  # pragma: no cover - defensive
                             default_ttl = 300
                         soa_rdata = (
@@ -1062,12 +1060,12 @@ def load_records(plugin: object) -> None:
                             loaded_records_counter=loaded_records_counter,
                         )
                         logger.warning(
-                            "ZoneRecords: synthesized SOA for inferred apex %s",
+                            "synthesized SOA for inferred apex %s",
                             inferred_apex,
                         )
         except Exception:  # pragma: no cover - defensive logging only
             logger.warning(
-                "ZoneRecords: failed to synthesize SOA for inferred zone apex",
+                "failed to synthesize SOA for inferred zone apex",
                 exc_info=True,
             )
 
@@ -1094,11 +1092,12 @@ def load_records(plugin: object) -> None:
                 for rr_qtype in (a_code, aaaa_code):
                     if rr_qtype not in rrsets:
                         continue
+                    rr_entry: Any = rrsets[rr_qtype]
                     try:
-                        ttl_val, vals, _sources = rrsets[rr_qtype]
+                        ttl_val, vals, _sources = rr_entry
                     except (ValueError, TypeError):
                         # Legacy 2-tuple format
-                        ttl_val, vals = rrsets[rr_qtype]
+                        ttl_val, vals = rr_entry
                     for v in list(vals):
                         try:
                             ip_obj = ipaddress.ip_address(str(v))
@@ -1113,7 +1112,7 @@ def load_records(plugin: object) -> None:
                         reverse_owner = dns_names.normalize_name(ip_obj.reverse_pointer)
                         ptr_target = owner_norm + "."
                         key_ptr = (reverse_owner, int(ptr_code))
-                        existing_ptr = mapping.get(key_ptr)
+                        existing_ptr: Any = mapping.get(key_ptr)
                         if existing_ptr is None:
                             stored_ttl = int(ttl_val)
                             ptr_vals: List[str] = []
@@ -1129,7 +1128,7 @@ def load_records(plugin: object) -> None:
                         if ptr_target not in ptr_vals:
                             if generated_ptr_count >= max_auto_ptr_records:
                                 logger.warning(
-                                    "ZoneRecords: max_auto_ptr_records reached (%d); "
+                                    "max_auto_ptr_records reached (%d); "
                                     "remaining PTR synthesis skipped",
                                     max_auto_ptr_records,
                                 )
@@ -1149,7 +1148,7 @@ def load_records(plugin: object) -> None:
                     break
         except Exception:  # pragma: no cover - defensive logging only
             logger.warning(
-                "ZoneRecords: failed to auto-generate PTR records from A/AAAA",
+                "failed to auto-generate PTR records from A/AAAA",
                 exc_info=True,
             )
 
@@ -1186,7 +1185,7 @@ def load_records(plugin: object) -> None:
         for src in sorted(overwritten_by_source.keys()):
             parts.append(f"{src}={len(overwritten_by_source.get(src, set()) or set())}")
         logger.warning(
-            "ZoneRecords: overwritten RRsets during load (merge_policy=%s): %s",
+            "overwritten RRsets during load (merge_policy=%s): %s",
             merge_policy,
             "; ".join(parts),
         )
@@ -1194,21 +1193,21 @@ def load_records(plugin: object) -> None:
     lock = getattr(plugin, "_records_lock", None)
 
     if lock is None:
-        plugin.records = mapping
-        plugin._name_index = name_index
-        plugin._zone_soa = zone_soa
-        plugin.mapping = mapping_by_qtype
-        plugin._nsec3_index = nsec3_index
-        plugin._wildcard_owners = wildcard_owners
-        plugin._zone_suffix_index = zone_suffix_index
-        plugin._dnssec_classified_axfr = set(dnssec_classified_axfr)
+        setattr(plugin, "records", mapping)
+        setattr(plugin, "_name_index", name_index)
+        setattr(plugin, "_zone_soa", zone_soa)
+        setattr(plugin, "mapping", mapping_by_qtype)
+        setattr(plugin, "_nsec3_index", nsec3_index)
+        setattr(plugin, "_wildcard_owners", wildcard_owners)
+        setattr(plugin, "_zone_suffix_index", zone_suffix_index)
+        setattr(plugin, "_dnssec_classified_axfr", set(dnssec_classified_axfr))
     else:
         with lock:
-            plugin.records = mapping
-            plugin._name_index = name_index
-            plugin._zone_soa = zone_soa
-            plugin.mapping = mapping_by_qtype
-            plugin._nsec3_index = nsec3_index
-            plugin._wildcard_owners = wildcard_owners
-            plugin._zone_suffix_index = zone_suffix_index
-            plugin._dnssec_classified_axfr = set(dnssec_classified_axfr)
+            setattr(plugin, "records", mapping)
+            setattr(plugin, "_name_index", name_index)
+            setattr(plugin, "_zone_soa", zone_soa)
+            setattr(plugin, "mapping", mapping_by_qtype)
+            setattr(plugin, "_nsec3_index", nsec3_index)
+            setattr(plugin, "_wildcard_owners", wildcard_owners)
+            setattr(plugin, "_zone_suffix_index", zone_suffix_index)
+            setattr(plugin, "_dnssec_classified_axfr", set(dnssec_classified_axfr))

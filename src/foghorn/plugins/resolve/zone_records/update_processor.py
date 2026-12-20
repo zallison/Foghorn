@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+from collections.abc import Mapping
 from typing import Any
 
 import dns.exception
@@ -35,7 +36,6 @@ from dnslib import QTYPE, RR, DNSRecord
 from foghorn.plugins.resolve.zone_records.helpers import owner_in_zone
 from foghorn.servers.tsig_utils import normalize_tsig_algorithm
 from foghorn.utils import dns_names, rate_limit
-
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ class UpdateContext:
 
 
 def _clone_records_for_update_processing(
-    records: dict[tuple[str, int], tuple[int, list[str], list[str]]],
+    records: Mapping[tuple[str, int], Any],
 ) -> dict[tuple[str, int], tuple[int, list[str], list[str]]]:
     """Brief: Build an isolated, mutable clone of a records mapping.
 
@@ -385,7 +385,7 @@ def process_update_message(
         resp = dns.message.Message(id=int(mid))
         resp.flags |= dns.flags.QR
         try:
-            resp.set_opcode(opcode)
+            resp.set_opcode(opcode)  # type: ignore[arg-type]
         except (
             Exception
         ):  # pragma: no cover - nocover: defensive around malformed update rrset iteration
@@ -439,7 +439,7 @@ def process_update_message(
                 resp.use_tsig(
                     keyring=keyring,
                     keyname=request_msg.keyname,
-                    algorithm=request_msg.keyalgorithm,
+                    algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                 )
             except (
                 Exception
@@ -476,7 +476,7 @@ def process_update_message(
                 resp.use_tsig(
                     keyring=keyring,
                     keyname=request_msg.keyname,
-                    algorithm=request_msg.keyalgorithm,
+                    algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                 )
             except (
                 Exception
@@ -491,7 +491,7 @@ def process_update_message(
 
     # 3a) Replication role policy gate for UPDATE writes.
     try:
-        dns_update_cfg = getattr(plugin, "_dns_update_config", None)
+        dns_update_cfg: Any = getattr(plugin, "_dns_update_config", None)
         replication_cfg = {}
         if isinstance(dns_update_cfg, dict):
             rcfg = dns_update_cfg.get("replication")
@@ -525,7 +525,7 @@ def process_update_message(
                 resp.use_tsig(
                     keyring=keyring,
                     keyname=request_msg.keyname,
-                    algorithm=request_msg.keyalgorithm,
+                    algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                 )
             except (
                 Exception
@@ -568,7 +568,7 @@ def process_update_message(
                         resp.use_tsig(
                             keyring=keyring,
                             keyname=request_msg.keyname,
-                            algorithm=request_msg.keyalgorithm,
+                            algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                         )
                     except (
                         Exception
@@ -586,7 +586,7 @@ def process_update_message(
                     resp.use_tsig(
                         keyring=keyring,
                         keyname=request_msg.keyname,
-                        algorithm=request_msg.keyalgorithm,
+                        algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                     )
                 except (
                     Exception
@@ -596,7 +596,7 @@ def process_update_message(
 
         # Enforce max fudge.
         try:
-            tsig_rr = request_msg.tsig[0]
+            tsig_rr = request_msg.tsig[0]  # type: ignore[index]
             fudge = int(getattr(tsig_rr, "fudge", 0) or 0)
         except (
             Exception
@@ -610,7 +610,7 @@ def process_update_message(
                     resp.use_tsig(
                         keyring=keyring,
                         keyname=request_msg.keyname,
-                        algorithm=request_msg.keyalgorithm,
+                        algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                     )
                 except (
                     Exception
@@ -690,8 +690,10 @@ def process_update_message(
             key = f"client:{ctx.client_ip}"
             if rate_limit.check_window_counter(key, limit_client):
                 try:
-                    plugin._dns_update_rate_limit_hits = int(
-                        getattr(plugin, "_dns_update_rate_limit_hits", 0) + 1
+                    setattr(
+                        plugin,
+                        "_dns_update_rate_limit_hits",
+                        int(getattr(plugin, "_dns_update_rate_limit_hits", 0) + 1),
                     )
                 except Exception:
                     pass
@@ -706,8 +708,10 @@ def process_update_message(
                 key = f"tsig:{key_name}"
                 if rate_limit.check_window_counter(key, limit_key):
                     try:
-                        plugin._dns_update_rate_limit_hits = int(
-                            getattr(plugin, "_dns_update_rate_limit_hits", 0) + 1
+                        setattr(
+                            plugin,
+                            "_dns_update_rate_limit_hits",
+                            int(getattr(plugin, "_dns_update_rate_limit_hits", 0) + 1),
                         )
                     except Exception:
                         pass
@@ -729,7 +733,7 @@ def process_update_message(
                 resp.use_tsig(
                     keyring=keyring,
                     keyname=request_msg.keyname,
-                    algorithm=request_msg.keyalgorithm,
+                    algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                 )
             except (
                 Exception
@@ -756,13 +760,13 @@ def process_update_message(
         )
         if prereq_rcode != 0:
             resp = dns.message.make_response(request_msg)
-            resp.set_rcode(prereq_rcode)
+            resp.set_rcode(prereq_rcode)  # type: ignore[arg-type]
             if getattr(request_msg, "had_tsig", False) and keyring is not None:
                 try:
                     resp.use_tsig(
                         keyring=keyring,
                         keyname=request_msg.keyname,
-                        algorithm=request_msg.keyalgorithm,
+                        algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                     )
                 except (
                     Exception
@@ -812,7 +816,7 @@ def process_update_message(
                     resp.use_tsig(
                         keyring=keyring,
                         keyname=request_msg.keyname,
-                        algorithm=request_msg.keyalgorithm,
+                        algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                     )
                 except (
                     Exception
@@ -842,7 +846,7 @@ def process_update_message(
                             resp.use_tsig(
                                 keyring=keyring,
                                 keyname=request_msg.keyname,
-                                algorithm=request_msg.keyalgorithm,
+                                algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                             )
                         except (
                             Exception
@@ -872,7 +876,9 @@ def process_update_message(
             state_dir = dns_update_cfg.get("persistence", {}).get("state_dir")
             if state_dir is None:
                 try:
-                    from foghorn.runtime_config import get_runtime_state_dir
+                    from foghorn.runtime_config import (  # type: ignore[attr-defined]
+                        get_runtime_state_dir,
+                    )
 
                     state_dir = get_runtime_state_dir()
                     if state_dir:
@@ -939,13 +945,13 @@ def process_update_message(
                     pass
         if update_rcode != 0:
             resp = dns.message.make_response(request_msg)
-            resp.set_rcode(update_rcode)
+            resp.set_rcode(update_rcode)  # type: ignore[arg-type]
             if getattr(request_msg, "had_tsig", False) and keyring is not None:
                 try:
                     resp.use_tsig(
                         keyring=keyring,
                         keyname=request_msg.keyname,
-                        algorithm=request_msg.keyalgorithm,
+                        algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
                     )
                 except (
                     Exception
@@ -963,7 +969,7 @@ def process_update_message(
             resp.use_tsig(
                 keyring=keyring,
                 keyname=request_msg.keyname,
-                algorithm=request_msg.keyalgorithm,
+                algorithm=request_msg.keyalgorithm,  # type: ignore[arg-type]
             )
         except (
             Exception

@@ -13,13 +13,14 @@ from foghorn.utils import condition_logging as condition_log
 import socket
 import threading
 import time
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from dnslib import OPCODE, DNSRecord
 
 from foghorn.servers.transports.dot import dot_query
 from foghorn.servers.transports.tcp import tcp_query
 from foghorn.utils import ip_networks
+from foghorn.utils.type_coercion import as_int
 
 logger = logging.getLogger(__name__)
 _RESOLVE_CACHE_LOCK = threading.RLock()
@@ -38,9 +39,8 @@ def _target_key(target: Dict[str, object]) -> str:
       - str key for dedupe/rate-limit state.
     """
     host = str(target.get("host", "")).strip().lower()
-    try:
-        port = int(target.get("port", 53))
-    except Exception:
+    port = as_int(target.get("port", 53))
+    if port is None:
         port = 53
     transport = str(target.get("transport", "tcp") or "tcp").strip().lower()
     if transport not in {"tcp", "dot"}:
@@ -172,9 +172,8 @@ def _is_local_notify_target(target: Dict[str, object]) -> bool:
     Outputs:
       - bool: True when target maps to local listener endpoint(s).
     """
-    try:
-        port = int(target.get("port", 53))
-    except Exception:
+    port = as_int(target.get("port", 53))
+    if port is None:
         port = 53
     host = str(target.get("host", "") or "").strip()
     if not host:
@@ -266,7 +265,7 @@ def _target_is_allowlisted(plugin: object, target: Dict[str, object]) -> bool:
     if not raw_allowlist:
         return True
 
-    host_allowlist = getattr(plugin, "_axfr_notify_target_allowlist_hosts", set())
+    host_allowlist: Any = getattr(plugin, "_axfr_notify_target_allowlist_hosts", set())
     if not isinstance(host_allowlist, set):
         host_allowlist = set()
 
@@ -379,13 +378,11 @@ def send_notify_to_target(
     host = str(target.get("host", ""))
     if not host:
         return
-    try:
-        port = int(target.get("port", 53))
-    except Exception:  # pragma: no cover - defensive
+    port = as_int(target.get("port", 53))
+    if port is None:
         port = 53
-    try:
-        timeout_ms = int(target.get("timeout_ms", 2000))
-    except Exception:  # pragma: no cover - defensive
+    timeout_ms = as_int(target.get("timeout_ms", 2000))
+    if timeout_ms is None:
         timeout_ms = 2000
 
     transport = str(target.get("transport", "tcp") or "tcp").lower()
@@ -428,7 +425,7 @@ def send_notify_to_target(
             condition_log.note_condition_failure(
                 plugin,
                 cond_key,
-                "ZoneRecords: NOTIFY send to %s:%d via %s failed for zone %s: %s",
+                "NOTIFY send to %s:%d via %s failed for zone %s: %s",
                 host,
                 port,
                 transport,
@@ -437,7 +434,7 @@ def send_notify_to_target(
             )
         else:
             logger.warning(
-                "ZoneRecords: NOTIFY send to %s:%d via %s failed for zone %s: %s",
+                "NOTIFY send to %s:%d via %s failed for zone %s: %s",
                 host,
                 port,
                 transport,
@@ -450,7 +447,7 @@ def send_notify_to_target(
         condition_log.note_condition_ok(
             plugin,
             cond_key,
-            "ZoneRecords: NOTIFY send to %s:%d via %s recovered for zone %s",
+            "NOTIFY send to %s:%d via %s recovered for zone %s",
             host,
             port,
             transport,
@@ -495,14 +492,14 @@ def send_notify_for_zones(
         for target in static_targets:
             if not _target_is_allowlisted(plugin, target):
                 logger.warning(
-                    "ZoneRecords: blocked NOTIFY target not in allowlist for zone %s: %r",
+                    "blocked NOTIFY target not in allowlist for zone %s: %r",
                     zone_norm,
                     target,
                 )
                 continue
             if _is_local_notify_target(target):
                 logger.info(
-                    "ZoneRecords: skipping NOTIFY self-loop target for zone %s: %r",
+                    "skipping NOTIFY self-loop target for zone %s: %r",
                     zone_norm,
                     target,
                 )
@@ -512,7 +509,7 @@ def send_notify_for_zones(
                 getattr(plugin, "_axfr_notify_allow_private_targets", False)
             ) and _target_has_disallowed_ip(target):
                 logger.warning(
-                    "ZoneRecords: blocked NOTIFY target with non-public address for zone %s: %r",
+                    "blocked NOTIFY target with non-public address for zone %s: %r",
                     zone_norm,
                     target,
                 )
@@ -520,7 +517,7 @@ def send_notify_for_zones(
 
             if not _should_send_notify(plugin, target):
                 logger.info(
-                    "ZoneRecords: throttled NOTIFY target for zone %s: %r",
+                    "throttled NOTIFY target for zone %s: %r",
                     zone_norm,
                     target,
                 )
@@ -532,7 +529,7 @@ def send_notify_for_zones(
                 condition_log.note_condition_failure(
                     plugin,
                     f"notify-dispatch:{_target_key(target)}:{zone_norm}",
-                    "ZoneRecords: failed to send NOTIFY for zone %s to target %r: %s",
+                    "failed to send NOTIFY for zone %s to target %r: %s",
                     zone_norm,
                     target,
                     exc,
@@ -564,13 +561,13 @@ def schedule_delayed_notify(
                 condition_log.note_condition_failure(
                     plugin,
                     f"notify-delayed:{_target_key(target)}:{zone_apex}",
-                    "ZoneRecords: failed to send immediate scheduled NOTIFY for %s: %s",
+                    "failed to send immediate scheduled NOTIFY for %s: %s",
                     zone_apex,
                     exc,
                 )
             else:
                 logger.warning(
-                    "ZoneRecords: failed to send immediate scheduled NOTIFY for %s: %s",
+                    "failed to send immediate scheduled NOTIFY for %s: %s",
                     zone_apex,
                     exc,
                 )
@@ -589,13 +586,13 @@ def schedule_delayed_notify(
                 condition_log.note_condition_failure(
                     plugin,
                     f"notify-delayed:{_target_key(target)}:{zone_apex}",
-                    "ZoneRecords: failed to send delayed NOTIFY for %s: %s",
+                    "failed to send delayed NOTIFY for %s: %s",
                     zone_apex,
                     exc,
                 )
             else:
                 logger.warning(
-                    "ZoneRecords: failed to send delayed NOTIFY for %s: %s",
+                    "failed to send delayed NOTIFY for %s: %s",
                     zone_apex,
                     exc,
                 )

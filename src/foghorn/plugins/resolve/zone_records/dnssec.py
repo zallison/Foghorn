@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import bisect
 import logging
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from dnslib import QTYPE, RR, DNSRecord
 from foghorn.utils import dns_names
@@ -17,7 +17,7 @@ from foghorn.utils.register_caches import registered_lru_cache
 try:  # pragma: no cover - optional dependency
     import dns.dnssec as _dns_dnssec
 except Exception:  # pragma: no cover - optional dependency
-    _dns_dnssec = None
+    _dns_dnssec = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ def _cap_nsec3_iterations(iterations: int, alg: int) -> tuple[int, bool]:
 @registered_lru_cache(maxsize=NSEC3_HASH_CACHE_SIZE)
 def _nsec3_hash_cached(
     name_text: str,
-    salt_value: object,
+    salt_value: str | bytes,
     iterations: int,
     alg: int,
 ) -> Optional[str]:
@@ -338,7 +338,7 @@ def add_nsec3_denial_of_existence(
         iterations = int(iterations_raw)
         salt_text = str(p[3])
         if salt_text in {"", "-"}:
-            salt_hash = ""
+            salt_hash: str | bytes = ""
         else:
             # NSEC3PARAM salt is hex in presentation form.
             try:
@@ -418,7 +418,7 @@ def add_nsec3_denial_of_existence(
         cache_entry = nsec3_index.get(apex)
 
     if isinstance(cache_entry, dict):
-        hash_to_owner = cache_entry.get("hash_to_owner")
+        hash_to_owner: Any = cache_entry.get("hash_to_owner")
         hashes_sorted = cache_entry.get("hashes_sorted")
     else:
         hash_to_owner = None

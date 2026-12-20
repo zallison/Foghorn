@@ -79,11 +79,11 @@ def start_axfr_polling(plugin: object) -> None:
         return
 
     try:
-        plugin._axfr_poll_interval = float(min_interval)
+        setattr(plugin, "_axfr_poll_interval", float(min_interval))
     except Exception:  # pragma: no cover - defensive
-        plugin._axfr_poll_interval = float(min_interval or 0)
+        setattr(plugin, "_axfr_poll_interval", float(min_interval or 0))
     stop_event = threading.Event()
-    plugin._axfr_poll_stop = stop_event
+    setattr(plugin, "_axfr_poll_stop", stop_event)
     reload_lock = getattr(plugin, "_reload_records_lock", None)
 
     def _loop() -> None:
@@ -151,5 +151,5 @@ def start_axfr_polling(plugin: object) -> None:
 
     thread = threading.Thread(target=_loop, name="ZoneRecordsAxfrPoller")
     thread.daemon = True
-    plugin._axfr_poll_thread = thread
+    setattr(plugin, "_axfr_poll_thread", thread)
     thread.start()

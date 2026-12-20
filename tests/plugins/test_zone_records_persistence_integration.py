@@ -10,6 +10,7 @@ Outputs:
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import dns.message
@@ -292,3 +293,51 @@ def test_axfr_export_reflects_replayed_dynamic_state_after_restart(
         assert ("axfr-dyn.example.com", int(QTYPE.A), "198.51.100.77") in rendered
     finally:
         plugin2.close()
+
+
+def test_setup_logs_info_when_replaying_journals(tmp_path: Path, caplog) -> None:
+    """Brief: Setup logs an INFO summary when DNS UPDATE journal replay runs.
+
+    Inputs:
+      - tmp_path: pytest temporary path root.
+      - caplog: pytest log capture fixture.
+
+    Outputs:
+      - None. Asserts the replay summary line is logged at INFO during setup.
+    """
+    zone = "example.com"
+    key_name = "key.example.com."
+    secret_b64 = "dGVzdHNlY3JldA=="
+    records_path = tmp_path / "records.txt"
+    state_dir = tmp_path / "state"
+    records_path.write_text(
+        "\n".join(
+            [
+                "example.com|SOA|300|ns1.example.com. hostmaster.example.com. 1 3600 600 604800 300",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cfg = _zone_records_config(
+        records_path=records_path,
+        state_dir=state_dir,
+        zone=zone,
+        key_name=key_name,
+        secret_b64=secret_b64,
+    )
+
+    plugin = ZoneRecords(name="zone_records", **cfg)
+    try:
+        with caplog.at_level(logging.INFO):
+            plugin.setup()
+        info_messages = [
+            rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO
+        ]
+        assert any(
+            "DNS UPDATE journal replay" in message and str(state_dir) in message
+            for message in info_messages
+        )
+    finally:
+        plugin.close()
