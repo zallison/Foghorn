@@ -29,7 +29,7 @@ from .config_helpers import (
     _get_sanitized_config_yaml_cached,
     sanitize_config,
 )
-from .meta_helpers import FOGHORN_VERSION, _get_about_payload
+from .meta_helpers import FOGHORN_VERSION, _get_about_payload, build_server_meta
 from .runtime import RuntimeState, evaluate_readiness
 from .stats_helpers import (
     _build_stats_payload_from_snapshot,
@@ -549,20 +549,24 @@ def build_config_yaml_result(
 def build_config_json_result(
     *,
     config: dict[str, Any] | None,
+    config_path: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     """Brief: Build sanitized JSON payload for /config.json endpoints.
 
     Inputs:
       - config: In-memory configuration mapping.
+      - config_path: Active configuration file path (for the meta block).
 
     Outputs:
-      - Tuple of (status_code, JSON payload).
+      - Tuple of (status_code, JSON payload) containing server_time, the
+        sanitized config mapping, and a server/process meta block.
     """
 
     cfg = config if isinstance(config, dict) else {}
     redact_keys = _get_redact_keys(cfg)
     clean = sanitize_config(cfg, redact_keys=redact_keys)
-    return 200, {"server_time": _utc_now_iso(), "config": clean}
+    meta = build_server_meta(config_path)
+    return 200, {"server_time": _utc_now_iso(), "config": clean, "meta": meta}
 
 
 def build_config_raw_yaml_result(

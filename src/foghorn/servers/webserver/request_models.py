@@ -110,6 +110,8 @@ class QueryLogListParams(BaseModel):
     status: str | None = Field(default=None, max_length=32)
     source: str | None = Field(default=None, max_length=32)
     ede_code: str | None = Field(default=None, max_length=16)
+    min_latency_ms: float | None = Field(default=None, ge=0)
+    max_latency_ms: float | None = Field(default=None, ge=0)
     start: datetime | None = None
     end: datetime | None = None
     page: int = Field(default=1, ge=1)
@@ -141,6 +143,34 @@ class QueryLogListParams(BaseModel):
         text = str(v).strip().lower()
         return text or None
 
+    @field_validator("min_latency_ms", "max_latency_ms", mode="before")
+    @classmethod
+    def _v_latency_bound(cls, v: Any) -> float | None:
+        """Brief: Coerce latency bounds and reject non-finite values.
+
+        Inputs:
+          - v: Raw bound (None, number, or numeric string).
+
+        Outputs:
+          - Non-negative finite float, or None when empty.
+
+        Raises:
+          - ValueError when the value is negative, non-numeric, or non-finite.
+        """
+        if v is None:
+            return None
+        if isinstance(v, str) and not str(v).strip():
+            return None
+        try:
+            f = float(v)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("latency bound must be a number") from exc
+        if f != f or f in (float("inf"), float("-inf")):  # NaN / ±inf
+            raise ValueError("latency bound must be finite")
+        if f < 0:
+            raise ValueError("latency bound must be >= 0")
+        return f
+
     @field_validator("start", "end", mode="before")
     @classmethod
     def _v_dt(cls, v: Any) -> datetime | None:
@@ -150,6 +180,12 @@ class QueryLogListParams(BaseModel):
     def _v_order(self) -> "QueryLogListParams":
         if self.start and self.end and self.start > self.end:
             raise ValueError("start must be <= end")
+        if (
+            self.min_latency_ms is not None
+            and self.max_latency_ms is not None
+            and self.min_latency_ms > self.max_latency_ms
+        ):
+            raise ValueError("min_latency_ms must be <= max_latency_ms")
         return self
 
 
@@ -199,6 +235,28 @@ class QueryLogAggregateParams(BaseModel):
     @model_validator(mode="after")
     def _v_order(self) -> "QueryLogAggregateParams":
         if self.start > self.end:
+            raise ValueError("start must be <= end")
+        return self
+
+
+class QueryLogTopParams(BaseModel):
+    """Validated query-log top-list parameters."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: Literal["blocked", "slowest"]
+    limit: int = Field(default=25, ge=1, le=100)
+    start: datetime | None = None
+    end: datetime | None = None
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _v_dt(cls, v: Any) -> datetime | None:
+        return _validate_datetime(v)
+
+    @model_validator(mode="after")
+    def _v_order(self) -> "QueryLogTopParams":
+        if self.start is not None and self.end is not None and self.start > self.end:
             raise ValueError("start must be <= end")
         return self
 

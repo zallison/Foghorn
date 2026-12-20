@@ -23,7 +23,9 @@ logger = logging.getLogger("foghorn.webserver")
 
 # Lightweight cache for expensive system metrics to keep /stats fast under load.
 _SYSTEM_INFO_CACHE_TTL_SECONDS = 5.0
-_SYSTEM_INFO_CACHE = TTLCache(maxsize=1, ttl=int(_SYSTEM_INFO_CACHE_TTL_SECONDS))
+_SYSTEM_INFO_CACHE: TTLCache[tuple[str], Dict[str, Any]] = TTLCache(
+    maxsize=1, ttl=int(_SYSTEM_INFO_CACHE_TTL_SECONDS)
+)
 _SYSTEM_INFO_CACHE_LOCK = threading.Lock()
 # Legacy mirrors kept for tests/tools that inspect foghorn.servers.webserver.*
 _last_system_info: Dict[str, Any] | None = None
@@ -34,7 +36,9 @@ _SYSTEM_INFO_DETAIL_MODE = "full"  # "full" or "basic"
 # /traffic handlers. This keeps repeated polls from re-snapshotting the
 # StatsCollector multiple times per second.
 _STATS_SNAPSHOT_CACHE_TTL_SECONDS = 5.0
-_STATS_SNAPSHOT_CACHE = TTLCache(maxsize=32, ttl=int(_STATS_SNAPSHOT_CACHE_TTL_SECONDS))
+_STATS_SNAPSHOT_CACHE: TTLCache[tuple[int], StatsSnapshot] = TTLCache(
+    maxsize=32, ttl=int(_STATS_SNAPSHOT_CACHE_TTL_SECONDS)
+)
 _STATS_SNAPSHOT_CACHE_LOCK = threading.Lock()
 # Legacy mirror of recent snapshots for diagnostics/tests.
 _last_stats_snapshots: Dict[int, tuple[StatsSnapshot, float]] = {}

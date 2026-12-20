@@ -383,8 +383,10 @@ class TestAdminRuntimeAndConfigHelpers:
         rl.name = "rl"
         etc = EtcHosts()
         etc.name = "etc"
+        etc._admin_editable_file_paths = lambda: ["/etc/hosts"]
         zr = ZoneRecords()
         zr.name = "zr"
+        zr._admin_editable_file_paths = lambda: ["/var/lib/zones/example.zone"]
         out = build_admin_capabilities_payload(
             stats_collector=stats,
             plugins=[rl, etc, zr],
@@ -392,6 +394,8 @@ class TestAdminRuntimeAndConfigHelpers:
         assert out["query_log"]["clear_supported"] is True
         assert out["rate_limit"]["plugin_count"] == 1
         assert out["records"]["validate_supported"] is True
+        assert out["records"]["file_paths"]["etc"] == ["/etc/hosts"]
+        assert out["records"]["file_paths"]["zr"] == ["/var/lib/zones/example.zone"]
 
     def test_build_config_verify_payload_branches(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -555,7 +559,9 @@ class TestExecuteHelpers:
         assert out_csv["format"] == "csv"
         assert out_csv["count"] == 1
         assert out_csv["truncated"] is False
-        assert "id,ts,timestamp,client_ip,qname" in out_csv["data"]
+        assert (
+            "id,ts,timestamp,client_ip,client_host,server_id,qname" in out_csv["data"]
+        )
         assert '"has,comma ""quote""\nand newline"' in out_csv["data"]
         assert len(paged.calls) == 2
         assert paged.calls[0]["qname"] == "a.example"
@@ -843,6 +849,7 @@ class TestExecuteHelpers:
         assert upsert_calls[0]["target"] == "etc_hosts"
         assert upsert_calls[0]["plugin"] == "etc"
         assert upsert_calls[0]["ttl_seconds"] == 45
+        assert upsert_calls[0]["payload"] == {"name": "a.example", "value": "192.0.2.7"}
 
         out_persist = execute_records_apply(
             plugins=[plugin],
@@ -895,6 +902,50 @@ class TestExecuteHelpers:
             payload={"owner": "example.com", "qtype": "A", "value": "192.0.2.5"},
         )
         assert deleted["status"] == "ok"
+
+    def test_execute_records_apply_zone_records_tracks_full_payload(self) -> None:
+        """Brief: zone_records apply stores owner/qtype/value/ttl in tracking state.
+
+        Inputs:
+          - ZoneRecords plugin stub with apply mutation support.
+          - Runtime-state stub capturing upsert_temporary_record calls.
+
+        Outputs:
+          - Tracking payload carries the full record fields so list rows can render.
+        """
+
+        plugin = ZoneRecords()
+        plugin.name = "zr"
+        plugin.admin_apply_record_mutation = lambda **kwargs: {"applied": kwargs}
+
+        upsert_calls: list[dict[str, Any]] = []
+
+        class _Runtime:
+            def upsert_temporary_record(self, **kwargs: Any) -> None:
+                upsert_calls.append(dict(kwargs))
+
+        out = execute_records_apply(
+            plugins=[plugin],
+            target="zone_records",
+            plugin_name="zr",
+            payload={
+                "owner": "example.com",
+                "qtype": "A",
+                "value": "192.0.2.5",
+                "ttl": 60,
+                "persist": False,
+            },
+            runtime_state=_Runtime(),
+        )
+        assert out["status"] == "ok"
+        assert len(upsert_calls) == 1
+        assert upsert_calls[0]["payload"] == {
+            "owner": "example.com",
+            "qtype": "A",
+            "value": "192.0.2.5",
+            "ttl": 60,
+        }
+        assert upsert_calls[0]["ttl_seconds"] == 60
 
     def test_execute_records_delete_zone_owner_wildcard_runtime_cleanup(self) -> None:
         """Brief: owner-only zone delete removes all tracked temporary records for that owner.
@@ -1002,6 +1053,53 @@ class TestExecuteHelpers:
         assert calls
         assert calls[0]["include_expired"] is True
         assert calls[0]["limit"] == 500
+
+    def test_execute_records_list_flattens_payload_fields(self) -> None:
+        """Brief: records-list rows expose stored payload fields at top level.
+
+        Inputs:
+          - Runtime-state stub returning tracking items with nested payloads.
+
+        Outputs:
+          - owner/qtype/value/ttl appear on each row alongside timestamps.
+        """
+
+        class _Runtime:
+            def list_temporary_records(self, **kwargs: Any) -> list[dict[str, Any]]:
+                _ = kwargs
+                return [
+                    {
+                        "key": "zone_records:zr:example.com.:A:192.0.2.5",
+                        "target": "zone_records",
+                        "plugin": "zr",
+                        "persist": False,
+                        "ttl_seconds": 60,
+                        "created_at_ts": 1000.0,
+                        "updated_at_ts": 1000.0,
+                        "expires_at_ts": 1060.0,
+                        "payload": {
+                            "owner": "example.com.",
+                            "qtype": "A",
+                            "value": "192.0.2.5",
+                            "ttl": 60,
+                        },
+                    }
+                ]
+
+        payload = admin_logic.execute_records_list(
+            plugins=[SimpleNamespace(name="zr")],
+            runtime_state=_Runtime(),
+            target="zone_records",
+            plugin_name="zr",
+        )
+        assert payload["status"] == "ok"
+        row = payload["items"][0]
+        assert row["owner"] == "example.com."
+        assert row["qtype"] == "A"
+        assert row["value"] == "192.0.2.5"
+        assert row["ttl"] == 60
+        assert row["expires_at"] is not None
+        assert row["created_at"] is not None
 
     def test_execute_records_list_rejects_unknown_plugin(self) -> None:
         """Brief: records-list helper rejects plugin names that are not loaded.
@@ -1160,6 +1258,58 @@ class TestAdditionalBranchCoverage:
         assert rl._burst_exceeded_count == {}
         assert rl._below_threshold_count == {}
         rl._conn.close()
+
+    def test_execute_rate_limit_reset_counters_preserves_global_unless_included(
+        self,
+    ) -> None:
+        """Brief: pin include_global skip/preserve semantics for the counter reset.
+
+        The global key is injected here to exercise the defensive preservation
+        branch. Production never places the global aggregate key into the
+        in-memory counter dicts (rate_limit.py excludes it from
+        _active_window_counts and the count dicts are per-bucket), so the
+        branch is otherwise a no-op; this test locks the documented contract.
+
+        Inputs:
+          - None
+
+        Outputs:
+          - None (pytest assertions)
+        """
+        rl = RateLimit()
+        rl.name = "rl"
+        rl._active_window_lock = _Lock()
+        rl._active_window_counts = {"global": (1, 5), "k1": (1, 2), "k2": (2, 3)}
+        rl._active_window_id = "win"
+        rl._deny_episode_count = {"global": 4, "k1": 1}
+        rl._burst_exceeded_count = {"global": 2}
+        rl._below_threshold_count = {"k2": 3}
+
+        # Default include_global=False: per-key entries are cleared and the
+        # global aggregate key is preserved in every dict.
+        reset = execute_rate_limit_reset_counters(plugins=[rl], plugin_name="rl")
+        assert reset["status"] == "ok"
+        assert reset["items"][0]["active_window_keys_cleared"] == 2
+        assert rl._active_window_counts == {"global": (1, 5)}
+        assert rl._active_window_id is None
+        assert rl._deny_episode_count == {"global": 4}
+        assert rl._burst_exceeded_count == {"global": 2}
+        assert rl._below_threshold_count == {}
+
+        # include_global=True clears the global key too.
+        rl._active_window_counts = {"global": (1, 5), "k1": (1, 2)}
+        rl._deny_episode_count = {"global": 4, "k1": 1}
+        rl._burst_exceeded_count = {"global": 2}
+        rl._below_threshold_count = {"k2": 3}
+        reset_all = execute_rate_limit_reset_counters(
+            plugins=[rl], plugin_name="rl", include_global=True
+        )
+        assert reset_all["status"] == "ok"
+        assert reset_all["items"][0]["active_window_keys_cleared"] == 2
+        assert rl._active_window_counts == {}
+        assert rl._deny_episode_count == {}
+        assert rl._burst_exceeded_count == {}
+        assert rl._below_threshold_count == {}
 
     def test_execute_rate_limit_hot_keys_error_and_fallback_paths(self) -> None:
         """Brief: cover missing-plugin and snapshot/db exception fallbacks."""

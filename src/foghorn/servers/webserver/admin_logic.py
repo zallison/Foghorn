@@ -27,7 +27,6 @@ from ...security_limits import (
     enforce_query_log_aggregate_bucket_limit,
     enforce_query_log_aggregate_grouped_result_limit,
 )
-from ...stats import StatsCollector
 from ...utils import dns_names
 from .config_helpers import _ts_to_utc_iso
 from foghorn.utils.exception_logging import warn_suppressed_exception
@@ -52,11 +51,11 @@ class AdminLogicHttpError(Exception):
     detail: str
 
 
-def _get_store_from_collector(collector: StatsCollector | None) -> Any | None:
+def _get_store_from_collector(collector: object | None) -> Any | None:
     """Brief: Return the stats store from a StatsCollector-like object.
 
     Inputs:
-      - collector: StatsCollector instance (or None).
+      - collector: StatsCollector instance (or any object exposing _store), or None.
 
     Outputs:
       - The store object (typically StatsSQLiteStore) if present, else None.
@@ -120,6 +119,8 @@ def build_query_log_payload(
     page: int,
     page_size: int,
     ede_code: str | None = None,
+    min_latency_ms: float | None = None,
+    max_latency_ms: float | None = None,
 ) -> Dict[str, Any]:
     """Brief: Build the query-log list payload from a store result.
 
@@ -128,6 +129,9 @@ def build_query_log_payload(
       - client_ip/qtype/qname/rcode: Optional filters.
       - status/source: Optional filters for query status and result source.
       - ede_code: Optional filter for result.ede_code in query-log rows.
+      - min_latency_ms/max_latency_ms: Optional inclusive per-query latency
+        bounds in milliseconds; rows without recorded latency are excluded
+        when either bound is set.
       - start_ts/end_ts: Optional unix timestamps in seconds (UTC).
       - page: 1-indexed page number.
       - page_size: Requested page size passed through to the store.
@@ -147,6 +151,8 @@ def build_query_log_payload(
         status=status,
         source=source,
         ede_code=ede_code,
+        min_latency_ms=min_latency_ms,
+        max_latency_ms=max_latency_ms,
         start_ts=start_ts,
         end_ts=end_ts,
         page=page,
@@ -244,6 +250,113 @@ def build_query_log_aggregate_payload(
         "end": end_dt.isoformat().replace("+00:00", "Z"),
         "interval_seconds": int(interval_seconds),
         "items": items,
+    }
+
+
+def build_query_log_top_payload(
+    store: Any,
+    *,
+    kind: str,
+    limit: int,
+    start_ts: float | None = None,
+    end_ts: float | None = None,
+) -> Dict[str, Any]:
+    """Brief: Build a query-log top-list payload (blocked names or slowest queries).
+
+    Inputs:
+      - store: Stats store exposing top_blocked_query_log / top_slow_query_log.
+      - kind: "blocked" (names foghorn refused to resolve) or "slowest"
+        (highest recorded per-query latency).
+      - limit: Maximum items to include.
+      - start_ts/end_ts: Optional window bounds (Unix seconds, end exclusive).
+
+    Outputs:
+      - Dict with keys kind, limit, items. Blocked items are {name, count};
+        slowest items are query-log rows keyed like /query_log items
+        ("qname", plus a "timestamp" ISO field alongside "ts").
+    """
+    kind_text = str(kind).strip().lower()
+    if kind_text == "blocked":
+        res = store.top_blocked_query_log(start_ts=start_ts, end_ts=end_ts, limit=limit)
+        items: list[dict[str, Any]] = [
+            dict(it) for it in (res.get("items") or []) if isinstance(it, dict)
+        ]
+    elif kind_text == "slowest":
+        res = store.top_slow_query_log(start_ts=start_ts, end_ts=end_ts, limit=limit)
+        items = []
+        for it in res.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            out = dict(it)
+            if "name" in out:
+                out["qname"] = out.pop("name")
+            if "ts" in out:
+                out["timestamp"] = _ts_to_utc_iso(float(out.get("ts") or 0.0))
+            items.append(out)
+    else:
+        raise AdminLogicHttpError(
+            status_code=400, detail="kind must be 'blocked' or 'slowest'"
+        )
+    return {"kind": kind_text, "limit": int(limit), "items": items}
+
+
+def build_plugin_activity_payload(
+    store: Any,
+    *,
+    plugin_name: str,
+    start_ts: float,
+    end_ts: float,
+    bucket_seconds: int,
+    top_n: int = 10,
+) -> Dict[str, Any]:
+    """Brief: Build per-plugin query activity payload (blocks, deny rate, top names).
+
+    Inputs:
+      - store: Stats store object exposing plugin_query_activity(**kwargs).
+      - plugin_name: Plugin name the query log attributes rows to.
+      - start_ts/end_ts: Window bounds (Unix seconds, end exclusive).
+      - bucket_seconds: Bucket width in seconds for the time series.
+      - top_n: Number of top blocked names to include.
+
+    Outputs:
+      - Dict with keys window, blocks {window, all_time}, queries {window},
+        deny_rate_pct (window blocks / window queries * 100, rounded to 2
+        decimals), series and top_domains.
+    """
+    try:
+        enforce_query_log_aggregate_bucket_limit(start_ts, end_ts, bucket_seconds)
+    except ValueError as exc:
+        raise AdminLogicHttpError(status_code=400, detail=str(exc)) from exc
+
+    res = (
+        store.plugin_query_activity(
+            plugin_name=plugin_name,
+            start_ts=start_ts,
+            end_ts=end_ts,
+            bucket_seconds=bucket_seconds,
+            top_n=top_n,
+        )
+        or {}
+    )
+
+    blocks_window = int((res.get("blocks") or {}).get("window", 0) or 0)
+    queries_window = int((res.get("queries") or {}).get("window", 0) or 0)
+    rate = (
+        round(blocks_window / queries_window * 100.0, 2) if queries_window > 0 else 0.0
+    )
+
+    return {
+        "window": res.get("window")
+        or {
+            "start_ts": start_ts,
+            "end_ts": end_ts,
+            "bucket_seconds": bucket_seconds,
+        },
+        "blocks": res.get("blocks") or {"window": 0, "all_time": 0},
+        "queries": res.get("queries") or {"window": 0},
+        "deny_rate_pct": rate,
+        "series": res.get("series") or [],
+        "top_domains": res.get("top_domains") or [],
     }
 
 
@@ -368,11 +481,11 @@ def build_table_page_payload(
         filtered: list[dict[str, Any]] = []
         for row in items:
             try:
-                values = row.values()
+                row_values = list(row.values())
             except Exception:
-                values = []
+                row_values = []
             matched = False
-            for v in values:
+            for v in row_values:
                 if v is None:
                     continue
                 try:
@@ -1864,6 +1977,26 @@ def build_admin_status_payload(
     }
 
 
+def _admin_editable_file_paths_for(plugin: object) -> List[str]:
+    """Brief: Best-effort list of admin-editable file paths for a plugin.
+
+    Inputs:
+      - plugin: Loaded plugin instance.
+
+    Outputs:
+      - Ordered list of editable file paths; empty when unavailable.
+    """
+
+    fn = getattr(plugin, "_admin_editable_file_paths", None)
+    if not callable(fn):
+        return []
+    try:
+        paths = fn()
+    except Exception:  # pragma: nocover - defensive against plugin failures
+        return []
+    return [str(p) for p in (paths or []) if str(p).strip()]
+
+
 def build_admin_capabilities_payload(
     *,
     stats_collector: object | None,
@@ -1896,6 +2029,7 @@ def build_admin_capabilities_payload(
     rate_limit_plugins = []
     etc_hosts_plugins = []
     zone_records_plugins = []
+    records_file_paths: Dict[str, List[str]] = {}
     for plugin in plugins or []:
         name = str(getattr(plugin, "name", "") or "")
         klass = str(type(plugin).__name__ or "")
@@ -1903,8 +2037,10 @@ def build_admin_capabilities_payload(
             rate_limit_plugins.append(name or klass)
         if klass == "EtcHosts":
             etc_hosts_plugins.append(name or klass)
+            records_file_paths[name or klass] = _admin_editable_file_paths_for(plugin)
         if klass == "ZoneRecords":
             zone_records_plugins.append(name or klass)
+            records_file_paths[name or klass] = _admin_editable_file_paths_for(plugin)
 
     return {
         "query_log": {
@@ -1919,6 +2055,7 @@ def build_admin_capabilities_payload(
         "records": {
             "etc_hosts_plugins": list(etc_hosts_plugins),
             "zone_records_plugins": list(zone_records_plugins),
+            "file_paths": records_file_paths,
             "validate_supported": bool(etc_hosts_plugins or zone_records_plugins),
             "apply_supported": bool(etc_hosts_plugins or zone_records_plugins),
             "delete_supported": bool(etc_hosts_plugins or zone_records_plugins),
@@ -2715,7 +2852,8 @@ def execute_query_log_export(
 
     Inputs:
       - store: Query-log store object.
-      - filters: Filter mapping (client_ip/qtype/qname/rcode/status/source/ede_code/start_ts/end_ts).
+      - filters: Filter mapping (client_ip/qtype/qname/rcode/status/source/
+        ede_code/min_latency_ms/max_latency_ms/start_ts/end_ts).
       - export_format: One of jsonl/csv.
       - limit: Maximum rows to export.
 
@@ -2723,7 +2861,8 @@ def execute_query_log_export(
       - Dict containing export rows and text payload.
     """
 
-    if store is None or not callable(getattr(store, "select_query_log", None)):
+    select_fn = getattr(store, "select_query_log", None)
+    if not callable(select_fn):
         raise AdminLogicHttpError(status_code=404, detail="query_log store unavailable")
 
     fmt = str(export_format or "jsonl").strip().lower()
@@ -2736,7 +2875,7 @@ def execute_query_log_export(
 
     while len(rows) < max_rows:
         try:
-            payload = store.select_query_log(
+            payload = select_fn(
                 client_ip=filters.get("client_ip"),
                 qtype=filters.get("qtype"),
                 qname=filters.get("qname"),
@@ -2744,6 +2883,8 @@ def execute_query_log_export(
                 status=filters.get("status"),
                 source=filters.get("source"),
                 ede_code=filters.get("ede_code"),
+                min_latency_ms=filters.get("min_latency_ms"),
+                max_latency_ms=filters.get("max_latency_ms"),
                 start_ts=filters.get("start_ts"),
                 end_ts=filters.get("end_ts"),
                 page=page,
@@ -2782,11 +2923,14 @@ def execute_query_log_export(
         "ts",
         "timestamp",
         "client_ip",
+        "client_host",
+        "server_id",
         "qname",
         "qtype",
         "rcode",
         "status",
         "upstream_id",
+        "latency_ms",
         "error",
         "first",
     ]
@@ -2836,18 +2980,24 @@ def execute_query_log_compact(
             status_code=400, detail="mode must be vacuum, optimize, or prune_only"
         )
 
-    if str(type(store).__name__) != "StatsSQLiteStore":
+    conn = getattr(store, "_conn", None)
+    lock = getattr(store, "_lock", None)
+    # Capability check instead of a brittle class-name match: the maintenance
+    # statements below are SQLite-only, so the store must expose the sqlite
+    # plumbing (``_conn`` and ``_lock``) and a sqlite3-style connection with
+    # ``execute``. A store whose ``_conn`` is still None passes this gate so a
+    # sqlite backend with a dropped connection keeps the 500 responses below.
+    has_sqlite_plumbing = hasattr(store, "_conn") and hasattr(store, "_lock")
+    conn_is_sqlite_style = conn is None or hasattr(conn, "execute")
+    if not (has_sqlite_plumbing and conn_is_sqlite_style):
         raise AdminLogicHttpError(
             status_code=400,
             detail="query_log compact is supported only for sqlite backend",
         )
-
-    conn = getattr(store, "_conn", None)
     if conn is None:
         raise AdminLogicHttpError(
             status_code=500, detail="sqlite backend connection unavailable"
         )
-    lock = getattr(store, "_lock", None)
     if lock is None:
         raise AdminLogicHttpError(
             status_code=500, detail="sqlite backend lock unavailable"
@@ -2989,16 +3139,48 @@ def execute_rate_limit_hot_keys(
     return {"status": "ok", "items": out_items}
 
 
+# Aggregate key used by the RateLimit plugin for the global profile/window row
+# (mirrors rate_limit._GLOBAL_RPS_DB_KEY). Kept as a local constant so the
+# webserver logic does not import a plugin-private symbol.
+_RATE_LIMIT_GLOBAL_KEY = "global"
+
+
+def _clear_rate_limit_counters(mapping: Dict[Any, Any], include_global: bool) -> int:
+    """Brief: Clear in-memory rate-limit counter entries.
+
+    Inputs:
+      - mapping: Counter dict to clear (key_text -> value).
+      - include_global: When False, the global aggregate key is preserved.
+
+    Outputs:
+      - Number of entries removed.
+    """
+
+    if include_global:
+        count = len(mapping)
+        mapping.clear()
+        return count
+    missing = object()
+    preserved = mapping.pop(_RATE_LIMIT_GLOBAL_KEY, missing)
+    count = len(mapping)
+    mapping.clear()
+    if preserved is not missing:
+        mapping[_RATE_LIMIT_GLOBAL_KEY] = preserved
+    return count
+
+
 def execute_rate_limit_reset_counters(
     *,
     plugins: Iterable[object],
     plugin_name: str | None,
+    include_global: bool = False,
 ) -> Dict[str, Any]:
     """Brief: Reset in-memory RateLimit counters while preserving persisted profiles.
 
     Inputs:
       - plugins: Loaded plugin instances.
       - plugin_name: Optional plugin instance name filter.
+      - include_global: Whether the global aggregate key may be reset in-memory.
 
     Outputs:
       - Dict with per-plugin reset summary.
@@ -3018,8 +3200,7 @@ def execute_rate_limit_reset_counters(
         active_map = getattr(plugin, "_active_window_counts", None)
         if active_lock is not None and isinstance(active_map, dict):
             with active_lock:
-                active_count = len(active_map)
-                active_map.clear()
+                active_count = _clear_rate_limit_counters(active_map, include_global)
                 setattr(plugin, "_active_window_id", None)
 
         for attr in [
@@ -3029,7 +3210,7 @@ def execute_rate_limit_reset_counters(
         ]:
             m = getattr(plugin, attr, None)
             if isinstance(m, dict):
-                m.clear()
+                _clear_rate_limit_counters(m, include_global)
 
         out_items.append(
             {
@@ -3060,7 +3241,8 @@ def execute_records_list(
       - limit: Maximum rows.
 
     Outputs:
-      - Dict with temporary-record rows.
+      - Dict with temporary-record rows; each row's stored payload
+        fields (owner/qtype/value/ttl/name) are flattened onto the row.
     """
 
     plugin = find_plugin_instance_by_name(plugins, plugin_name)
@@ -3089,6 +3271,10 @@ def execute_records_list(
         else []
     )
     for item in items:
+        row_payload = item.get("payload")
+        if isinstance(row_payload, dict):
+            for key, value in row_payload.items():
+                item.setdefault(str(key), value)
         expires_at_ts = float(item.get("expires_at_ts", 0.0) or 0.0)
         created_at_ts = float(item.get("created_at_ts", 0.0) or 0.0)
         updated_at_ts = float(item.get("updated_at_ts", 0.0) or 0.0)
@@ -3312,7 +3498,10 @@ def execute_records_apply(
                             key=key_text,
                             target=str(target),
                             plugin=str(plugin_name),
-                            payload={"name": str(payload.get("name", ""))},
+                            payload={
+                                "name": str(payload.get("name", "")),
+                                "value": str(payload.get("value", "")),
+                            },
                             ttl_seconds=int(ttl_seconds),
                             persist=False,
                         )
@@ -3377,6 +3566,7 @@ def execute_records_apply(
                                 "owner": str(payload.get("owner", "")),
                                 "qtype": payload.get("qtype"),
                                 "value": str(payload.get("value", "")),
+                                "ttl": int(ttl_seconds),
                             },
                             ttl_seconds=int(ttl_seconds),
                             persist=False,

@@ -238,7 +238,7 @@ def create_app(
         _SYSTEM_INFO_CACHE_TTL_SECONDS = float(ttl_raw)
         _stats_helpers._SYSTEM_INFO_CACHE_TTL_SECONDS = float(ttl_raw)
         try:
-            _stats_helpers._SYSTEM_INFO_CACHE.ttl = max(0, int(ttl_raw))
+            _stats_helpers._SYSTEM_INFO_CACHE.ttl = max(0, int(ttl_raw))  # type: ignore[misc]
         except Exception:  # pragma: no cover - defensive ttl apply
             warn_suppressed_exception(
                 "best-effort operation failed in servers/webserver/core.py:create_app",
@@ -250,7 +250,7 @@ def create_app(
     if isinstance(stats_ttl_raw, (int, float)) and stats_ttl_raw > 0:
         _stats_helpers._STATS_SNAPSHOT_CACHE_TTL_SECONDS = float(stats_ttl_raw)
         try:
-            _stats_helpers._STATS_SNAPSHOT_CACHE.ttl = max(0, int(stats_ttl_raw))
+            _stats_helpers._STATS_SNAPSHOT_CACHE.ttl = max(0, int(stats_ttl_raw))  # type: ignore[misc]
         except Exception:  # pragma: no cover - defensive ttl apply
             warn_suppressed_exception(
                 "best-effort operation failed in servers/webserver/core.py:create_app",
@@ -263,7 +263,7 @@ def create_app(
         _CONFIG_TEXT_CACHE_TTL_SECONDS = float(cfg_ttl_raw)
         _config_helpers._CONFIG_TEXT_CACHE_TTL_SECONDS = float(cfg_ttl_raw)
         try:
-            _config_helpers._CONFIG_TEXT_CACHE.ttl = max(0, int(cfg_ttl_raw))
+            _config_helpers._CONFIG_TEXT_CACHE.ttl = max(0, int(cfg_ttl_raw))  # type: ignore[misc]
         except Exception:  # pragma: no cover - defensive ttl apply
             warn_suppressed_exception(
                 "best-effort operation failed in servers/webserver/core.py:create_app",

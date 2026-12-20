@@ -73,7 +73,7 @@ def _validate_or_400(model_cls: Any, data: Any) -> Any:
     try:
         return model_cls.model_validate(data)
     except ValidationError as exc:
-        first = exc.errors()[0] if exc.errors() else {}
+        first: Any = exc.errors()[0] if exc.errors() else {}
         loc = ".".join(str(x) for x in first.get("loc", ()))
         msg = first.get("msg", "invalid input")
         detail = f"{loc}: {msg}" if loc else str(msg)
@@ -156,6 +156,7 @@ def _register_config_routes(
     async def get_config_json() -> dict[str, Any]:
         _status_code, payload = _endpoint_services.build_config_json_result(
             config=getattr(app.state, "config", None),
+            config_path=getattr(app.state, "config_path", None),
         )
         return payload
 
@@ -1111,6 +1112,8 @@ def _register_query_log_routes(app: FastAPI, auth_dep: Any) -> None:
         query_status: Annotated[str | None, Query(alias="status")] = None,
         source: str | None = None,
         ede_code: str | None = None,
+        min_latency_ms: float | None = None,
+        max_latency_ms: float | None = None,
         start: str | None = None,
         end: str | None = None,
         page: int = 1,
@@ -1126,6 +1129,8 @@ def _register_query_log_routes(app: FastAPI, auth_dep: Any) -> None:
                 "status": query_status,
                 "source": source,
                 "ede_code": ede_code,
+                "min_latency_ms": min_latency_ms,
+                "max_latency_ms": max_latency_ms,
                 "start": start,
                 "end": end,
                 "page": page,
@@ -1158,6 +1163,8 @@ def _register_query_log_routes(app: FastAPI, auth_dep: Any) -> None:
             status=params.status,
             source=params.source,
             ede_code=params.ede_code,
+            min_latency_ms=params.min_latency_ms,
+            max_latency_ms=params.max_latency_ms,
             start_ts=start_ts,
             end_ts=end_ts,
             page=params.page,
@@ -1241,6 +1248,55 @@ def _register_query_log_routes(app: FastAPI, auth_dep: Any) -> None:
                 qname=params.qname,
                 rcode=params.rcode,
                 group_by=params.group_by,
+            )
+        except _admin_logic.AdminLogicHttpError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        payload["server_time"] = _utc_now_iso()
+        return payload
+
+    @app.get(
+        "/api/v1/query_log/top",
+        dependencies=[Depends(auth_dep)],
+        include_in_schema=False,
+    )
+    async def get_query_log_top(
+        kind: str,
+        limit: int = 25,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> dict[str, Any]:
+        params = _validate_or_400(
+            _req.QueryLogTopParams,
+            {"kind": kind, "limit": limit, "start": start, "end": end},
+        )
+
+        collector: StatsCollector | None = app.state.stats_collector
+        store = getattr(collector, "_store", None) if collector is not None else None
+        # Mirror the plugin activity route: degrade to a disabled payload when
+        # the attached backend lacks the top-list method for this kind (for
+        # example MultiStatsStore, mongodb, influxdb or legacy stores), so the
+        # endpoint answers 200 disabled instead of AttributeError -> 500.
+        top_fn_name = (
+            "top_blocked_query_log"
+            if params.kind == "blocked"
+            else "top_slow_query_log"
+        )
+        if store is None or not hasattr(store, top_fn_name):
+            return {
+                "status": "disabled",
+                "server_time": _utc_now_iso(),
+                "kind": params.kind,
+                "limit": params.limit,
+                "items": [],
+            }
+
+        try:
+            payload = _admin_logic.build_query_log_top_payload(
+                store,
+                kind=params.kind,
+                limit=params.limit,
+                start_ts=params.start.timestamp() if params.start is not None else None,
+                end_ts=params.end.timestamp() if params.end is not None else None,
             )
         except _admin_logic.AdminLogicHttpError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -2545,6 +2601,61 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
     @app.get("/api/v1/plugins/{plugin_name}/snapshot", dependencies=[Depends(auth_dep)])
     async def get_plugin_snapshot(plugin_name: str) -> dict[str, Any]:
         return _plugin_snapshot_response(plugin_name)
+
+    @app.get("/api/v1/plugins/{plugin_name}/activity", dependencies=[Depends(auth_dep)])
+    async def get_plugin_activity(
+        plugin_name: str,
+        hours: int = 168,
+        bucket_seconds: int = 21600,
+        top: int = 10,
+    ) -> dict[str, Any]:
+        """Brief: Per-plugin activity from the query log (blocks, deny rate, top names).
+
+        Inputs:
+          - plugin_name: Plugin name rows are attributed to in result_json.
+          - hours: Window size in hours (1-720, default 168 = 7 days).
+          - bucket_seconds: Time-series bucket width (1-86400, default 6 h).
+          - top: Number of top blocked domains (1-50, default 10).
+
+        Outputs:
+          - Payload from admin_logic.build_plugin_activity_payload, or
+            {"status": "disabled"} when no stats store with activity support
+            is attached (query logging off, or a backend without the method).
+        """
+        if not 1 <= hours <= 720:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="hours must be between 1 and 720",
+            )
+        if not 1 <= bucket_seconds <= 86400:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="bucket_seconds must be between 1 and 86400",
+            )
+        if not 1 <= top <= 50:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="top must be between 1 and 50",
+            )
+        collector: StatsCollector | None = app.state.stats_collector
+        store = _admin_logic._get_store_from_collector(collector)
+        if store is None or not hasattr(store, "plugin_query_activity"):
+            return {"status": "disabled", "server_time": _utc_now_iso()}
+        end_ts = datetime.now(UTC).timestamp()
+        start_ts = end_ts - hours * 3600
+        try:
+            payload = _admin_logic.build_plugin_activity_payload(
+                store,
+                plugin_name=plugin_name,
+                start_ts=start_ts,
+                end_ts=end_ts,
+                bucket_seconds=int(bucket_seconds),
+                top_n=int(top),
+            )
+        except _admin_logic.AdminLogicHttpError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        payload["server_time"] = _utc_now_iso()
+        return _json_safe(payload)
 
     @app.get(
         "/api/v1/plugins/{plugin_name}/access_control", dependencies=[Depends(auth_dep)]

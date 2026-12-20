@@ -239,6 +239,8 @@ class TestBuildQueryLogPayload:
             status="cache_hit",
             source="cache",
             ede_code="15",
+            min_latency_ms=None,
+            max_latency_ms=None,
             start_ts=1000.0,
             end_ts=2000.0,
             page=2,

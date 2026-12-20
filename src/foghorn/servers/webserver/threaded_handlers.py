@@ -83,6 +83,21 @@ def _validate_or_400(model_cls, data):
         raise ValueError(detail) from exc
 
 
+def _first_query_value(params: dict[str, list[str]], key: str) -> str | None:
+    """Brief: Return the first value of a query parameter, or None.
+
+    Inputs:
+      - params: Parsed query parameter mapping.
+      - key: Parameter name.
+
+    Outputs:
+      - str | None: First value when the parameter is present and
+        non-empty, else None.
+    """
+    values = params.get(key)
+    return values[0] if values else None
+
+
 def _is_control_plane_path(path: str) -> bool:
     """Brief: Return True for reload/restart/config-write admin control paths.
 
@@ -246,7 +261,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         self._api_audit_started_ts = float(time.time())
         self._api_audit_path = str(path or "")
         self._api_audit_params = dict(params or {})
-        self._last_admin_json_body = None
+        self._last_admin_json_body: dict[str, object] | None = None
 
     def _client_ip(
         self,
@@ -608,10 +623,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         """
 
         try:
-            return bool(
-                params.get("meta")
-                and str(params.get("meta")[0]) not in {"", "0", "false"}
-            )
+            meta = params.get("meta")
+            return bool(meta and str(meta[0]) not in {"", "0", "false"})
         except Exception:
             return False
 
@@ -681,7 +694,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             plugins=getattr(server, "plugins", None) or [],
         )
         schema = app.openapi()
-        server._openapi_schema_cache = schema
+        setattr(server, "_openapi_schema_cache", schema)
         return schema
 
     def _handle_openapi_json(self) -> None:
@@ -1010,13 +1023,15 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
           - None (uses in-memory server config).
 
         Outputs:
-          - JSON payload containing server_time and sanitized config mapping.
+          - JSON payload containing server_time, sanitized config mapping, and
+            a server/process meta block.
         """
 
         if not self._require_auth():
             return
         status_code, payload = _endpoint_services.build_config_json_result(
             config=getattr(self._server(), "config", None),
+            config_path=getattr(self._server(), "config_path", None),
         )
         self._send_json(int(status_code), payload)
 
@@ -1147,7 +1162,9 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             )
         )
         if next_attempted_sig is not None:
-            self._server()._config_diagram_build_attempt_sig = next_attempted_sig
+            setattr(
+                self._server(), "_config_diagram_build_attempt_sig", next_attempted_sig
+            )
         if meta_only:
             self._send_text(200, "", headers=headers)
             return
@@ -1445,15 +1462,17 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             params_model = _validate_or_400(
                 _req.QueryLogListParams,
                 {
-                    "client_ip": (params.get("client_ip") or [None])[0],
-                    "qtype": (params.get("qtype") or [None])[0],
-                    "qname": (params.get("qname") or [None])[0],
-                    "rcode": (params.get("rcode") or [None])[0],
-                    "status": (params.get("status") or [None])[0],
-                    "source": (params.get("source") or [None])[0],
-                    "ede_code": (params.get("ede_code") or [None])[0],
-                    "start": (params.get("start") or [None])[0],
-                    "end": (params.get("end") or [None])[0],
+                    "client_ip": _first_query_value(params, "client_ip"),
+                    "qtype": _first_query_value(params, "qtype"),
+                    "qname": _first_query_value(params, "qname"),
+                    "rcode": _first_query_value(params, "rcode"),
+                    "status": _first_query_value(params, "status"),
+                    "source": _first_query_value(params, "source"),
+                    "ede_code": _first_query_value(params, "ede_code"),
+                    "min_latency_ms": _first_query_value(params, "min_latency_ms"),
+                    "max_latency_ms": _first_query_value(params, "max_latency_ms"),
+                    "start": _first_query_value(params, "start"),
+                    "end": _first_query_value(params, "end"),
                     "page": (params.get("page") or ["1"])[0],
                     "page_size": (params.get("page_size") or ["100"])[0],
                 },
@@ -1477,6 +1496,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             status=params_model.status,
             source=params_model.source,
             ede_code=params_model.ede_code,
+            min_latency_ms=params_model.min_latency_ms,
+            max_latency_ms=params_model.max_latency_ms,
             start_ts=start_ts,
             end_ts=end_ts,
             page=params_model.page,
@@ -1764,11 +1785,11 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
         interval_seconds = interval_i * int(unit_seconds)
 
-        client_ip = (params.get("client_ip") or [None])[0]
-        qtype = (params.get("qtype") or [None])[0]
-        qname = (params.get("qname") or [None])[0]
-        rcode = (params.get("rcode") or [None])[0]
-        group_by = (params.get("group_by") or [None])[0]
+        client_ip = _first_query_value(params, "client_ip")
+        qtype = _first_query_value(params, "qtype")
+        qname = _first_query_value(params, "qname")
+        rcode = _first_query_value(params, "rcode")
+        group_by = _first_query_value(params, "group_by")
 
         try:
             payload = _admin_logic.build_query_log_aggregate_payload(
