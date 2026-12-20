@@ -145,7 +145,7 @@ def _safe_int(value: object) -> Optional[int]:
     if value is None:
         return None
     try:
-        return int(value)
+        return int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         return None
 
@@ -1521,7 +1521,7 @@ def render_dot(
             *,
             node_id: str,
             items: list[str],
-            security: str,
+            security: Optional[str],
         ) -> None:
             """Brief: Emit an upstream endpoint node with optional security styling.
 
@@ -1707,7 +1707,7 @@ def render_dot(
                 lines.append(f"      {prev_post} -> {nid};")
             prev_post = nid
 
-            resp_bits: list[str] = []
+            resp_bits = []
             if "deny" in p.post_actions:
                 rcode = getattr(p, "post_deny_rcode", None) or "NXDOMAIN"
                 resp_bits.append(r"deny\n" + rcode)

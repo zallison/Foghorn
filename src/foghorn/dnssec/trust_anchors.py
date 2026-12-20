@@ -2,6 +2,7 @@ import json
 import os
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import dns.dnssec
 import dns.name
@@ -231,7 +232,7 @@ def update_from_dnskey_rrset(
             # Restrict to KSKs (SEP bit) when deriving trust anchors.
             if not getattr(rdata, "flags", 0) & int(getattr(dns.dnssec.Flag, "SEP", 0)):
                 continue
-            tag = dns.dnssec.key_id(rdata)
+            tag: Any = dns.dnssec.key_id(rdata)
             live_by_tag[tag] = rdata
         except Exception:
             continue

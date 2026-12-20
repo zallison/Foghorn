@@ -7,7 +7,7 @@ import random
 import time as _time
 from typing import Any
 
-from dnslib import RCODE
+from dnslib import DNSRecord, RCODE
 
 from foghorn.plugins.resolve import base as plugin_base
 
@@ -25,7 +25,7 @@ logger = logging.getLogger("foghorn.server")
 
 def _resolve_upstream(
     *,
-    req: object,
+    req: DNSRecord,
     data: bytes,
     client_ip: str,
     qname: str,
@@ -130,9 +130,10 @@ def _resolve_upstream(
         destination_allowlist: list[str] = []
         try:
             if snap is not None:
+                snap_cfg = getattr(snap, "cfg", None)
                 resolver_cfg_snap = (
-                    (snap.cfg.get("server") or {}).get("resolver")
-                    if isinstance(getattr(snap, "cfg", None), dict)
+                    (snap_cfg.get("server") or {}).get("resolver")
+                    if isinstance(snap_cfg, dict)
                     else {}
                 )
                 if not isinstance(resolver_cfg_snap, dict):
@@ -247,7 +248,7 @@ def _resolve_upstream(
                     continue
                 entry = DNSRuntimeState.upstream_health.get(up_id)
                 down_until = (
-                    float(entry.get("down_until", 0.0))
+                    float(entry.get("down_until", 0.0))  # type: ignore[arg-type]
                     if isinstance(entry, dict)
                     else 0.0
                 )
@@ -288,7 +289,7 @@ def _resolve_upstream(
                 if not isinstance(entry, dict):
                     return False
                 try:
-                    down_until = float(entry.get("down_until", 0.0) or 0.0)
+                    down_until = float(entry.get("down_until", 0.0) or 0.0)  # type: ignore[arg-type]
                 except Exception:
                     down_until = 0.0
                 if down_until <= now:

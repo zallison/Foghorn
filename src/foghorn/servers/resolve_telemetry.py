@@ -185,7 +185,7 @@ def telemetry_from_stats(stats: object | None) -> ResolveTelemetry:
         logger.debug("Failed to build StatsCollectorObserver", exc_info=True)
         return _EMPTY
     try:
-        stats._resolve_telemetry = tel
+        setattr(stats, "_resolve_telemetry", tel)
     except Exception:
         warn_suppressed_exception(
             "best-effort operation failed in servers/resolve_telemetry.py:telemetry_from_stats",

@@ -27,7 +27,7 @@ def _register_static_routes(
 
     @app.get("/index.html", response_class=HTMLResponse)
     @app.get("/", response_class=HTMLResponse)
-    async def index() -> HTMLResponse:
+    async def index() -> FileResponse:
         """Serve html/index.html for root and index when enabled.
 
         Inputs: none

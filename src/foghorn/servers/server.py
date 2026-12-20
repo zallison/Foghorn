@@ -128,7 +128,7 @@ def _qtype_label_for_stats(qtype: object) -> str:
     """
 
     try:
-        qtype_num = int(qtype)
+        qtype_num = int(qtype)  # type: ignore[call-overload]
     except Exception:
         return "UNKNOWN"
 
@@ -926,7 +926,7 @@ def _stage_validate(ctx: ResolutionContext) -> _ResolveCoreResult | None:
     """
 
     try:
-        validate_parsed_question(qname=ctx.qname, qtype=ctx.qtype)
+        validate_parsed_question(qname=ctx.qname, qtype=ctx.qtype)  # type: ignore[arg-type]
     except QueryValidationError:
         # Invalid question data: reject before any upstream network call.
         wire = _pack_minimal_dns_response_header(ctx.data, int(RCODE.FORMERR))
@@ -1131,7 +1131,7 @@ def _stage_cache_lookup(ctx: ResolutionContext) -> _ResolveCoreResult | None:
         client_ip=ctx.client_ip,
         qname=ctx.qname,
         qtype=ctx.qtype,
-        cache_key=ctx.cache_key,
+        cache_key=ctx.cache_key,  # type: ignore[arg-type]
         handler=ctx.handler,
         stats=ctx.stats,
         t0=ctx.t0,
@@ -1224,7 +1224,7 @@ def _stage_resolve(ctx: ResolutionContext) -> _ResolveCoreResult | None:
 
     # Post plugins
     out, post_early = _run_post_plugins(
-        reply=reply,
+        reply=reply,  # type: ignore[arg-type]
         req=req,
         client_ip=client_ip,
         listener=ctx.listener,
@@ -1255,12 +1255,12 @@ def _stage_pack(ctx: ResolutionContext) -> _ResolveCoreResult:
     """
 
     return _finalize_resolved_response(
-        out=ctx.out,
+        out=ctx.out,  # type: ignore[arg-type]
         req=ctx.req,
         client_ip=ctx.client_ip,
         qname=ctx.qname,
         qtype=ctx.qtype,
-        cache_key=ctx.cache_key,
+        cache_key=ctx.cache_key,  # type: ignore[arg-type]
         handler=ctx.handler,
         stats=ctx.stats,
         t0=ctx.t0,
@@ -1329,7 +1329,7 @@ def _handle_resolve_exception(
                         stats.record_ede_code(ede_code)
                     except Exception:  # pragma: no cover - defensive metrics hook
                         pass
-                stats.record_response_rcode("SERVFAIL")
+                getattr(stats, "record_response_rcode")("SERVFAIL")
                 # Attempt to recover qname/qtype for logging when present.
                 if getattr(req, "questions", None):
                     q = req.questions[0]
@@ -1350,7 +1350,7 @@ def _handle_resolve_exception(
                             )
                         except (TypeError, ValueError):  # pragma: no cover - defensive
                             latency_ms = None
-                    stats.record_query_result(
+                    getattr(stats, "record_query_result")(
                         client_ip=client_ip,
                         qname=qname,
                         qtype=qtype_name,
@@ -1369,7 +1369,7 @@ def _handle_resolve_exception(
         if stats is not None and t0 is not None:
             try:
                 t1 = time_mod.perf_counter()
-                stats.record_latency(t1 - t0)
+                getattr(stats, "record_latency")(t1 - t0)
             except (
                 Exception
             ):  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably

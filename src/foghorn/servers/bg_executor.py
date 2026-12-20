@@ -16,13 +16,13 @@ Outputs:
 
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, Callable, Final, Optional
+from typing import Any, Callable, Optional
 
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
 _BG_EXECUTOR: ThreadPoolExecutor | None = None
 _BG_EXECUTOR_LOCK = threading.Lock()
-_BG_EXECUTOR_MAX_WORKERS: Final[int | None] = 4
+_BG_EXECUTOR_MAX_WORKERS: int | None = 4
 _BG_EXECUTOR_MAX_PENDING: int | None = None
 _BG_EXECUTOR_CAPACITY_SEM: threading.Semaphore | None = None
 

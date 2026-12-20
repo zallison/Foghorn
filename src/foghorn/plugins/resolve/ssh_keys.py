@@ -20,7 +20,7 @@ import socket
 import sqlite3
 import threading
 import time
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Any, ClassVar, Iterable, List, Optional, Sequence, Tuple
 
 from dnslib import QTYPE, RR, DNSHeader, DNSRecord
 from pydantic import BaseModel, Field, ConfigDict
@@ -120,7 +120,7 @@ class SshKeys(BasePlugin):
     """
 
     # Restrict this plugin to SSHFP by default.
-    target_qtypes: Sequence[str] = ("SSHFP",)
+    target_qtypes: ClassVar[Sequence[str]] = ("SSHFP",)
     setup_requires_dns = True
 
     @classmethod
@@ -136,7 +136,7 @@ class SshKeys(BasePlugin):
 
         return SshKeysConfig
 
-    def __init__(self, **config: object) -> None:
+    def __init__(self, **config: Any) -> None:
         """Brief: Initialize SshKeys plugin and normalize configuration.
 
         Inputs:
@@ -150,7 +150,7 @@ class SshKeys(BasePlugin):
 
         super().__init__(**config)
 
-        cfg = SshKeysConfig(**(self.config or {}))
+        cfg = SshKeysConfig(**(self.config or {}))  # type: ignore[arg-type]
         self._targets: List[str] = list(cfg.targets or [])
         self._scan_threads: int = int(cfg.scan_threads)
         self._ttl: int = int(cfg.ttl)
@@ -615,11 +615,12 @@ class SshKeys(BasePlugin):
                             fut.cancel()
                         break
                     timeout = left
-                done, remaining = concurrent.futures.wait(
+                done, not_done = concurrent.futures.wait(
                     remaining,
                     timeout=timeout,
                     return_when=concurrent.futures.FIRST_COMPLETED,
                 )
+                remaining = list(not_done)
                 if not done and deadline > 0:
                     # wait timed out with nothing completed
                     logger.warning(
@@ -727,7 +728,7 @@ class SshKeys(BasePlugin):
 
         # Hostname path.
         hostname = dns_names.normalize_name(value)
-        ip: Optional[str] = None
+        resolved_ip: Optional[str] = None
         try:
             # Prefer IPv4/IPv6 addresses that are likely to succeed for SSH.
             addrinfos = socket.getaddrinfo(
@@ -738,17 +739,19 @@ class SshKeys(BasePlugin):
             )
             for family, _socktype, _proto, _canonname, sockaddr in addrinfos:
                 if family in (socket.AF_INET, socket.AF_INET6):
-                    ip = str(sockaddr[0])
+                    resolved_ip = str(sockaddr[0])
                     break
         except Exception:
-            ip = None
-        if ip is None:
+            resolved_ip = None
+        if resolved_ip is None:
             logger.info(
                 "SshKeys: unable to resolve hostname %s to an IP; skipping", hostname
             )
             return
-        if not self._is_scan_ip_allowed(ip):
-            logger.info("SshKeys: scan target %s (%s) blocked by policy", hostname, ip)
+        if not self._is_scan_ip_allowed(resolved_ip):
+            logger.info(
+                "SshKeys: scan target %s (%s) blocked by policy", hostname, resolved_ip
+            )
             return
 
         try:
@@ -761,7 +764,7 @@ class SshKeys(BasePlugin):
             )
             return
 
-        self._db_upsert_pair(hostname, ip, info.key_type, info.key_hex)
+        self._db_upsert_pair(hostname, resolved_ip, info.key_type, info.key_hex)
 
     # ---------------------- SSHFP answer helpers ----------------------
 
@@ -786,8 +789,9 @@ class SshKeys(BasePlugin):
           - key_type: SSH public key algorithm name (e.g. ``ssh-ed25519``).
 
         Outputs:
-          - Integer SSHFP algorithm number (1=RSA, 2=DSA, 3=ECDSA, 4=Ed25519,
-            6=Ed448) or None when the key type is unknown.
+          - Integer SSHFP algorithm number (1=RSA, 3=ECDSA, 4=Ed25519,
+            6=Ed448) or None when the key type is unknown. DSA (2 / ssh-dss)
+            is not supported.
         """
 
         t = str(key_type or "").strip().lower()
@@ -796,8 +800,6 @@ class SshKeys(BasePlugin):
 
         if t in {"ssh-rsa", "rsa-sha2-256", "rsa-sha2-512"}:
             return 1
-        if t in {"ssh-dss"}:
-            return 2
         if t.startswith("ecdsa-sha2-") or t == "ssh-ecdsa":
             return 3
         if t == "ssh-ed25519":

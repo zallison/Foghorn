@@ -34,7 +34,7 @@ def _redact_upstream_config(upstream: Dict) -> Dict:
     """
     if not isinstance(upstream, dict):
         return {}
-    redacted = {}
+    redacted: Dict[str, object] = {}
     for key, value in upstream.items():
         key_str = str(key)
         if key_str.lower() in _SENSITIVE_CONFIG_KEYS:
@@ -207,15 +207,15 @@ class _UpstreamHealth:
         state = "up"
         if isinstance(entry, dict):
             try:
-                fail_count = float(entry.get("fail_count", 0.0) or 0.0)
+                fail_count = float(entry.get("fail_count", 0.0) or 0.0)  # type: ignore[arg-type]
             except Exception:
                 fail_count = 0.0
             try:
-                raw_down_until = float(entry.get("down_until", 0.0) or 0.0)
+                raw_down_until = float(entry.get("down_until", 0.0) or 0.0)  # type: ignore[arg-type]
             except Exception:
                 raw_down_until = 0.0
             try:
-                raw_last_error_ts = float(entry.get("last_error_ts", 0.0) or 0.0)
+                raw_last_error_ts = float(entry.get("last_error_ts", 0.0) or 0.0)  # type: ignore[arg-type]
             except Exception:
                 raw_last_error_ts = 0.0
             try:

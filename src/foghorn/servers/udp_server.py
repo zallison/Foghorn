@@ -490,7 +490,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         # targeting helpers can operate on it.
         _best_effort_set_attr(ctx, "qname", qname)
 
-        pre_telemetry = []
+        pre_telemetry: list = []
         record_plugin_timing = plugin_telemetry_enabled(logger)
         for p in sorted(self.plugins, key=lambda p: getattr(p, "pre_priority", 50)):
             # Skip plugins that do not target this qtype when they opt in via
@@ -562,7 +562,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
                 healthy.append(up)
                 continue
             entry = type(self).upstream_health.get(up_id)
-            down_until = float(entry.get("down_until", 0.0)) if entry else 0.0
+            down_until = float(entry.get("down_until", 0.0)) if entry else 0.0  # type: ignore[arg-type]
             if entry and down_until > now:
                 # Still in backoff window; skip for this query.
                 continue
@@ -704,7 +704,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         # Post-resolve plugin hooks in priority order
         _best_effort_set_attr(ctx, "qname", qname)
 
-        post_telemetry = []
+        post_telemetry: list = []
         record_plugin_timing = plugin_telemetry_enabled(logger)
         for p in sorted(self.plugins, key=lambda p: getattr(p, "post_priority", 50)):
             # Skip plugins that do not target this qtype when they opt in via
@@ -921,7 +921,7 @@ class _UDPHandler(socketserver.BaseRequestHandler):
         peer_ip = (
             self.client_address[0]
             if isinstance(self.client_address, tuple)
-            else "*******"
+            else "0.0.0.0"
         )
         try:
             resp = self.resolver(data, peer_ip)

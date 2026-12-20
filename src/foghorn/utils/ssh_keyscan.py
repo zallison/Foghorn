@@ -54,15 +54,14 @@ HOSTKEY_ALGS: List[str] = [
     "rsa-sha2-512",
     "rsa-sha2-256",
     "ssh-rsa",
-    "ssh-dss",  # legacy DSA
 ]
 
 # Mapping from Paramiko key type names to SSHFP algorithm numbers (RFC 4255 / 8709).
+# DSA (algorithm 2 / ssh-dss) is intentionally omitted; it is deprecated.
 SSHFP_ALG_NUMBERS: Dict[str, int] = {
     "ssh-rsa": 1,
     "rsa-sha2-256": 1,
     "rsa-sha2-512": 1,
-    "ssh-dss": 2,
     "ecdsa-sha2-nistp256": 3,
     "ecdsa-sha2-nistp384": 3,
     "ecdsa-sha2-nistp521": 3,

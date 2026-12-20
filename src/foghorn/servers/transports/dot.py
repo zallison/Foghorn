@@ -644,7 +644,8 @@ class DotConnectionPool:
             return resp
         except Exception:
             try:
-                conn.close()
+                if conn is not None:
+                    conn.close()
             except (
                 Exception
             ):  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
@@ -662,7 +663,7 @@ class DotConnectionPool:
                         conn.close()
 
 
-_POOLS = {}
+_POOLS: dict[tuple[str, int, str, bool, str], DotConnectionPool] = {}
 
 
 def get_dot_pool(

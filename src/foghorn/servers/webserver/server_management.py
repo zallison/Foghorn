@@ -20,7 +20,7 @@ from foghorn.utils.exception_logging import warn_suppressed_exception
 
 # Forward declaration for create_app - actual import happens in start_webserver
 # to avoid circular dependency
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
 
 from ...stats import StatsCollector
 from .admin_state import AdminRuntimeState
@@ -164,7 +164,9 @@ def _build_uvicorn_config(
         config_kwargs["ssl_keyfile"] = ssl_key
 
     try:
-        params = inspect.signature(uvicorn_module.Config).parameters
+        params: Mapping[str, inspect.Parameter] = inspect.signature(
+            uvicorn_module.Config
+        ).parameters
     except Exception:
         params = {}
 

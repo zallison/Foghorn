@@ -56,7 +56,7 @@ class PluginExecution:
 def time_plugin_call(
     records: list[PluginExecution],
     plugin_name: str,
-    call: Callable[[], object],
+    call: Callable[..., object],
     *,
     record: bool = True,
 ) -> object:

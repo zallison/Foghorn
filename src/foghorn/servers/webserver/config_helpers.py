@@ -33,7 +33,9 @@ from foghorn.utils.register_caches import (
 # The underlying on-disk config rarely changes, so a small TTL avoids repeated
 # disk I/O and redaction work under frequent polling.
 _CONFIG_TEXT_CACHE_TTL_SECONDS = 2.0
-_CONFIG_TEXT_CACHE = TTLCache(maxsize=8, ttl=int(_CONFIG_TEXT_CACHE_TTL_SECONDS))
+_CONFIG_TEXT_CACHE: TTLCache[tuple, str] = TTLCache(
+    maxsize=8, ttl=int(_CONFIG_TEXT_CACHE_TTL_SECONDS)
+)
 _CONFIG_TEXT_CACHE_LOCK = threading.Lock()
 # Legacy mirrors for tests that inspect foghorn.servers.webserver cache state.
 _last_config_text_key: tuple[str, tuple[str, ...]] | None = None
@@ -41,16 +43,18 @@ _last_config_text: str | None = None
 _last_config_text_ts: float = 0.0
 
 # Precompiled regexes for lightweight YAML redaction that preserves layout/comments.
-_YAML_KEY_LINE_RE: Final[re] = re.compile(r"^(\s*)([^:\s][^:]*)\s*:(.*)$")
+_YAML_KEY_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^(\s*)([^:\s][^:]*)\s*:(.*)$")
 # List item that is itself a mapping entry, e.g. "  - suffix: example.com".
-_YAML_LIST_KEY_LINE_RE: Final[re] = re.compile(r"^(\s*)-\s*([^:\s][^:]*)\s*:(.*)$")
-_YAML_LIST_LINE_RE: Final[re] = re.compile(r"^(\s*)-\s*(.*)$")
+_YAML_LIST_KEY_LINE_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(\s*)-\s*([^:\s][^:]*)\s*:(.*)$"
+)
+_YAML_LIST_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^(\s*)-\s*(.*)$")
 
 
 # Regex matching secret-like key names (case-insensitive). Used to redact
 # keys that are not explicitly listed in redact_keys, e.g. cert_pem, key_pem,
 # private_key_pem, api_key, auth_token, cookie_secret.
-_SENSITIVE_KEY_RE: Final[re] = re.compile(
+_SENSITIVE_KEY_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:^|[-_])(?:pass(?:word|phrase)?|passwd|secret|token|api[-_]?key|authorization|cookie|session|credential|private[-_]?key|pem)(?:s)?(?:[-_]|$)|(?:^|[-_])key(?:[-_]|$)",
     re.IGNORECASE,
 )

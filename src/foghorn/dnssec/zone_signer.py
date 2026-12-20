@@ -23,6 +23,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import dns.dnssec
 import dns.name
@@ -37,6 +38,10 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,7 +55,7 @@ ALGORITHM_MAP = {
 
 def generate_keypair(
     algorithm_name: str, key_type: str
-) -> tuple[object, dns.dnssec.Algorithm]:
+) -> tuple[RSAPrivateKey | EllipticCurvePrivateKey, dns.dnssec.Algorithm]:
     """Brief: Generate a cryptographic keypair for DNSSEC signing.
 
     Inputs:
@@ -69,10 +74,12 @@ def generate_keypair(
     if key_family == "rsa":
         if key_type == "ksk":
             key_size = max(key_size, 2048)
-        private_key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+        private_key: RSAPrivateKey | EllipticCurvePrivateKey = rsa.generate_private_key(
+            public_exponent=65537, key_size=key_size
+        )
     elif key_family == "ecdsa":
         if key_size == 256:
-            curve = ec.SECP256R1()
+            curve: ec.EllipticCurve = ec.SECP256R1()
         elif key_size == 384:
             curve = ec.SECP384R1()
         else:
@@ -221,7 +228,11 @@ def _candidate_key_lookup_dirs(keys_dir: Path) -> list[Path]:
 
 
 def save_key(
-    private_key: object, key_dir: Path, zone_name: str, key_type: str, algorithm: str
+    private_key: RSAPrivateKey | EllipticCurvePrivateKey,
+    key_dir: Path,
+    zone_name: str,
+    key_type: str,
+    algorithm: str,
 ) -> Path:
     """Brief: Save a private key to disk in PEM format.
 
@@ -273,7 +284,9 @@ def save_key(
     return key_path
 
 
-def load_key(key_dir: Path, zone_name: str, key_type: str) -> object | None:
+def load_key(
+    key_dir: Path, zone_name: str, key_type: str
+) -> RSAPrivateKey | EllipticCurvePrivateKey | None:
     """Brief: Load an existing private key from disk.
 
     Inputs:
@@ -306,7 +319,7 @@ def load_key(key_dir: Path, zone_name: str, key_type: str) -> object | None:
     try:
         private_key = serialization.load_pem_private_key(pem_bytes, password=None)
         logger.debug("Loaded existing %s key from %s", key_type.upper(), key_path)
-        return private_key
+        return private_key  # type: ignore[return-value]
     except (
         Exception
     ) as exc:  # pragma: nocover - [defensive: invalid or unsupported PEM key material]
@@ -325,7 +338,9 @@ def load_key(key_dir: Path, zone_name: str, key_type: str) -> object | None:
 
 
 def make_dnskey_rdata(
-    private_key: object, algorithm: dns.dnssec.Algorithm, flags: int
+    private_key: RSAPrivateKey | EllipticCurvePrivateKey,
+    algorithm: dns.dnssec.Algorithm,
+    flags: int,
 ) -> dns.rdata.Rdata:
     """Brief: Create DNSKEY rdata from a private key.
 
@@ -345,8 +360,8 @@ def make_dnskey_rdata(
 def sign_zone(
     zone: dns.zone.Zone,
     zone_name: dns.name.Name,
-    ksk_private: object,
-    zsk_private: object,
+    ksk_private: RSAPrivateKey | EllipticCurvePrivateKey,
+    zsk_private: RSAPrivateKey | EllipticCurvePrivateKey,
     ksk_dnskey: dns.rdata.Rdata,
     zsk_dnskey: dns.rdata.Rdata,
     algorithm: dns.dnssec.Algorithm,
@@ -410,7 +425,7 @@ def sign_zone(
                     rrset,
                     signing_key,
                     signer=origin,
-                    dnskey=dnskey_rdata,
+                    dnskey=dnskey_rdata,  # type: ignore[arg-type]
                     inception=inception,
                     expiration=expiration,
                 )
@@ -462,7 +477,9 @@ def generate_ds_records(
     return ds_records
 
 
-def _private_key_from_pem(pem: bytes | bytearray | memoryview | None) -> object | None:
+def _private_key_from_pem(
+    pem: bytes | bytearray | memoryview | None,
+) -> RSAPrivateKey | EllipticCurvePrivateKey | None:
     """Brief: Load a cryptography private key from PEM bytes.
 
     Inputs:
@@ -478,7 +495,7 @@ def _private_key_from_pem(pem: bytes | bytearray | memoryview | None) -> object 
     if not raw:
         return None
     try:
-        return serialization.load_pem_private_key(raw, password=None)
+        return serialization.load_pem_private_key(raw, password=None)  # type: ignore[return-value]
     except Exception as exc:
         logger.error("Failed to load DNSSEC private key PEM: %s", exc)
         return None
@@ -488,7 +505,10 @@ def _try_load_dnssec_from_secrets(
     zone_name_str: str,
     *,
     secrets_cfg: dict | None,
-) -> tuple[object | None, object | None]:
+) -> tuple[
+    RSAPrivateKey | EllipticCurvePrivateKey | None,
+    RSAPrivateKey | EllipticCurvePrivateKey | None,
+]:
     """Brief: Attempt KSK/ZSK load from the active secrets router.
 
     Inputs:
@@ -546,7 +566,7 @@ def _persist_dnssec_to_secrets(
     zone_name_str: str,
     key_type: str,
     algorithm: str,
-    private_key: object,
+    private_key: RSAPrivateKey | EllipticCurvePrivateKey,
     secrets_cfg: dict | None,
 ) -> None:
     """Brief: Best-effort persist a generated DNSSEC key into secrets backends.
@@ -626,7 +646,12 @@ def ensure_zone_keys(
     algorithm: str,
     generate_policy: str,
     secrets_cfg: dict | None = None,
-) -> tuple[object, object, dns.rdata.Rdata, dns.rdata.Rdata]:
+) -> tuple[
+    RSAPrivateKey | EllipticCurvePrivateKey,
+    RSAPrivateKey | EllipticCurvePrivateKey,
+    dns.rdata.Rdata,
+    dns.rdata.Rdata,
+]:
     """Brief: Ensure KSK/ZSK and DNSKEY rdata for a zone under a policy.
 
     Inputs:
@@ -703,8 +728,8 @@ def ensure_zone_keys(
     ksk_dnskey = make_dnskey_rdata(ksk_private, alg_enum, flags=257)
     zsk_dnskey = make_dnskey_rdata(zsk_private, alg_enum, flags=256)
 
-    logger.debug("KSK key tag: %d", dns.dnssec.key_id(ksk_dnskey))
-    logger.debug("ZSK key tag: %d", dns.dnssec.key_id(zsk_dnskey))
+    logger.debug("KSK key tag: %d", dns.dnssec.key_id(ksk_dnskey))  # type: ignore[arg-type]
+    logger.debug("ZSK key tag: %d", dns.dnssec.key_id(zsk_dnskey))  # type: ignore[arg-type]
 
     return ksk_private, zsk_private, ksk_dnskey, zsk_dnskey
 
@@ -713,8 +738,8 @@ def sign_zone_object(
     zone: dns.zone.Zone,
     zone_name: dns.name.Name,
     *,
-    ksk_private: object,
-    zsk_private: object,
+    ksk_private: RSAPrivateKey | EllipticCurvePrivateKey,
+    zsk_private: RSAPrivateKey | EllipticCurvePrivateKey,
     ksk_dnskey: dns.rdata.Rdata,
     zsk_dnskey: dns.rdata.Rdata,
     validity_days: int = 30,

@@ -9,7 +9,7 @@ Notes:
 
 import logging
 import time
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from dnslib import RCODE, DNSHeader, DNSRecord
 
@@ -32,7 +32,7 @@ MAX_NON_QUERY_BYTES = 8192
 NON_QUERY_RATE_LIMIT_PER_SEC = 10
 
 # Module-local caches for hot-path helpers.
-_OP_PLUGINS_SORT_CACHE: dict[tuple[int, ...], list[object]] = {}
+_OP_PLUGINS_SORT_CACHE: dict[tuple[int, ...], list[Any]] = {}
 _OP_RATE_BUCKETS: dict[tuple[int, str], tuple[int, int]] = {}
 _OP_RATE_BUCKET_MAX_ENTRIES = 4096
 _OP_RATE_BUCKET_RETENTION_SECONDS = 3

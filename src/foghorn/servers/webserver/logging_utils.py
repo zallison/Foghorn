@@ -11,6 +11,7 @@ import logging
 import os
 import ssl
 import tempfile
+from typing import Any
 
 from foghorn.servers.runtime_state import RingBuffer
 
@@ -28,7 +29,7 @@ class _Suppress2xxAccessFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         # Fast-path: use explicit status_code attribute if present
-        status = getattr(record, "status_code", None)
+        status: Any = getattr(record, "status_code", None)
 
         # Fallbacks: inspect record.args as used by uvicorn access logger
         if status is None:

@@ -374,14 +374,14 @@ class FileOverDns(BasePlugin):
                 )
         else:
             for i in range(0, len(payload_text), max_txt_len):
-                chunk = payload_text[i : i + max_txt_len]
+                text_chunk = payload_text[i : i + max_txt_len]
                 reply.add_answer(
                     RR(
                         rname=request.q.qname,
                         rtype=QTYPE.TXT,
                         rclass=1,
                         ttl=self._ttl,
-                        rdata=TXT(chunk),
+                        rdata=TXT(text_chunk),
                     )
                 )
 

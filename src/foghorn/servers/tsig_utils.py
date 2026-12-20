@@ -314,7 +314,7 @@ def verify_request_tsig(
         )
 
     try:
-        tsig_rr = msg.tsig[0]
+        tsig_rr = msg.tsig[0]  # type: ignore[index]
         fudge = int(getattr(tsig_rr, "fudge", 0) or 0)
     except Exception:
         fudge = 0
@@ -406,7 +406,7 @@ def strip_tsig_from_wire(wire: bytes | bytearray | memoryview | None) -> bytes:
             return raw
     try:
         if getattr(msg, "tsig", None):
-            msg.tsig = []
+            msg.tsig = []  # type: ignore[assignment]
         # Some dnspython versions keep mac context; clear best-effort.
         # Skip read-only properties (e.g. QueryMessage.mac has no setter).
         for attr in ("mac", "keyname", "keyalgorithm", "tsig_error"):
@@ -462,7 +462,7 @@ def sign_response_tsig(
         return raw
     # Drop any existing TSIG before re-signing.
     try:
-        resp.tsig = []
+        resp.tsig = []  # type: ignore[assignment]
     except Exception:
         warn_suppressed_exception(
             "best-effort operation failed in servers/tsig_utils.py:sign_response_tsig",
@@ -518,7 +518,7 @@ def build_tsig_error_response(
     if recovered is not None:
         try:
             resp = dns.message.make_response(recovered)
-            resp.set_rcode(int(rcode))
+            resp.set_rcode(int(rcode))  # type: ignore[arg-type]
             wire = resp.to_wire()
             if sign and keyname and key_configs:
                 return sign_response_tsig(
@@ -547,13 +547,13 @@ def build_tsig_error_response(
     resp = dns.message.Message(id=int(mid))
     resp.flags |= dns.flags.QR
     try:
-        resp.set_opcode(opcode)
+        resp.set_opcode(opcode)  # type: ignore[arg-type]
     except Exception:
         warn_suppressed_exception(
             "best-effort operation failed in servers/tsig_utils.py:build_tsig_error_response",
             logger=logger,
         )
-    resp.set_rcode(int(rcode))
+    resp.set_rcode(int(rcode))  # type: ignore[arg-type]
     try:
         return resp.to_wire()
     except Exception:
@@ -696,7 +696,7 @@ def sign_query_wire_tsig(
         except Exception:
             return raw
     try:
-        msg.tsig = []
+        msg.tsig = []  # type: ignore[assignment]
     except Exception:
         warn_suppressed_exception(
             "best-effort operation failed in servers/tsig_utils.py:sign_query_wire_tsig",

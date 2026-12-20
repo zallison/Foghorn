@@ -26,7 +26,7 @@ logger = logging.getLogger("foghorn.server")
 
 
 def _plugin_failure_servfail(
-    req: object,
+    req: DNSRecord,
     *,
     plugin_name: str,
     phase: str,
@@ -61,7 +61,7 @@ def _plugin_failure_servfail(
 def _run_pre_plugins(
     *,
     data: bytes,
-    req: object,
+    req: DNSRecord,
     client_ip: str,
     listener: str | None,
     secure: bool | None,
@@ -439,7 +439,7 @@ def _run_pre_plugins(
 def _run_post_plugins(
     *,
     reply: bytes,
-    req: object,
+    req: DNSRecord,
     client_ip: str,
     listener: str | None,
     secure: bool | None,

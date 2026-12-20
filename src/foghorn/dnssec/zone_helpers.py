@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import logging
 import pathlib
-from typing import Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 from dnslib import QTYPE, RR
 from foghorn.utils import dns_names
+
+if TYPE_CHECKING:
+    import dns.name
+    import dns.zone
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +48,7 @@ def _normalize_generate_policy(raw_policy: object, *, log: logging.Logger) -> st
 
     raw_policy_type = type(raw_policy).__name__
     log.warning(
-        (
-            "ZoneRecords: unsupported dnssec_signing.generate value "
-            "type=%s; defaulting to 'maybe'"
-        ),
+        ("unsupported dnssec_signing.generate value " "type=%s; defaulting to 'maybe'"),
         raw_policy_type,
     )
     return "maybe"
@@ -114,14 +115,14 @@ def classify_local_zones_dnssec(
             )
     except Exception:  # pragma: no cover - defensive logging only
         log.warning(
-            "ZoneRecords: failed to classify DNSSEC state for local zones",
+            "failed to classify DNSSEC state for local zones",
             exc_info=True,
         )
 
 
 def _add_nsec3_chain_to_zone(
-    zone_obj: object,
-    origin: object,
+    zone_obj: dns.zone.Zone,
+    origin: dns.name.Name,
     *,
     ttl: int,
     iterations: int = 10,
@@ -191,7 +192,7 @@ def _add_nsec3_chain_to_zone(
             apex_node = zone_obj.find_node(origin, create=True)
             apex_node.replace_rdataset(nsec3param_rrset)
         except Exception:  # pragma: no cover - defensive
-            log.warning("ZoneRecords: failed to synthesize NSEC3PARAM", exc_info=True)
+            log.warning("failed to synthesize NSEC3PARAM", exc_info=True)
             return
 
         # Snapshot existing owner names before we start adding hashed nodes.
@@ -283,7 +284,7 @@ def _add_nsec3_chain_to_zone(
                 continue
 
     except Exception:  # pragma: no cover - defensive
-        log.warning("ZoneRecords: failed to synthesize NSEC3 chain", exc_info=True)
+        log.warning("failed to synthesize NSEC3 chain", exc_info=True)
 
 
 def auto_sign_zones(
@@ -421,7 +422,7 @@ def auto_sign_zones(
                         "iterations" in nsec3_cfg
                         and nsec3_cfg.get("iterations") is not None
                     ):
-                        nsec3_iterations = int(nsec3_cfg.get("iterations"))
+                        nsec3_iterations = int(nsec3_cfg.get("iterations"))  # type: ignore[arg-type]
                         # Cap iterations to bound SHA-1 work on sign/reload.
                         if nsec3_iterations < 0:
                             nsec3_iterations = 0
@@ -537,7 +538,7 @@ def auto_sign_zones(
                             stored_ttl, vals_list, _sources = existing
                         except (ValueError, TypeError):
                             # Legacy 2-tuple or other format
-                            stored_ttl, vals_list = existing
+                            stored_ttl, vals_list = existing  # type: ignore[misc]
 
                     for rdata_obj in list(rdataset):
                         try:
@@ -561,7 +562,7 @@ def auto_sign_zones(
 
     except Exception:  # pragma: no cover - defensive logging only
         log.warning(
-            "ZoneRecords: DNSSEC auto-signing failed; leaving zones unsigned",
+            "DNSSEC auto-signing failed; leaving zones unsigned",
             exc_info=True,
         )
 
@@ -711,7 +712,7 @@ def build_dnssec_helper_mapping(
             by_name[owner_norm_idx] = rr_list
     except Exception:  # pragma: no cover - defensive logging only
         log.warning(
-            "ZoneRecords: failed to build DNSSEC helper mapping; falling back to per-query construction",
+            "failed to build DNSSEC helper mapping; falling back to per-query construction",
             exc_info=True,
         )
         mapping_by_qtype = {}
@@ -789,7 +790,7 @@ def build_nsec3_owner_index(
         return index
     except Exception:  # pragma: no cover - defensive logging only
         log.warning(
-            "ZoneRecords: failed to build NSEC3 owner index; falling back to per-query scans",
+            "failed to build NSEC3 owner index; falling back to per-query scans",
             exc_info=True,
         )
         return {}

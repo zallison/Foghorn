@@ -770,7 +770,7 @@ def ensure_admin_tls_files(
 
     days_raw = web_cfg.get("tls_days", web_cfg.get("generate_days", 3650))
     try:
-        days = int(days_raw)
+        days = int(days_raw)  # type: ignore[arg-type]
     except Exception:
         days = 3650
 

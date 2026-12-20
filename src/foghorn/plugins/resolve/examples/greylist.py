@@ -81,7 +81,7 @@ class GreylistExample(BasePlugin):
           - None (sets runtime fields, DB connection, and cache handle).
         """
         self.duration_seconds = self.config.get(
-            "duration_seconds", self.config.get("duration_hours", 24) * 3600
+            "duration_seconds", self.config.get("duration_hours", 24) * 3600  # type: ignore[operator]
         )
         self.db_path = self.config.get("db_path", "./config/var/greylist.db")
         self.cache_ttl_seconds = self.config.get("cache_ttl_seconds", 300)
@@ -189,7 +189,7 @@ class GreylistExample(BasePlugin):
         first_seen = self._db_get_first_seen(domain)
         if first_seen is not None:
             self._cache.set(
-                (domain, 0), self.cache_ttl_seconds, str(first_seen).encode()
+                (domain, 0), self.cache_ttl_seconds, str(first_seen).encode()  # type: ignore[arg-type]
             )
         return first_seen
 
@@ -218,14 +218,14 @@ class GreylistExample(BasePlugin):
         if first_seen is None:
             log.debug(f"Greylist first-seen deny for {base_domain}")
             self._db_upsert_first_seen(base_domain, now)
-            self._cache.set((base_domain, 0), self.cache_ttl_seconds, str(now).encode())
+            self._cache.set((base_domain, 0), self.cache_ttl_seconds, str(now).encode())  # type: ignore[arg-type]
             return PluginDecision(action="deny")
 
-        if now - first_seen >= self.duration_seconds:
+        if now - first_seen >= self.duration_seconds:  # type: ignore[operator]
             log.debug(f"Greylist allow for {base_domain}")
             # Do not update first_seen to preserve permanent allow after window
             return None
         else:
-            time_left = self.duration_seconds - (now - first_seen)
+            time_left = self.duration_seconds - (now - first_seen)  # type: ignore[operator]
             log.debug(f"Greylist deny ({time_left} seconds left) for {base_domain}")
             return PluginDecision(action="deny")

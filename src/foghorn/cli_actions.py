@@ -175,7 +175,7 @@ def _nameservers_from_windows() -> list[str]:
         return []
     try:
         import ctypes
-        from ctypes import POINTER, Structure, byref, c_char, c_ulong, sizeof, windll
+        from ctypes import POINTER, Structure, byref, c_char, c_ulong, sizeof, windll  # type: ignore[attr-defined]
     except Exception:
         return []
 

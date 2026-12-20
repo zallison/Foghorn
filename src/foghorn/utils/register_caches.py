@@ -309,7 +309,7 @@ def registered_lru_cache(
             # hits and misses aggregated across the wrapper.
             before_hits = before_misses = None
             try:
-                info = target.cache_info()  # type: ignore[call-arg]
+                info = target.cache_info()  # type: ignore[attr-defined]
                 before_hits = getattr(info, "hits", None)
                 before_misses = getattr(info, "misses", None)
             except Exception:  # pragma: nocover defensive cache_info read
@@ -318,7 +318,7 @@ def registered_lru_cache(
             result = target(*args, **kwargs)
 
             try:
-                info2 = target.cache_info()  # type: ignore[call-arg]
+                info2 = target.cache_info()  # type: ignore[attr-defined]
                 after_hits = getattr(info2, "hits", None)
                 after_misses = getattr(info2, "misses", None)
             except Exception:  # pragma: nocover defensive cache_info read
@@ -407,7 +407,7 @@ def registered_ttl_cache(
     if ttl_int < 0:
         ttl_int = 0
 
-    cache = TTLCache(maxsize=maxsize_int, ttl=ttl_int)
+    cache: TTLCache[Any, Any] = TTLCache(maxsize=maxsize_int, ttl=ttl_int)
     return registered_cached(cache=cache)
 
 
@@ -505,7 +505,13 @@ def _switch_cachetools_backend_for_entry(
         return
 
     # Map backend labels to concrete cachetools classes.
-    cache_cls = None
+    cache_cls: Optional[
+        type[TTLCache]
+        | type[LFUCache]
+        | type[RRCache]
+        | type[FIFOCache]
+        | type[LRUCache]
+    ] = None
     needs_ttl = False
     if new_backend == "ttlcache":
         cache_cls = TTLCache
@@ -562,7 +568,7 @@ def _switch_cachetools_backend_for_entry(
         if needs_ttl:
             new_cache = cache_cls(maxsize=eff_maxsize, ttl=eff_ttl)  # type: ignore[call-arg]
         else:
-            new_cache = cache_cls(maxsize=eff_maxsize)  # type: ignore[call-arg]
+            new_cache = cache_cls(maxsize=eff_maxsize)  # type: ignore[call-overload]
     except Exception:  # pragma: nocover defensive cache construction
         _logger.debug(
             "apply_decorated_cache_overrides: failed to construct new cachetools backend %s for %s.%s",

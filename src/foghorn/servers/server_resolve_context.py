@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .dns_runtime_state import DNSRuntimeState
 from .server_opcode import _ResolveCoreResult
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
+if TYPE_CHECKING:
+    from foghorn.runtime_config import RuntimeSnapshot
 
-def _build_handler_from_snapshot(snap: object) -> object:
+
+def _build_handler_from_snapshot(snap: RuntimeSnapshot | None) -> object:
     """Brief: Map a runtime snapshot onto a handler-like namespace.
 
     Inputs:

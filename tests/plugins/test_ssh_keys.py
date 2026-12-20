@@ -253,7 +253,7 @@ def test_ssh_keys_normalize_subject_and_algorithm_mapping() -> None:
     assert SshKeys._normalize_subject(" ") == ""
 
     assert SshKeys._sshfp_algorithm_for_key_type("ssh-rsa") == 1
-    assert SshKeys._sshfp_algorithm_for_key_type("ssh-dss") == 2
+    assert SshKeys._sshfp_algorithm_for_key_type("ssh-dss") is None
     assert SshKeys._sshfp_algorithm_for_key_type("ecdsa-sha2-nistp256") == 3
     assert SshKeys._sshfp_algorithm_for_key_type("ssh-ed25519") == 4
     assert SshKeys._sshfp_algorithm_for_key_type("ssh-ed448") == 6

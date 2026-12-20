@@ -148,7 +148,7 @@ class UpstreamRouter(BasePlugin):
         Example:
           # For qname ending with '.corp', route to two internal resolvers
           if qname.endswith('.corp'):
-              ctx.upstream_candidates = [{'host': '********', 'port': 53}, {'host': '********', 'port': 53}]
+              ctx.upstream_candidates = [{'host': '10.0.0.2', 'port': 53}, {'host': '10.0.0.3', 'port': 53}]
               return None
         """
         if not self.targets(ctx):
@@ -295,7 +295,7 @@ class UpstreamRouter(BasePlugin):
         self._suffix_index = suffix
 
     def _forward_with_failover(
-        self, request_wire: bytes, targets: list[dict[str, any]], timeout_ms: int
+        self, request_wire: bytes, targets: list[dict[str, Any]], timeout_ms: int
     ) -> tuple[bool, bytes]:
         """Brief: Forward a DNS request to multiple upstreams using the hardened core helper.
 

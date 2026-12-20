@@ -4,7 +4,7 @@ import logging
 import os
 import pwd
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from dnslib import QTYPE, RR, TXT, DNSHeader, DNSRecord
 from pydantic import BaseModel, Field, validator, ConfigDict
@@ -288,7 +288,7 @@ class Finger(BasePlugin):
 
         return FingerConfig
 
-    def __init__(self, **config: object) -> None:
+    def __init__(self, **config: Any) -> None:
         """Brief: Initialize Finger plugin and normalize configuration.
 
         Inputs:
@@ -301,7 +301,7 @@ class Finger(BasePlugin):
 
         super().__init__(**config)
 
-        cfg_model = FingerConfig(**self.config)
+        cfg_model = FingerConfig(**self.config)  # type: ignore[arg-type]
         domain = cfg_model.domain
         labels = tuple([p for p in domain.split(".") if p])
         if not labels:
@@ -326,7 +326,7 @@ class Finger(BasePlugin):
         # present but allow config override via "ttl".
         raw_ttl = self.config.get("ttl", getattr(self.__class__, "ttl", 300))
         try:
-            self._ttl = int(raw_ttl)
+            self._ttl = int(raw_ttl)  # type: ignore[call-overload]
         except Exception:
             self._ttl = 300
 
@@ -401,7 +401,7 @@ class Finger(BasePlugin):
             return None
 
         if getattr(self, "_location_template", None):
-            path = str(self._location_template).replace("%u", username)
+            path: str | None = str(self._location_template).replace("%u", username)
         else:
             path = _resolve_user_finger_path(username)
 

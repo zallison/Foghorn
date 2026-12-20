@@ -303,7 +303,7 @@ def _upstream_fail_count(upstream: dict) -> float:
         return 0.0
 
     try:
-        return float(entry.get("fail_count", 0.0) or 0.0)
+        return float(entry.get("fail_count", 0.0) or 0.0)  # type: ignore[arg-type]
     except Exception:
         return 0.0
 
@@ -342,7 +342,7 @@ def _upstream_health_state(upstream: dict, now_ts: float | None = None) -> str:
         return explicit_state
 
     try:
-        down_until = float(entry.get("down_until", 0.0) or 0.0)
+        down_until = float(entry.get("down_until", 0.0) or 0.0)  # type: ignore[arg-type]
     except Exception:
         down_until = 0.0
     if down_until > now:
@@ -412,11 +412,11 @@ def _upstream_health_context(upstream: dict, now_ts: float | None = None) -> str
 
     if isinstance(entry, dict):
         try:
-            fail_count = float(entry.get("fail_count", 0.0) or 0.0)
+            fail_count = float(entry.get("fail_count", 0.0) or 0.0)  # type: ignore[arg-type]
         except Exception:
             fail_count = 0.0
         try:
-            down_until = float(entry.get("down_until", 0.0) or 0.0)
+            down_until = float(entry.get("down_until", 0.0) or 0.0)  # type: ignore[arg-type]
         except Exception:
             down_until = 0.0
 
@@ -921,7 +921,7 @@ def _send_query_with_failover_impl(
                 pool.set_limits(
                     max_connections=pool_cfg.get("max_connections"),
                     idle_timeout_s=(
-                        (int(pool_cfg.get("idle_timeout_ms")) // 1000)
+                        (int(pool_cfg.get("idle_timeout_ms")) // 1000)  # type: ignore[arg-type]
                         if pool_cfg.get("idle_timeout_ms")
                         else None
                     ),
@@ -944,7 +944,7 @@ def _send_query_with_failover_impl(
                 pool.set_limits(
                     max_connections=pool_cfg.get("max_connections"),
                     idle_timeout_s=(
-                        (int(pool_cfg.get("idle_timeout_ms")) // 1000)
+                        (int(pool_cfg.get("idle_timeout_ms")) // 1000)  # type: ignore[arg-type]
                         if pool_cfg.get("idle_timeout_ms")
                         else None
                     ),

@@ -169,12 +169,12 @@ class DNSRuntimeState:
                 "down_until": 0.0,
             }
             try:
-                previous_fail_count = int(entry.get("fail_count", 0) or 0)
+                previous_fail_count = int(entry.get("fail_count", 0) or 0)  # type: ignore[call-overload]
             except Exception:
                 previous_fail_count = 0
             previous_fail_count = max(0, int(previous_fail_count))
             try:
-                previous_down_until = float(entry.get("down_until", 0.0) or 0.0)
+                previous_down_until = float(entry.get("down_until", 0.0) or 0.0)  # type: ignore[arg-type]
             except Exception:
                 previous_down_until = 0.0
             if previous_down_until > now:
@@ -192,14 +192,15 @@ class DNSRuntimeState:
                     break
                 a, b = b, a + b
             delay = min(base_delay * float(a), max_delay)
+            down_until_value = now + delay
             updated_entry = dict(entry)
             updated_entry["fail_count"] = float(fail_count)
-            updated_entry["down_until"] = now + delay
+            updated_entry["down_until"] = down_until_value
             updated_entry["last_error_ts"] = now
             if reason:
                 updated_entry["last_error"] = str(reason)
             cls.upstream_health[up_id] = updated_entry
-            if updated_entry["down_until"] > now and previous_state in {
+            if down_until_value > now and previous_state in {
                 "up",
                 "degraded",
             }:
@@ -208,7 +209,7 @@ class DNSRuntimeState:
                         "Upstream %s marked down from %s; fail_count=%g (reason=%s)",
                         up_id,
                         previous_state,
-                        float(updated_entry["fail_count"]),
+                        float(fail_count),
                         str(reason),
                     )
                 else:
@@ -216,7 +217,7 @@ class DNSRuntimeState:
                         "Upstream %s marked down from %s; fail_count=%g",
                         up_id,
                         previous_state,
-                        float(updated_entry["fail_count"]),
+                        float(fail_count),
                     )
 
     @classmethod
@@ -238,11 +239,11 @@ class DNSRuntimeState:
         if not isinstance(entry, dict):
             return
         try:
-            previous_fail_count = float(entry.get("fail_count", 0.0) or 0.0)
+            previous_fail_count = float(entry.get("fail_count", 0.0) or 0.0)  # type: ignore[arg-type]
         except Exception:
             previous_fail_count = 0.0
         try:
-            previous_down_until = float(entry.get("down_until", 0.0) or 0.0)
+            previous_down_until = float(entry.get("down_until", 0.0) or 0.0)  # type: ignore[arg-type]
         except Exception:
             previous_down_until = 0.0
         updated_entry = dict(entry)
@@ -276,11 +277,11 @@ class DNSRuntimeState:
                 entries_to_remove.append(up_id)
                 continue
 
-            down_until = float(entry.get("down_until", 0.0) or 0.0)
+            down_until = float(entry.get("down_until", 0.0) or 0.0)  # type: ignore[arg-type]
             if down_until > now:
                 continue
 
-            fail_count = float(entry.get("fail_count", 0) or 0)
+            fail_count = float(entry.get("fail_count", 0) or 0)  # type: ignore[arg-type]
             if (
                 fail_count == 0
                 and down_until <= now

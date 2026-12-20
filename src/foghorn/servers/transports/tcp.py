@@ -160,7 +160,8 @@ class TCPConnectionPool:
             Exception
         ):  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
             try:
-                conn.close()
+                if conn is not None:
+                    conn.close()
             except Exception:
                 warn_suppressed_exception(
                     "best-effort operation failed in servers/transports/tcp.py:send",
@@ -176,7 +177,7 @@ class TCPConnectionPool:
                         conn.close()
 
 
-_POOLS = {}
+_POOLS: dict[tuple[str, int], TCPConnectionPool] = {}
 
 
 def get_tcp_pool(host: str, port: int) -> TCPConnectionPool:

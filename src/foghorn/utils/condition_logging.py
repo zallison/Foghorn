@@ -34,9 +34,9 @@ def init_condition_logging(
     """
 
     owner._condition_log_lock = threading.Lock()
-    owner._condition_failed_by_key: dict[str, bool] = {}
-    owner._condition_suppressed_by_key: dict[str, int] = {}
-    owner._condition_last_warned_by_key: dict[str, float] = {}
+    owner._condition_failed_by_key = {}
+    owner._condition_suppressed_by_key = {}
+    owner._condition_last_warned_by_key = {}
     if rewarn_interval_seconds is not None:
         owner._condition_rewarn_interval_seconds = float(rewarn_interval_seconds)
     elif not hasattr(owner, "_condition_rewarn_interval_seconds"):

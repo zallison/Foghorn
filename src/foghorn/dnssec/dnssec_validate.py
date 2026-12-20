@@ -2,7 +2,7 @@ import base64
 import logging
 import threading
 import time
-from typing import Any, Final
+from typing import Any
 
 try:  # Ensure required crypto backend is present before enabling DNSSEC logic.
     import importlib.util as _importlib_util
@@ -73,8 +73,8 @@ logger = logging.getLogger("foghorn.dnssec")
 #
 # When configured via an empty list ("[]"), validation lookups are performed
 # using Foghorn's own RecursiveResolver instead of any external resolvers.
-_VALIDATION_NAMESERVERS: Final[list[str] | None] = None
-_VALIDATION_VIA_RECURSIVE: Final[bool] = False
+_VALIDATION_NAMESERVERS: list[str] | None = None
+_VALIDATION_VIA_RECURSIVE: bool = False
 
 
 def configure_dnssec_resolver(nameservers: list[str] | None) -> None:
@@ -205,8 +205,8 @@ def _parse_custom_trust_anchor_entries(
                 continue
         try:
             if kind == "ds":
-                key_tag = int(raw.get("key_tag"))
-                algorithm = int(raw.get("algorithm"))
+                key_tag = int(raw.get("key_tag"))  # type: ignore[arg-type]
+                algorithm = int(raw.get("algorithm"))  # type: ignore[arg-type]
                 digest_type = int(raw.get("digest_type") or raw.get("digest_alg") or 2)
                 digest_text = str(digest or "").strip()
                 if not digest_text:
@@ -218,7 +218,7 @@ def _parse_custom_trust_anchor_entries(
                 )
                 ds_by_zone.setdefault(zone, []).append(rdata)
             elif kind in {"dnskey", "key"}:
-                algorithm = int(raw.get("algorithm"))
+                algorithm = int(raw.get("algorithm"))  # type: ignore[arg-type]
                 pub = str(public_key or "").strip()
                 if not pub:
                     continue
@@ -1143,6 +1143,10 @@ def _validate_chain(
                         e,
                     )
                     return None
+            if ds is None:
+                # Unreachable: the custom branch builds an RRset and the fetch
+                # branch returns a non-Optional RRset; narrows for mypy below.
+                return None
             # Cache authenticated DS.
             try:
                 now = time.time()
@@ -1591,7 +1595,7 @@ def _nsec_proves_nodata(
                 if hasattr(rdata, "types"):
                     raw_types = set(rdata.types)
                     types = {
-                        (dns.rdatatype.to_text(t) if isinstance(t, int) else str(t))
+                        (dns.rdatatype.to_text(t) if isinstance(t, int) else str(t))  # type: ignore[arg-type]
                         for t in raw_types
                     }
                 elif hasattr(rdata, "to_text"):
@@ -1603,7 +1607,7 @@ def _nsec_proves_nodata(
                     # Very conservative fallback: assume NODATA cannot be
                     # proven without a richer view of the bitmap.
                     return False
-                if dns.rdatatype.to_text(rdtype) not in types:
+                if dns.rdatatype.to_text(rdtype) not in types:  # type: ignore[arg-type]
                     return True
             except Exception:
                 return False
@@ -1655,8 +1659,8 @@ def _nsec3_proves_nxdomain(
             return False
         origin, algorithm, iterations, salt = params
 
-        digest = dns.dnssec.nsec3_hash(qname, algorithm, iterations, salt)
-        hash_label = base64.b32encode(digest).decode("ascii").strip("=").lower()
+        digest = dns.dnssec.nsec3_hash(qname, salt, iterations, algorithm)
+        hash_label = base64.b32encode(digest).decode("ascii").strip("=").lower()  # type: ignore[arg-type]
         hashed_qname = dns.name.from_text(f"{hash_label}.{origin}")
 
         nsec_map: dict[dns.name.Name, dns.name.Name] = {}
@@ -1697,8 +1701,8 @@ def _nsec3_proves_nodata(
             return False
         origin, algorithm, iterations, salt = params
 
-        digest = dns.dnssec.nsec3_hash(qname, algorithm, iterations, salt)
-        hash_label = base64.b32encode(digest).decode("ascii").strip("=").lower()
+        digest = dns.dnssec.nsec3_hash(qname, salt, iterations, algorithm)
+        hash_label = base64.b32encode(digest).decode("ascii").strip("=").lower()  # type: ignore[arg-type]
         hashed_qname = dns.name.from_text(f"{hash_label}.{origin}")
 
         for rrset in nsec3_rrsets:
@@ -1711,7 +1715,7 @@ def _nsec3_proves_nodata(
                 else:
                     parts = rdata.to_text().split()
                     types = set(parts[5:]) if len(parts) > 5 else set()
-                if dns.rdatatype.to_text(rdtype) not in types:
+                if dns.rdatatype.to_text(rdtype) not in types:  # type: ignore[arg-type]
                     return True
             except Exception:
                 return False
@@ -1939,7 +1943,7 @@ def _classify_dnssec_local_extended(
             else dns.rdatatype.from_text(str(qtype_num))
         )
         qname = dns.name.from_text(qname_text)
-        answer = _fetch(r, qname, dns.rdatatype.to_text(rdtype))
+        answer = _fetch(r, qname, dns.rdatatype.to_text(rdtype))  # type: ignore[arg-type]
         enriched_msg = answer.response
     except Exception as e:  # pragma: no cover - defensive networking path
         logger.debug("Extended local DNSSEC: fetch of RRset failed: %s", e)

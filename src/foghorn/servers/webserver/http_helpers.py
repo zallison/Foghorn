@@ -513,13 +513,13 @@ def _evaluate_web_auth(
         return False, 500, "webserver.auth.token not configured", None
 
     allow_basic_token = _auth_allow_basic_token(auth_cfg)
-    provided = _extract_provided_auth_token(
+    provided_token = _extract_provided_auth_token(
         authorization_header=authorization_header,
         api_key_header=api_key_header,
         allow_basic_token=allow_basic_token,
     )
     token_text = str(token)
-    if not provided or not hmac.compare_digest(provided, token_text):
+    if not provided_token or not hmac.compare_digest(provided_token, token_text):
         www_authenticate = (
             _TOKEN_MODE_WWW_AUTHENTICATE_BEARER_AND_BASIC
             if allow_basic_token

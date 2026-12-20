@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from dnslib import QTYPE, DNSRecord
 from pydantic import BaseModel, Field, ConfigDict
@@ -70,7 +70,7 @@ class DnsPrefetch(BasePlugin):
               qtypes: ["A", "AAAA"]
     """
 
-    def __init__(self, **config: object) -> None:
+    def __init__(self, **config: Any) -> None:
         """Brief: Initialize DnsPrefetch from raw configuration.
 
         Inputs:
@@ -83,7 +83,7 @@ class DnsPrefetch(BasePlugin):
         """
 
         super().__init__(**config)
-        self._config_model = DnsPrefetchConfig(**(self.config or {}))
+        self._config_model = DnsPrefetchConfig(**(self.config or {}))  # type: ignore[arg-type]
         self.interval_seconds: float = float(self._config_model.interval_seconds)
         self.prefetch_top_n: int = int(self._config_model.prefetch_top_n)
         self.max_consecutive_misses: int = int(

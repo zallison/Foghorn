@@ -130,7 +130,7 @@ class _UDPProtocol(asyncio.DatagramProtocol):
                 if net is None:
                     continue
                 try:
-                    lim_i = int(limit)
+                    lim_i = int(limit)  # type: ignore[call-overload]
                 except Exception:
                     continue
                 if lim_i < 1:
@@ -225,7 +225,10 @@ class _UDPProtocol(asyncio.DatagramProtocol):
             return None, None
 
         if isinstance(addr, ipaddress.IPv4Address):
-            rules = self._cidr_rules_v4
+            rules: (
+                list[tuple[ipaddress.IPv4Network, int, int]]
+                | list[tuple[ipaddress.IPv6Network, int, int]]
+            ) = self._cidr_rules_v4
         else:
             rules = self._cidr_rules_v6
 
@@ -330,7 +333,7 @@ class _UDPProtocol(asyncio.DatagramProtocol):
         """
         try:
             loop = asyncio.get_running_loop()
-            resp = await loop.run_in_executor(
+            resp: bytes | None = await loop.run_in_executor(
                 self._executor, self._resolver, data, client_ip
             )
             if resp:
@@ -599,7 +602,7 @@ def start_udp_asyncio_threaded(
                 )
         finally:
             try:
-                loop = state.get("loop")
+                loop = state.get("loop")  # type: ignore[assignment]
                 if isinstance(loop, asyncio.AbstractEventLoop):
                     loop.close()
             except (

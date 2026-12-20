@@ -369,7 +369,7 @@ def _bind_response_cookie_to_request(
         response_wire,
         client_ip=client_ip,
         cookies_enabled=bool(cookies_enabled),
-        secret=secret_b if isinstance(secret_b, (bytes, bytearray)) else None,
+        secret=secret_b if isinstance(secret_b, bytes) else None,
         now=now,
     )
 

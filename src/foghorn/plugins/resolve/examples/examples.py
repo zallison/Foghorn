@@ -101,11 +101,11 @@ class Examples(BasePlugin):
         Returns:
             None
         """
-        self.max_subdomains = int(self.config.get("max_subdomains", 5))
-        self.max_length_no_dots = int(self.config.get("max_length_no_dots", 50))
-        self.base_labels = int(self.config.get("base_labels", 2))
+        self.max_subdomains = int(self.config.get("max_subdomains", 5))  # type: ignore[call-overload]
+        self.max_length_no_dots = int(self.config.get("max_length_no_dots", 50))  # type: ignore[call-overload]
+        self.base_labels = int(self.config.get("base_labels", 2))  # type: ignore[call-overload]
         self.apply_to_qtypes: List[str] = [
-            str(s).upper() for s in self.config.get("apply_to_qtypes", ["*"])
+            str(s).upper() for s in self.config.get("apply_to_qtypes", ["*"])  # type: ignore[attr-defined]
         ]
 
         # Parse rewrite rules - each rule has its own qtypes and override IP

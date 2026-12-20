@@ -192,15 +192,15 @@ def doh_query(
     try:
         if parsed.scheme == "https":
             ctx = _build_ssl_ctx(verify=verify, ca_file=ca_file)
-            conn = http.client.HTTPSConnection(
-                parsed.hostname,
+            conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+                parsed.hostname,  # type: ignore[arg-type]
                 parsed.port or 443,
                 timeout=connect_timeout,
                 context=ctx,
             )
         else:
             conn = http.client.HTTPConnection(
-                parsed.hostname,
+                parsed.hostname,  # type: ignore[arg-type]
                 parsed.port or 80,
                 timeout=connect_timeout,
             )

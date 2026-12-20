@@ -4,7 +4,7 @@ import logging
 import ssl
 import threading
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
 from foghorn.security_limits import (
@@ -91,6 +91,7 @@ def _build_doh_uvicorn_config(
         "ssl_certfile": ssl_cert,
         "ssl_keyfile": ssl_key,
     }
+    params: Mapping[str, inspect.Parameter]
     try:
         params = inspect.signature(uvicorn_module.Config).parameters
     except Exception:

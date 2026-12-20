@@ -69,7 +69,7 @@ def _validate_axfr_allow_clients(entries: object) -> list[str]:
         return []
     validated: list[str] = []
     try:
-        iterable = list(entries)  # type: ignore[arg-type]
+        iterable = list(entries)  # type: ignore[call-overload]
     except Exception as exc:
         logger.warning("Invalid axfr_allow_clients; using empty allowlist: %s", exc)
         return []

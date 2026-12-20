@@ -19,7 +19,7 @@ from foghorn.utils.exception_logging import warn_suppressed_exception
 def _try_cache_hit(
     *,
     data: bytes,
-    req: object,
+    req: DNSRecord,
     client_ip: str,
     qname: str,
     qtype: object,

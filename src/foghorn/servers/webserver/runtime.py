@@ -175,7 +175,7 @@ def evaluate_readiness(
     for name, enabled in expected.items():
         if not enabled:
             continue
-        entry = listeners_state.get(name) or {}
+        entry = listeners_state.get(name) or {}  # type: ignore[union-attr]
         running = bool(entry.get("running"))
         err = entry.get("error")
         if err:
