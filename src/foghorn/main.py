@@ -8,11 +8,11 @@ import ipaddress
 import logging
 import os
 import platform
-import re
 import signal
 import socket
 import sys
 import threading
+from collections.abc import Callable
 from hashlib import sha256
 
 # Backward-compatible export: some tests and third-party code monkeypatch
@@ -101,10 +101,10 @@ def main(argv: list[str] | None = None) -> int:
         >>> import time
         >>> with patch('builtins.open', mock_open(read_data='''
         ... listen:
-        ...   host: *********
+        ...   host: 127.0.0.1
         ...   port: 5354
         ... upstreams:
-        ...   - host: *******
+        ...   - host: 1.1.1.1
         ...     port: 53
         ... foghorn:
         ...   timeout_ms: 2000
@@ -367,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
                 logging_cfg=logging_cfg,
                 args=args,
                 logger=logger,
+                plugins_provider=lambda: plugins,
             )
         )
     except BackendUnavailableError as exc:
@@ -456,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
                         # (generation 0) so early/test signals do not wipe plugins.
                         snap_gen = int(getattr(snap, "generation", 0) or 0)
                         if snap_gen > 0 and getattr(snap, "plugins", None) is not None:
-                            plugins = list(snap.plugins or [])
+                            plugins = list(snap.plugins or [])  # type: ignore[arg-type]
                     except Exception:
                         log.debug(
                             "SIGUSR1: failed to refresh local cfg/plugins refs",
@@ -1417,7 +1418,7 @@ def start_webserver(
         log_buffer=log_buffer,
         config_path=config_path,
         runtime_state=runtime_state,
-        plugins=plugins,
+        plugins=plugins,  # type: ignore[arg-type]
     )
 
 
@@ -1489,44 +1490,13 @@ def _detect_docker_container_id() -> str | None:
       - str | None: Container id (typically 12-64 hex chars), or None if not detected.
 
     Notes:
-      - In Docker, HOSTNAME commonly equals the container id.
-      - On modern Docker, cgroup entries may not include the container id;
-        mountinfo parsing is used as a fallback.
+      - Delegates to the shared detect_container_id() so the startup log and the
+        /config.json meta block report the same value.
     """
 
-    candidate = os.environ.get("HOSTNAME")
-    if candidate and re.fullmatch(r"[0-9a-f]{12,64}", candidate):
-        return candidate
+    from .servers.webserver.meta_helpers import detect_container_id
 
-    if not os.path.exists("/.dockerenv"):
-        return None
-    try:
-        with open("/proc/self/mountinfo", "r", encoding="utf-8") as f:
-            for line in f:
-                m = re.search(r"/docker/containers/([0-9a-f]{12,64})/", line)
-                if m:
-                    return m.group(1)
-    except (
-        Exception
-    ):  # pragma: nocover - best effort: mountinfo format/access varies by runtime and sandbox
-        logging.getLogger("foghorn.main").debug(
-            "Failed to parse /proc/self/mountinfo", exc_info=True
-        )
-
-    try:
-        with open("/proc/self/cgroup", "r", encoding="utf-8") as f:
-            for line in f:
-                m = re.search(r"docker[/-]([0-9a-f]{12,64})", line)
-                if m:
-                    return m.group(1)
-    except (
-        Exception
-    ):  # pragma: nocover - best effort: cgroup layout differs across container/cgroup versions
-        logging.getLogger("foghorn.main").debug(
-            "Failed to parse /proc/self/cgroup", exc_info=True
-        )
-
-    return None
+    return detect_container_id()
 
 
 def _log_startup_banner(logger: logging.Logger, *, config_path: str) -> None:
@@ -1932,12 +1902,52 @@ def _validate_backend_connections(
     return ok
 
 
+def _build_client_host_provider(
+    plugins_provider: Callable[[], list[BasePlugin]],
+) -> Callable[[str], str | None]:
+    """Brief: Build the query-log client-host resolver used by the collector.
+
+    Inputs:
+      - plugins_provider: Getter returning the live plugin list in pipeline
+        order (refreshed when configuration reloads).
+
+    Outputs:
+      - Callable mapping a client IP to a hostname hint (or None). Only
+        private-range IPs are stamped; the first plugin with a non-empty
+        result wins; each plugin call is exception-isolated.
+    """
+
+    def resolve(client_ip: str) -> str | None:
+        try:
+            addr = ipaddress.ip_address(client_ip)
+        except ValueError:
+            return None
+        if not addr.is_private:
+            return None
+        for plugin in plugins_provider() or []:
+            hook = getattr(plugin, "client_host_for_ip", None)
+            if not callable(hook):
+                continue
+            try:
+                host = hook(client_ip)
+            except Exception:
+                continue
+            if host:
+                text = str(host).strip()
+                if text:
+                    return text
+        return None
+
+    return resolve
+
+
 def _initialize_statistics_subsystem(
     *,
     cfg: dict,
     logging_cfg: dict,
     args: argparse.Namespace,
     logger: logging.Logger,
+    plugins_provider: Callable[[], list[BasePlugin]] | None = None,
 ) -> tuple[StatsCollector | None, StatsReporter | None, BaseStatsStore | None]:
     """Brief: Initialize stats collector/reporter/store from configuration.
 
@@ -1946,6 +1956,8 @@ def _initialize_statistics_subsystem(
       - logging_cfg: Parsed logging configuration mapping.
       - args: Parsed CLI args.
       - logger: Logger for startup diagnostics.
+      - plugins_provider: Optional getter for the live plugin list, used to
+        stamp client hostnames into query-log rows (None disables stamping).
 
     Outputs:
       - tuple[Optional[StatsCollector], Optional[StatsReporter], Optional[BaseStatsStore]]:
@@ -2109,6 +2121,12 @@ def _initialize_statistics_subsystem(
         ignore_subdomains_as_suffix = subdomains_mode == "suffix"
         ignore_single_host = bool(ignore_cfg.get("ignore_single_host", False))
 
+        client_host_provider = (
+            _build_client_host_provider(plugins_provider)
+            if plugins_provider is not None
+            else None
+        )
+
         stats_collector = StatsCollector(
             track_uniques=stats_cfg.get("track_uniques", True),
             include_qtype_breakdown=stats_cfg.get("include_qtype_breakdown", True),
@@ -2129,9 +2147,9 @@ def _initialize_statistics_subsystem(
             include_ignored_in_stats=include_in_stats,
             logging_only=logging_only_effective,
             query_log_only=logging_query_log_only,
-            query_log_sample_rate=query_log_sample_rate,
-            query_log_dedupe_window_seconds=query_log_dedupe_window_seconds,
-            query_log_dedupe_max_entries=query_log_dedupe_max_entries,
+            query_log_sample_rate=query_log_sample_rate,  # type: ignore[arg-type]
+            query_log_dedupe_window_seconds=query_log_dedupe_window_seconds,  # type: ignore[arg-type]
+            query_log_dedupe_max_entries=query_log_dedupe_max_entries,  # type: ignore[arg-type]
             max_unique_clients=int(stats_cfg.get("max_unique_clients", 50000) or 50000),
             max_unique_domains=int(stats_cfg.get("max_unique_domains", 50000) or 50000),
             max_store_clients=int(stats_cfg.get("max_store_clients", 50000) or 50000),
@@ -2142,6 +2160,7 @@ def _initialize_statistics_subsystem(
             max_store_qtype_qnames=int(
                 stats_cfg.get("max_store_qtype_qnames", 50000) or 50000
             ),
+            client_host_provider=client_host_provider,
         )
 
         # Best-effort warm-load of persisted aggregate counters on startup.

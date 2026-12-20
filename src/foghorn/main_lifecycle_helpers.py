@@ -387,7 +387,7 @@ def _teardown_main_process(
     # during shutdown.
     if udp_handle is not None:
         try:
-            udp_handle.stop()  # type: ignore[union-attr]
+            udp_handle.stop()  # type: ignore[attr-defined]
         except Exception:
             logger.exception("Unexpected error while stopping asyncio UDP listener")
 
@@ -421,17 +421,17 @@ def _teardown_main_process(
     # never outlive the main process and do not keep it alive.
     if stats_reporter is not None:
         logger.info("Stopping statistics reporter")
-        stats_reporter.stop()  # type: ignore[union-attr]
+        stats_reporter.stop()  # type: ignore[attr-defined]
 
     if stats_persistence_store is not None:
         logger.info("Closing statistics persistence store")
-        stats_persistence_store.close()  # type: ignore[union-attr]
+        stats_persistence_store.close()  # type: ignore[attr-defined]
     # Stop webserver thread on shutdown. The handle abstraction lets both
     # the FastAPI-based web UI and the threaded admin HTTP server share the
     # same shutdown semantics (is_running/stop).
     if web_handle is not None:
         logger.info("Stopping webserver")
-        web_handle.stop()  # type: ignore[union-attr]
+        web_handle.stop()  # type: ignore[attr-defined]
 
     # Shutdown best-effort background executor so pending refresh/notify
     # tasks do not outlive controlled process termination.
