@@ -37,7 +37,17 @@ from foghorn.plugins.querylog.common import (
     ensure_query_log_columns,
 )
 from foghorn.plugins.querylog.common import normalize_domain as _normalize_domain
-from foghorn.plugins.sql_safety import resolve_query_log_group_column
+from foghorn.plugins.sql_safety import (
+    QueryLogWhereBuilder,
+    build_query_log_aggregate_where,
+    build_query_log_clear_where,
+    build_query_log_select_where,
+    embed_validated_identifier,
+    like_escape,
+    resolve_query_log_group_column,
+    sql_concat,
+    sql_with_where,
+)
 from foghorn.security_limits import (
     MAX_QUERY_LOG_AGG_GROUPED_RESULTS,
     enforce_query_log_aggregate_bucket_limit,
@@ -54,18 +64,6 @@ QUERY_LOG_REQUIRED_COLUMNS: tuple[str, ...] = (
     "client_host",
     "server_id",
 )
-
-
-def _like_escape(value: str) -> str:
-    """Brief: Escape LIKE metacharacters in an operator-supplied pattern fragment.
-
-    Inputs:
-      - value: Raw string fragment to embed in a SQL LIKE pattern.
-
-    Outputs:
-      - str: value with \\ , % , and _ escaped for use with ESCAPE '\\'.
-    """
-    return str(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class SqliteStatsStore(BaseStatsStore):
@@ -783,84 +781,24 @@ class SqliteStatsStore(BaseStatsStore):
         )
         page_i = int(normalized_args["page"])
         page_size_i = int(normalized_args["page_size"])
-        client_ip_s = normalized_args["client_ip"]
-        qtype_s = normalized_args["qtype"]
-        rcode_s = normalized_args["rcode"]
-        status_s = normalized_args["status"]
-        source_s = normalized_args["source"]
-        qname_s = normalized_args["qname"]
-        start_ts_f = normalized_args["start_ts"]
-        end_ts_f = normalized_args["end_ts"]
-        min_latency_f = normalized_args["min_latency_ms"]
-        max_latency_f = normalized_args["max_latency_ms"]
-        ede_code_i = normalized_args["ede_code"]
-        ede_code_invalid = bool(normalized_args["ede_code_invalid"])
-        has_ede_code_filter = bool(normalized_args["has_ede_code_filter"])
 
-        where: List[str] = []
-        params: List[Any] = []
-
-        if client_ip_s:
-            where.append("client_ip = ?")
-            params.append(client_ip_s)
-        if qtype_s:
-            where.append("qtype = ?")
-            params.append(qtype_s)
-        if qname_s:
-            where.append("(name = ? OR name LIKE ?)")
-            params.append(qname_s)
-            params.append(f"%.{qname_s}")
-        if rcode_s:
-            where.append("rcode = ?")
-            params.append(rcode_s)
-        if status_s:
-            where.append("LOWER(COALESCE(status, '')) = ?")
-            params.append(status_s)
-        if source_s:
-            src_esc = _like_escape(source_s)
-            where.append(
-                "(LOWER(result_json) LIKE ? ESCAPE '\\' OR "
-                "LOWER(result_json) LIKE ? ESCAPE '\\')"
-            )
-            params.append(f'%"source":"{src_esc}"%')
-            params.append(f'%"source": "{src_esc}"%')
-        if has_ede_code_filter:
-            if ede_code_invalid:
-                where.append("1 = 0")
-            else:
-                ede_code_txt = str(ede_code_i)
-                where.append(
-                    "("
-                    "LOWER(result_json) LIKE ? OR "
-                    "LOWER(result_json) LIKE ? OR "
-                    "LOWER(result_json) LIKE ? OR "
-                    "LOWER(result_json) LIKE ? OR "
-                    "LOWER(result_json) LIKE ? OR "
-                    "LOWER(result_json) LIKE ?"
-                    ")"
-                )
-                params.append(f'%"ede_code":{ede_code_txt},%')
-                params.append(f'%"ede_code":{ede_code_txt}' + "}%")
-                params.append(f'%"ede_code": {ede_code_txt},%')
-                params.append(f'%"ede_code": {ede_code_txt}' + "}%")
-                params.append(f'%"ede_code":"{ede_code_txt}"%')
-                params.append(f'%"ede_code": "{ede_code_txt}"%')
-        if min_latency_f is not None:
-            # Rows without recorded latency (NULL) never match a bound: SQL
-            # comparisons against NULL are never true.
-            where.append("latency_ms >= ?")
-            params.append(min_latency_f)
-        if max_latency_f is not None:
-            where.append("latency_ms <= ?")
-            params.append(max_latency_f)
-        if start_ts_f is not None:
-            where.append("ts >= ?")
-            params.append(start_ts_f)
-        if end_ts_f is not None:
-            where.append("ts < ?")
-            params.append(end_ts_f)
-
-        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        where_sql, params = build_query_log_select_where(
+            placeholder="?",
+            qname_mode="subdomain",
+            client_ip=normalized_args["client_ip"],
+            qtype=normalized_args["qtype"],
+            qname=normalized_args["qname"],
+            rcode=normalized_args["rcode"],
+            status=normalized_args["status"],
+            source=normalized_args["source"],
+            ede_code=normalized_args["ede_code"],
+            ede_code_invalid=bool(normalized_args["ede_code_invalid"]),
+            has_ede_code_filter=bool(normalized_args["has_ede_code_filter"]),
+            min_latency_ms=normalized_args["min_latency_ms"],
+            max_latency_ms=normalized_args["max_latency_ms"],
+            start_ts=normalized_args["start_ts"],
+            end_ts=normalized_args["end_ts"],
+        )
 
         # Reads should include any queued batched ops.
         if self._batch_writes:
@@ -869,8 +807,9 @@ class SqliteStatsStore(BaseStatsStore):
 
         total = 0
         try:
+            # where_sql from QueryLogWhereBuilder (allowlisted clauses + bound params)
             cur = self._conn.execute(
-                f"SELECT COUNT(1) FROM query_log{where_sql}",  # noqa: S608 - where_sql contains only fixed allowlisted clauses with bound params
+                sql_with_where("SELECT COUNT(1) FROM query_log", where_sql),
                 tuple(params),
             )  # type: ignore[attr-defined]
             row = cur.fetchone()
@@ -886,11 +825,12 @@ class SqliteStatsStore(BaseStatsStore):
         offset = (page_i - 1) * page_size_i
         items: List[Dict[str, Any]] = []
         try:
-            sql = (
-                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, error, first, result_json, latency_ms, client_host, server_id "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
-                f"FROM query_log{where_sql} "
-                "ORDER BY ts DESC, id DESC "
-                "LIMIT ? OFFSET ?"  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+            sql = sql_concat(
+                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, "
+                "error, first, result_json, latency_ms, client_host, server_id "
+                "FROM query_log",
+                where_sql,
+                " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
             )
             cur2 = self._conn.execute(
                 sql, tuple(params + [page_size_i, offset])
@@ -1026,24 +966,16 @@ class SqliteStatsStore(BaseStatsStore):
         if qname is not None:
             qname_s = _normalize_domain(qname)
 
-        where: List[str] = ["ts >= ?", "ts < ?"]
-        params: List[Any] = [start_f, end_f]
-
-        if client_ip_s:
-            where.append("client_ip = ?")
-            params.append(client_ip_s)
-        if qtype_s:
-            where.append("qtype = ?")
-            params.append(qtype_s)
-        if qname_s:
-            where.append("(name = ? OR name LIKE ?)")
-            params.append(qname_s)
-            params.append(f"%.{qname_s}")
-        if rcode_s:
-            where.append("rcode = ?")
-            params.append(rcode_s)
-
-        where_sql = " WHERE " + " AND ".join(where)
+        where_sql, params = build_query_log_aggregate_where(
+            placeholder="?",
+            qname_mode="subdomain",
+            start_ts=start_f,
+            end_ts=end_f,
+            client_ip=client_ip_s or None,
+            qtype=qtype_s or None,
+            qname=qname_s,
+            rcode=rcode_s or None,
+        )
 
         group_col, group_label = resolve_query_log_group_column(group_by)
 
@@ -1062,14 +994,13 @@ class SqliteStatsStore(BaseStatsStore):
         ] = {}
         try:
             if group_col:
-                sql = (
-                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, "  # noqa: S608 - group_col and where_sql are allowlisted
-                    f"{group_col} AS group_value, "
-                    "COUNT(1) AS c "
-                    f"FROM query_log{where_sql} "
-                    "GROUP BY bucket, group_value "
-                    "ORDER BY bucket ASC "
-                    "LIMIT ?"  # noqa: S608 - group_col and where_sql are allowlisted
+                # where_sql/group_col from QueryLogWhereBuilder + identifier allowlist
+                sql = sql_concat(
+                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, ",
+                    embed_validated_identifier("", group_col, " AS group_value, "),
+                    "COUNT(1) AS c FROM query_log",
+                    where_sql,
+                    " GROUP BY bucket, group_value ORDER BY bucket ASC LIMIT ?",
                 )
                 cur = self._conn.execute(
                     sql,
@@ -1100,12 +1031,12 @@ class SqliteStatsStore(BaseStatsStore):
                         )
                     )
             else:
-                sql = (
-                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, COUNT(1) AS c, "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                sql = sql_concat(
+                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, COUNT(1) AS c, "
                     "AVG(latency_ms) AS avg_latency_ms, MAX(latency_ms) AS max_latency_ms "
-                    f"FROM query_log{where_sql} "
-                    "GROUP BY bucket "
-                    "ORDER BY bucket ASC"  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                    "FROM query_log",
+                    where_sql,
+                    " GROUP BY bucket ORDER BY bucket ASC",
                 )
                 cur = self._conn.execute(
                     sql, tuple([start_f, interval_i] + params)
@@ -1138,21 +1069,20 @@ class SqliteStatsStore(BaseStatsStore):
                 # nearest-rank value (rank ceil(p * n)) server-side. NULL-latency
                 # rows never participate; buckets without samples stay absent.
                 try:
-                    pct_sql = (
+                    pct_sql = sql_concat(
                         "SELECT bucket, "
-                        "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
-                        "MIN(CASE WHEN rn * 10 >= n * 9 THEN latency_ms END) AS p90_ms, "  # noqa: S608
-                        "MIN(CASE WHEN rn * 100 >= n * 99 THEN latency_ms END) AS p99_ms "  # noqa: S608
+                        "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "
+                        "MIN(CASE WHEN rn * 10 >= n * 9 THEN latency_ms END) AS p90_ms, "
+                        "MIN(CASE WHEN rn * 100 >= n * 99 THEN latency_ms END) AS p99_ms "
                         "FROM ("
                         "SELECT b.bucket AS bucket, b.latency_ms AS latency_ms, "
                         "ROW_NUMBER() OVER (PARTITION BY b.bucket ORDER BY b.latency_ms) AS rn, "
                         "COUNT(*) OVER (PARTITION BY b.bucket) AS n "
                         "FROM ("
                         "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, latency_ms "
-                        f"FROM query_log{where_sql} AND latency_ms IS NOT NULL"  # noqa: S608
-                        ") AS b"
-                        ") "
-                        "GROUP BY bucket"
+                        "FROM query_log",
+                        where_sql,
+                        " AND latency_ms IS NOT NULL" ") AS b" ") " "GROUP BY bucket",
                     )
                     pct_cur = self._conn.execute(
                         pct_sql,
@@ -1312,7 +1242,7 @@ class SqliteStatsStore(BaseStatsStore):
         name_s = str(plugin_name).strip().lower()
         if not name_s:
             return empty
-        name_esc = _like_escape(name_s)
+        name_esc = like_escape(name_s)
         attrib = (
             "("
             "LOWER(result_json) LIKE ? ESCAPE '\\' OR "
@@ -1422,23 +1352,22 @@ class SqliteStatsStore(BaseStatsStore):
             limit_i = max(1, min(int(limit), 100))
         except (TypeError, ValueError):
             limit_i = 25
-        placeholders = ", ".join(["?"] * len(BLOCKED_QUERY_STATUSES))
-        where = [f"LOWER(COALESCE(status, '')) IN ({placeholders})"]
-        params: List[Any] = list(BLOCKED_QUERY_STATUSES)
+        wb = QueryLogWhereBuilder("?")
+        wb.add_status_in(BLOCKED_QUERY_STATUSES)
         if start_ts is not None:
-            where.append("ts >= ?")
-            params.append(float(start_ts))
+            wb.add("ts_ge", float(start_ts))
         if end_ts is not None:
-            where.append("ts < ?")
-            params.append(float(end_ts))
+            wb.add("ts_lt", float(end_ts))
+        where_sql, params = wb.as_pair()
         try:
             # Reads should include any queued batched ops.
             self._flush_pending_writes_if_needed()
             cur = self._conn.execute(
-                "SELECT name, COUNT(*) FROM query_log WHERE "
-                + " AND ".join(where)
-                + " "
-                "GROUP BY name ORDER BY 2 DESC, name ASC LIMIT ?",
+                sql_concat(
+                    "SELECT name, COUNT(*) FROM query_log",
+                    where_sql,
+                    " GROUP BY name ORDER BY 2 DESC, name ASC LIMIT ?",
+                ),
                 params + [limit_i],
             )
             items = [{"name": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
@@ -1470,23 +1399,23 @@ class SqliteStatsStore(BaseStatsStore):
             limit_i = max(1, min(int(limit), 100))
         except (TypeError, ValueError):
             limit_i = 25
-        where = ["latency_ms IS NOT NULL"]
-        params: List[Any] = []
+        wb = QueryLogWhereBuilder("?")
+        wb.add("latency_ms_not_null")
         if start_ts is not None:
-            where.append("ts >= ?")
-            params.append(float(start_ts))
+            wb.add("ts_ge", float(start_ts))
         if end_ts is not None:
-            where.append("ts < ?")
-            params.append(float(end_ts))
+            wb.add("ts_lt", float(end_ts))
+        where_sql, params = wb.as_pair()
         try:
             # Reads should include any queued batched ops.
             self._flush_pending_writes_if_needed()
             cur = self._conn.execute(
-                "SELECT ts, name, qtype, client_ip, rcode, status, "
-                "server_id, latency_ms FROM query_log WHERE "
-                + " AND ".join(where)
-                + " "
-                "ORDER BY latency_ms DESC, ts DESC LIMIT ?",
+                sql_concat(
+                    "SELECT ts, name, qtype, client_ip, rcode, status, "
+                    "server_id, latency_ms FROM query_log",
+                    where_sql,
+                    " ORDER BY latency_ms DESC, ts DESC LIMIT ?",
+                ),
                 params + [limit_i],
             )
             items = [
@@ -1709,37 +1638,20 @@ class SqliteStatsStore(BaseStatsStore):
             raw,
             qname_normalizer=_normalize_domain,
         )
-        where: List[str] = []
-        params: List[Any] = []
-        if "before_ts" in normalized:
-            where.append("ts < ?")
-            params.append(float(normalized["before_ts"]))
-        if "client_ip" in normalized:
-            where.append("client_ip = ?")
-            params.append(normalized["client_ip"])
-        if "qname" in normalized:
-            qname = str(normalized["qname"])
-            where.append("(name = ? OR name LIKE ?)")
-            params.extend([qname, f"%.{qname}"])
-        if "qtype" in normalized:
-            where.append("qtype = ?")
-            params.append(normalized["qtype"])
-        if "rcode" in normalized:
-            where.append("rcode = ?")
-            params.append(normalized["rcode"])
-        if "status" in normalized:
-            where.append("LOWER(COALESCE(status, '')) = ?")
-            params.append(normalized["status"])
-
-        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        where_sql, params = build_query_log_clear_where(
+            normalized,
+            placeholder="?",
+            qname_mode="subdomain",
+        )
 
         if self._batch_writes:
             with self._lock:
                 self._flush_locked()
 
         try:
+            # where_sql from QueryLogWhereBuilder (allowlisted clauses + bound params)
             cur = self._conn.execute(
-                f"SELECT COUNT(1) FROM query_log{where_sql}",  # noqa: S608 - where_sql contains only fixed allowlisted clauses with bound params
+                sql_with_where("SELECT COUNT(1) FROM query_log", where_sql),
                 tuple(params),
             )
             row = cur.fetchone()
@@ -1752,7 +1664,7 @@ class SqliteStatsStore(BaseStatsStore):
             try:
                 with self._conn:
                     cur_del = self._conn.execute(
-                        f"DELETE FROM query_log{where_sql}",  # noqa: S608 - where_sql contains only fixed allowlisted clauses with bound params
+                        sql_with_where("DELETE FROM query_log", where_sql),
                         tuple(params),
                     )
                 deleted = int(getattr(cur_del, "rowcount", 0) or 0)

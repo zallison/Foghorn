@@ -37,7 +37,14 @@ from foghorn.plugins.querylog.common import (
     ensure_query_log_columns,
 )
 from foghorn.plugins.sql_safety import (
+    QueryLogWhereBuilder,
+    build_query_log_aggregate_where,
+    build_query_log_clear_where,
+    build_query_log_select_where,
+    embed_validated_identifier,
     resolve_query_log_group_column,
+    sql_concat,
+    sql_with_where,
     validate_sql_placeholder,
 )
 from foghorn.security_limits import (
@@ -1116,35 +1123,17 @@ class MySqlStatsStore(BaseStatsStore):
             raw,
             qname_normalizer=dns_names.normalize_name,
         )
-        where: List[str] = []
-        params: List[Any] = []
-        ph = self._placeholder
-        if "before_ts" in normalized:
-            where.append(f"ts < {ph}")
-            params.append(float(normalized["before_ts"]))
-        if "client_ip" in normalized:
-            where.append(f"client_ip = {ph}")
-            params.append(normalized["client_ip"])
-        if "qname" in normalized:
-            qname = str(normalized["qname"])
-            where.append(f"(name = {ph} OR name LIKE {ph})")
-            params.extend([qname, f"%.{qname}"])
-        if "qtype" in normalized:
-            where.append(f"qtype = {ph}")
-            params.append(normalized["qtype"])
-        if "rcode" in normalized:
-            where.append(f"rcode = {ph}")
-            params.append(normalized["rcode"])
-        if "status" in normalized:
-            where.append(f"LOWER(COALESCE(status, '')) = {ph}")
-            params.append(normalized["status"])
-
-        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        where_sql, params = build_query_log_clear_where(
+            normalized,
+            placeholder=self._placeholder,
+            qname_mode="subdomain",
+        )
 
         self._flush_pending_writes()
         cur = self._conn.cursor()
+        # where_sql from QueryLogWhereBuilder (allowlisted clauses + bound params)
         cur.execute(
-            f"SELECT COUNT(1) FROM query_log{where_sql}",  # noqa: S608 - where_sql contains only fixed allowlisted clauses with bound params
+            sql_with_where("SELECT COUNT(1) FROM query_log", where_sql),
             tuple(params),
         )
         row = cur.fetchone()
@@ -1154,7 +1143,7 @@ class MySqlStatsStore(BaseStatsStore):
         if not dry_run and matched > 0:
             cur_del = self._conn.cursor()
             cur_del.execute(
-                f"DELETE FROM query_log{where_sql}",  # noqa: S608 - where_sql contains only fixed allowlisted clauses with bound params
+                sql_with_where("DELETE FROM query_log", where_sql),
                 tuple(params),
             )
             self._conn.commit()
@@ -1226,95 +1215,29 @@ class MySqlStatsStore(BaseStatsStore):
         page_i = int(normalized_args["page"])
         page_size_i = int(normalized_args["page_size"])
 
-        where: List[str] = []
-        params: List[Any] = []
-        client_ip_s = normalized_args["client_ip"]
-        qtype_s = normalized_args["qtype"]
-        qname_s = normalized_args["qname"]
-        rcode_s = normalized_args["rcode"]
-        status_s = normalized_args["status"]
-        source_s = normalized_args["source"]
-        start_ts_f = normalized_args["start_ts"]
-        end_ts_f = normalized_args["end_ts"]
-        min_latency_f = normalized_args["min_latency_ms"]
-        max_latency_f = normalized_args["max_latency_ms"]
-        ede_code_i = normalized_args["ede_code"]
-        ede_code_invalid = bool(normalized_args["ede_code_invalid"])
-        has_ede_code_filter = bool(normalized_args["has_ede_code_filter"])
-
-        if client_ip_s:
-            where.append(f"client_ip = {self._placeholder}")
-            params.append(client_ip_s)
-        if qtype_s:
-            where.append(f"qtype = {self._placeholder}")
-            params.append(qtype_s)
-        if qname_s:
-            where.append(f"name = {self._placeholder}")
-            params.append(qname_s)
-        if rcode_s:
-            where.append(f"rcode = {self._placeholder}")
-            params.append(rcode_s)
-        if status_s:
-            where.append(f"LOWER(COALESCE(status, '')) = {self._placeholder}")
-            params.append(status_s)
-        if source_s:
-            # Escape LIKE metacharacters so operator filters match literally.
-            src_esc = (
-                str(source_s)
-                .replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
-            )
-            ph = self._placeholder
-            where.append(
-                f"(LOWER(result_json) LIKE {ph} ESCAPE '\\' OR "
-                f"LOWER(result_json) LIKE {ph} ESCAPE '\\')"
-            )
-            params.append(f'%"source":"{src_esc}"%')
-            params.append(f'%"source": "{src_esc}"%')
-        if has_ede_code_filter:
-            if ede_code_invalid:
-                where.append("1 = 0")
-            else:
-                ede_code_txt = str(ede_code_i)
-                ph = self._placeholder
-                where.append(
-                    "("
-                    f"LOWER(result_json) LIKE {ph} OR "
-                    f"LOWER(result_json) LIKE {ph} OR "
-                    f"LOWER(result_json) LIKE {ph} OR "
-                    f"LOWER(result_json) LIKE {ph} OR "
-                    f"LOWER(result_json) LIKE {ph} OR "
-                    f"LOWER(result_json) LIKE {ph}"
-                    ")"
-                )
-                params.append(f'%"ede_code":{ede_code_txt},%')
-                params.append(f'%"ede_code":{ede_code_txt}' + "}%")
-                params.append(f'%"ede_code": {ede_code_txt},%')
-                params.append(f'%"ede_code": {ede_code_txt}' + "}%")
-                params.append(f'%"ede_code":"{ede_code_txt}"%')
-                params.append(f'%"ede_code": "{ede_code_txt}"%')
-        if min_latency_f is not None:
-            # Rows without recorded latency (NULL) never match a bound: SQL
-            # comparisons against NULL are never true.
-            where.append(f"latency_ms >= {self._placeholder}")
-            params.append(min_latency_f)
-        if max_latency_f is not None:
-            where.append(f"latency_ms <= {self._placeholder}")
-            params.append(max_latency_f)
-        if start_ts_f is not None:
-            where.append(f"ts >= {self._placeholder}")
-            params.append(start_ts_f)
-        if end_ts_f is not None:
-            where.append(f"ts < {self._placeholder}")
-            params.append(end_ts_f)
-
-        where_sql = " WHERE " + " AND ".join(where) if where else ""
+        where_sql, params = build_query_log_select_where(
+            placeholder=self._placeholder,
+            qname_mode="exact",
+            client_ip=normalized_args["client_ip"],
+            qtype=normalized_args["qtype"],
+            qname=normalized_args["qname"],
+            rcode=normalized_args["rcode"],
+            status=normalized_args["status"],
+            source=normalized_args["source"],
+            ede_code=normalized_args["ede_code"],
+            ede_code_invalid=bool(normalized_args["ede_code_invalid"]),
+            has_ede_code_filter=bool(normalized_args["has_ede_code_filter"]),
+            min_latency_ms=normalized_args["min_latency_ms"],
+            max_latency_ms=normalized_args["max_latency_ms"],
+            start_ts=normalized_args["start_ts"],
+            end_ts=normalized_args["end_ts"],
+        )
 
         self._flush_pending_writes()
         cur = self._conn.cursor()
+        # where_sql from QueryLogWhereBuilder (allowlisted clauses + bound params)
         cur.execute(
-            f"SELECT COUNT(1) FROM query_log{where_sql}",  # noqa: S608 - where_sql contains only fixed allowlisted clauses with bound params
+            sql_with_where("SELECT COUNT(1) FROM query_log", where_sql),
             tuple(params),
         )
         row = cur.fetchone()
@@ -1322,11 +1245,15 @@ class MySqlStatsStore(BaseStatsStore):
 
         offset = (page_i - 1) * page_size_i
         ph = self._placeholder
-        sql = (
-            "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, "  # noqa: S608 - where_sql clauses and placeholder token are validated
+        sql = sql_concat(
+            "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, "
             "error, first, result_json, latency_ms, server_id "
-            f"FROM query_log{where_sql} "
-            f"ORDER BY ts DESC, id DESC LIMIT {ph} OFFSET {ph}"  # noqa: S608 - where_sql clauses and placeholder token are validated
+            "FROM query_log",
+            where_sql,
+            " ORDER BY ts DESC, id DESC LIMIT ",
+            ph,
+            " OFFSET ",
+            ph,
         )
         cur2 = self._conn.cursor()
         cur2.execute(sql, tuple(params + [page_size_i, offset]))
@@ -1434,26 +1361,21 @@ class MySqlStatsStore(BaseStatsStore):
                 "items": [],
             }
 
-        where: List[str] = [
-            f"ts >= {self._placeholder}",
-            f"ts < {self._placeholder}",
-        ]
-        params: List[Any] = [start_f, end_f]
+        client_ip_s = client_ip.strip() if client_ip else None
+        qtype_s = qtype.strip().upper() if qtype else None
+        rcode_s = rcode.strip().upper() if rcode else None
+        qname_s = dns_names.normalize_name(qname) if qname else None
 
-        if client_ip:
-            where.append(f"client_ip = {self._placeholder}")
-            params.append(client_ip.strip())
-        if qtype:
-            where.append(f"qtype = {self._placeholder}")
-            params.append(qtype.strip().upper())
-        if qname:
-            where.append(f"name = {self._placeholder}")
-            params.append(dns_names.normalize_name(qname))
-        if rcode:
-            where.append(f"rcode = {self._placeholder}")
-            params.append(rcode.strip().upper())
-
-        where_sql = " WHERE " + " AND ".join(where)
+        where_sql, params = build_query_log_aggregate_where(
+            placeholder=self._placeholder,
+            qname_mode="exact",
+            start_ts=start_f,
+            end_ts=end_f,
+            client_ip=client_ip_s or None,
+            qtype=qtype_s or None,
+            qname=qname_s,
+            rcode=rcode_s or None,
+        )
 
         group_col, group_label = resolve_query_log_group_column(group_by)
 
@@ -1469,11 +1391,20 @@ class MySqlStatsStore(BaseStatsStore):
         ] = {}
         if group_col:
             ph = self._placeholder
-            sql = (
-                f"SELECT FLOOR((ts - {ph}) / {ph}) AS bucket, "  # noqa: S608 - group_col and where_sql are allowlisted; placeholder token validated
-                f"{group_col} AS group_value, COUNT(1) AS c "
-                f"FROM query_log{where_sql} "
-                f"GROUP BY bucket, group_value ORDER BY bucket ASC LIMIT {ph}"  # noqa: S608 - group_col and where_sql are allowlisted; placeholder token validated
+            # where_sql/group_col from QueryLogWhereBuilder + identifier allowlist
+            sql = sql_concat(
+                "SELECT FLOOR((ts - ",
+                ph,
+                ") / ",
+                ph,
+                ") AS bucket, ",
+                embed_validated_identifier(
+                    "", group_col, " AS group_value, COUNT(1) AS c "
+                ),
+                "FROM query_log",
+                where_sql,
+                " GROUP BY bucket, group_value ORDER BY bucket ASC LIMIT ",
+                ph,
             )
             cur.execute(
                 sql,
@@ -1494,11 +1425,16 @@ class MySqlStatsStore(BaseStatsStore):
                 )
         else:
             ph = self._placeholder
-            sql = (
-                f"SELECT FLOOR((ts - {ph}) / {ph}) AS bucket, COUNT(1) AS c, "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+            sql = sql_concat(
+                "SELECT FLOOR((ts - ",
+                ph,
+                ") / ",
+                ph,
+                ") AS bucket, COUNT(1) AS c, "
                 "AVG(latency_ms) AS avg_latency_ms, MAX(latency_ms) AS max_latency_ms "
-                f"FROM query_log{where_sql} "
-                "GROUP BY bucket ORDER BY bucket ASC"  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                "FROM query_log",
+                where_sql,
+                " GROUP BY bucket ORDER BY bucket ASC",
             )
             cur.execute(sql, tuple([start_f, interval_i] + params))
             for bucket, c, avg_ms, max_ms in cur:
@@ -1531,10 +1467,16 @@ class MySqlStatsStore(BaseStatsStore):
             # throughput chart then reports zero for every later bucket).
             try:
                 cap_i = int(MAX_QUERY_LOG_LATENCY_SAMPLES)
-                pct_sql = (
-                    f"SELECT FLOOR((ts - {ph}) / {ph}) AS bucket, latency_ms "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
-                    f"FROM query_log{where_sql} AND latency_ms IS NOT NULL "
-                    f"ORDER BY bucket ASC, latency_ms ASC LIMIT {ph}"
+                pct_sql = sql_concat(
+                    "SELECT FLOOR((ts - ",
+                    ph,
+                    ") / ",
+                    ph,
+                    ") AS bucket, latency_ms FROM query_log",
+                    where_sql,
+                    " AND latency_ms IS NOT NULL "
+                    "ORDER BY bucket ASC, latency_ms ASC LIMIT ",
+                    ph,
                 )
                 pct_cur = self._conn.cursor()
                 pct_cur.execute(
@@ -1812,23 +1754,22 @@ class MySqlStatsStore(BaseStatsStore):
         except (TypeError, ValueError):
             limit_i = 25
         ph = self._placeholder
-        placeholders = ", ".join([ph] * len(BLOCKED_QUERY_STATUSES))
-        where = [f"LOWER(COALESCE(status, '')) IN ({placeholders})"]
-        params: List[Any] = list(BLOCKED_QUERY_STATUSES)
+        wb = QueryLogWhereBuilder(ph)
+        wb.add_status_in(BLOCKED_QUERY_STATUSES)
         if start_ts is not None:
-            where.append(f"ts >= {ph}")
-            params.append(float(start_ts))
+            wb.add("ts_ge", float(start_ts))
         if end_ts is not None:
-            where.append(f"ts < {ph}")
-            params.append(float(end_ts))
+            wb.add("ts_lt", float(end_ts))
+        where_sql, params = wb.as_pair()
         try:
             # Reads should include any queued batched ops.
             self._flush_pending_writes()
             cur = self._conn.cursor()
-            sql = (
-                "SELECT name, COUNT(1) AS c FROM query_log WHERE "  # noqa: S608 - fixed clauses with bound params
-                + " AND ".join(where)
-                + f" GROUP BY name ORDER BY c DESC, name ASC LIMIT {ph}"  # noqa: S608 - placeholder token validated
+            sql = sql_concat(
+                "SELECT name, COUNT(1) AS c FROM query_log",
+                where_sql,
+                " GROUP BY name ORDER BY c DESC, name ASC LIMIT ",
+                ph,
             )
             cur.execute(sql, tuple(params + [limit_i]))
             items = [{"name": str(r[0]), "count": int(r[1])} for r in cur]
@@ -1861,23 +1802,23 @@ class MySqlStatsStore(BaseStatsStore):
         except (TypeError, ValueError):
             limit_i = 25
         ph = self._placeholder
-        where = ["latency_ms IS NOT NULL"]
-        params: List[Any] = []
+        wb = QueryLogWhereBuilder(ph)
+        wb.add("latency_ms_not_null")
         if start_ts is not None:
-            where.append(f"ts >= {ph}")
-            params.append(float(start_ts))
+            wb.add("ts_ge", float(start_ts))
         if end_ts is not None:
-            where.append(f"ts < {ph}")
-            params.append(float(end_ts))
+            wb.add("ts_lt", float(end_ts))
+        where_sql, params = wb.as_pair()
         try:
             # Reads should include any queued batched ops.
             self._flush_pending_writes()
             cur = self._conn.cursor()
-            sql = (
-                "SELECT ts, name, qtype, client_ip, rcode, status, "  # noqa: S608 - fixed clauses with bound params
-                "server_id, latency_ms FROM query_log WHERE "
-                + " AND ".join(where)
-                + f" ORDER BY latency_ms DESC, ts DESC LIMIT {ph}"  # noqa: S608 - placeholder token validated
+            sql = sql_concat(
+                "SELECT ts, name, qtype, client_ip, rcode, status, "
+                "server_id, latency_ms FROM query_log",
+                where_sql,
+                " ORDER BY latency_ms DESC, ts DESC LIMIT ",
+                ph,
             )
             cur.execute(sql, tuple(params + [limit_i]))
             items: List[Dict[str, Any]] = []

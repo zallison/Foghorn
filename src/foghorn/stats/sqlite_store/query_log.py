@@ -4,6 +4,15 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from foghorn.plugins.sql_safety import (
+    build_query_log_aggregate_where,
+    build_query_log_select_where,
+    embed_validated_identifier,
+    like_escape,
+    resolve_query_log_group_column,
+    sql_concat,
+    sql_with_where,
+)
 from foghorn.security_limits import (
     MAX_QUERY_LOG_AGG_GROUPED_RESULTS,
     enforce_query_log_aggregate_bucket_limit,
@@ -11,18 +20,6 @@ from foghorn.security_limits import (
 from foghorn.utils import dns_names
 
 logger = logging.getLogger("foghorn.stats")
-
-
-def _like_escape(value: str) -> str:
-    """Brief: Escape LIKE metacharacters in an operator-supplied pattern fragment.
-
-    Inputs:
-      - value: Raw string fragment to embed in a SQL LIKE pattern.
-
-    Outputs:
-      - str: value with \\ , % , and _ escaped for use with ESCAPE '\\'.
-    """
-    return str(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _latency_bound(value: Any) -> Optional[float]:
@@ -127,10 +124,20 @@ class _QueryLogUtils:
             page_size_i = 1000
 
         client_ip_s = str(client_ip).strip() if client_ip is not None else None
+        if client_ip_s == "":
+            client_ip_s = None
         qtype_s = str(qtype).strip().upper() if qtype is not None else None
+        if qtype_s == "":
+            qtype_s = None
         rcode_s = str(rcode).strip().upper() if rcode is not None else None
+        if rcode_s == "":
+            rcode_s = None
         status_s = str(status).strip().lower() if status is not None else None
+        if status_s == "":
+            status_s = None
         source_s = str(source).strip().lower() if source is not None else None
+        if source_s == "":
+            source_s = None
         ede_code_s = str(ede_code).strip() if ede_code is not None else None
         min_latency_f = _latency_bound(min_latency_ms)
         max_latency_f = _latency_bound(max_latency_ms)
@@ -138,79 +145,35 @@ class _QueryLogUtils:
         if qname is not None:
             qname_s = dns_names.normalize_name(qname)
 
-        where: List[str] = []
-        params: List[Any] = []
-
-        if client_ip_s:
-            where.append("client_ip = ?")
-            params.append(client_ip_s)
-        if qtype_s:
-            where.append("qtype = ?")
-            params.append(qtype_s)
-        if qname_s:
-            where.append("(name = ? OR name LIKE ? ESCAPE '\\')")
-            params.append(qname_s)
-            params.append(f"%.{_like_escape(qname_s)}")
-        if rcode_s:
-            where.append("rcode = ?")
-            params.append(rcode_s)
-        if status_s:
-            where.append("LOWER(COALESCE(status, '')) = ?")
-            params.append(status_s)
-        if source_s:
-            # result_json is stored as text; avoid JSON extension requirements by
-            # matching compact and spaced key/value forms.
-            src_esc = _like_escape(source_s)
-            where.append(
-                "(LOWER(result_json) LIKE ? ESCAPE '\\' OR LOWER(result_json) LIKE ? ESCAPE '\\')"
-            )
-            params.append(f'%"source":"{src_esc}"%')
-            params.append(f'%"source": "{src_esc}"%')
-        if ede_code_s:
+        ede_code_i = None
+        ede_code_invalid = False
+        has_ede_code_filter = bool(ede_code_s)
+        if has_ede_code_filter:
             try:
-                ede_code_i = int(ede_code_s)
+                ede_code_i = int(ede_code_s)  # type: ignore[arg-type]
             except Exception:
-                where.append("1 = 0")
+                ede_code_invalid = True
             else:
                 if ede_code_i < 0:
-                    where.append("1 = 0")
-                else:
-                    # result_json is stored as text; avoid JSON extension
-                    # requirements by matching compact/spaced forms with
-                    # numeric and string-encoded values.
-                    ede_code_txt = str(ede_code_i)
-                    where.append(
-                        "("
-                        "LOWER(result_json) LIKE ? OR "
-                        "LOWER(result_json) LIKE ? OR "
-                        "LOWER(result_json) LIKE ? OR "
-                        "LOWER(result_json) LIKE ? OR "
-                        "LOWER(result_json) LIKE ? OR "
-                        "LOWER(result_json) LIKE ?"
-                        ")"
-                    )
-                    params.append(f'%"ede_code":{ede_code_txt},%')
-                    params.append(f'%"ede_code":{ede_code_txt}' + "}%")
-                    params.append(f'%"ede_code": {ede_code_txt},%')
-                    params.append(f'%"ede_code": {ede_code_txt}' + "}%")
-                    params.append(f'%"ede_code":"{ede_code_txt}"%')
-                    params.append(f'%"ede_code": "{ede_code_txt}"%')
-        if min_latency_f is not None:
-            # Rows without recorded latency (NULL) never match a bound: SQL
-            # comparisons against NULL are never true.
-            where.append("latency_ms >= ?")
-            params.append(min_latency_f)
-        if max_latency_f is not None:
-            where.append("latency_ms <= ?")
-            params.append(max_latency_f)
-        if isinstance(start_ts, (int, float)):
-            where.append("ts >= ?")
-            params.append(float(start_ts))
-        if isinstance(end_ts, (int, float)):
-            where.append("ts < ?")
-            params.append(float(end_ts))
+                    ede_code_invalid = True
 
-        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        where_sql, params = build_query_log_select_where(
+            placeholder="?",
+            qname_mode="subdomain_escaped",
+            client_ip=client_ip_s,
+            qtype=qtype_s,
+            qname=qname_s,
+            rcode=rcode_s,
+            status=status_s,
+            source=source_s,
+            ede_code=ede_code_i,
+            ede_code_invalid=ede_code_invalid,
+            has_ede_code_filter=has_ede_code_filter,
+            min_latency_ms=min_latency_f,
+            max_latency_ms=max_latency_f,
+            start_ts=float(start_ts) if isinstance(start_ts, (int, float)) else None,
+            end_ts=float(end_ts) if isinstance(end_ts, (int, float)) else None,
+        )
 
         # Reads should include any queued batched ops.
         if self._batch_writes:
@@ -220,7 +183,8 @@ class _QueryLogUtils:
         total = 0
         try:
             cur = self._conn.execute(
-                f"SELECT COUNT(1) FROM query_log{where_sql}", tuple(params)
+                sql_with_where("SELECT COUNT(1) FROM query_log", where_sql),
+                tuple(params),
             )
             row = cur.fetchone()
             total = int(row[0]) if row else 0
@@ -233,11 +197,12 @@ class _QueryLogUtils:
         offset = (page_i - 1) * page_size_i
         items: List[Dict[str, Any]] = []
         try:
-            sql = (
-                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, error, first, result_json, latency_ms "
-                f"FROM query_log{where_sql} "
-                "ORDER BY ts DESC, id DESC "
-                "LIMIT ? OFFSET ?"
+            sql = sql_concat(
+                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, "
+                "error, first, result_json, latency_ms "
+                "FROM query_log",
+                where_sql,
+                " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
             )
             cur2 = self._conn.execute(sql, tuple(params + [page_size_i, offset]))
             for (
@@ -371,38 +336,18 @@ class _QueryLogUtils:
         if qname is not None:
             qname_s = dns_names.normalize_name(qname)
 
-        where: List[str] = ["ts >= ?", "ts < ?"]
-        params: List[Any] = [start_f, end_f]
+        where_sql, params = build_query_log_aggregate_where(
+            placeholder="?",
+            qname_mode="subdomain",
+            start_ts=start_f,
+            end_ts=end_f,
+            client_ip=client_ip_s or None,
+            qtype=qtype_s or None,
+            qname=qname_s,
+            rcode=rcode_s or None,
+        )
 
-        if client_ip_s:
-            where.append("client_ip = ?")
-            params.append(client_ip_s)
-        if qtype_s:
-            where.append("qtype = ?")
-            params.append(qtype_s)
-        if qname_s:
-            where.append("(name = ? OR name LIKE ?)")
-            params.append(qname_s)
-            params.append(f"%.{qname_s}")
-        if rcode_s:
-            where.append("rcode = ?")
-            params.append(rcode_s)
-
-        where_sql = " WHERE " + " AND ".join(where)
-
-        group_col = None
-        group_label = None
-        if group_by:
-            gb = str(group_by).strip().lower()
-            mapping = {
-                "client_ip": "client_ip",
-                "qtype": "qtype",
-                "qname": "name",
-                "rcode": "rcode",
-            }
-            if gb in mapping:
-                group_col = mapping[gb]
-                group_label = gb
+        group_col, group_label = resolve_query_log_group_column(group_by)
 
         # Reads should include any queued batched ops.
         if self._batch_writes:
@@ -419,14 +364,12 @@ class _QueryLogUtils:
         ] = {}
         try:
             if group_col:
-                sql = (
-                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, "
-                    f"{group_col} AS group_value, "
-                    "COUNT(1) AS c "
-                    f"FROM query_log{where_sql} "
-                    "GROUP BY bucket, group_value "
-                    "ORDER BY bucket ASC "
-                    "LIMIT ?"
+                sql = sql_concat(
+                    "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, ",
+                    embed_validated_identifier("", group_col, " AS group_value, "),
+                    "COUNT(1) AS c FROM query_log",
+                    where_sql,
+                    " GROUP BY bucket, group_value ORDER BY bucket ASC LIMIT ?",
                 )
                 cur = self._conn.execute(
                     sql,
@@ -453,12 +396,12 @@ class _QueryLogUtils:
                         )
                     )
             else:
-                sql = (
+                sql = sql_concat(
                     "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, COUNT(1) AS c, "
                     "AVG(latency_ms) AS avg_latency_ms, MAX(latency_ms) AS max_latency_ms "
-                    f"FROM query_log{where_sql} "
-                    "GROUP BY bucket "
-                    "ORDER BY bucket ASC"
+                    "FROM query_log",
+                    where_sql,
+                    " GROUP BY bucket ORDER BY bucket ASC",
                 )
                 cur = self._conn.execute(sql, tuple([start_f, interval_i] + params))
                 for bucket, c, avg_ms, max_ms in cur:
@@ -485,7 +428,7 @@ class _QueryLogUtils:
                 # the nearest-rank value (rank ceil(p * n)) server-side.
                 # NULL-latency rows never participate.
                 try:
-                    pct_sql = (
+                    pct_sql = sql_concat(
                         "SELECT bucket, "
                         "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "
                         "MIN(CASE WHEN rn * 10 >= n * 9 THEN latency_ms END) AS p90_ms, "
@@ -496,10 +439,9 @@ class _QueryLogUtils:
                         "COUNT(*) OVER (PARTITION BY b.bucket) AS n "
                         "FROM ("
                         "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, latency_ms "
-                        f"FROM query_log{where_sql} AND latency_ms IS NOT NULL"
-                        ") AS b"
-                        ") "
-                        "GROUP BY bucket"
+                        "FROM query_log",
+                        where_sql,
+                        " AND latency_ms IS NOT NULL" ") AS b" ") " "GROUP BY bucket",
                     )
                     pct_cur = self._conn.execute(
                         pct_sql,
@@ -651,7 +593,7 @@ class _QueryLogUtils:
         name_s = str(plugin_name).strip().lower()
         if not name_s:
             return empty
-        name_esc = _like_escape(name_s)
+        name_esc = like_escape(name_s)
         attrib = (
             "("
             "LOWER(result_json) LIKE ? ESCAPE '\\' OR "
