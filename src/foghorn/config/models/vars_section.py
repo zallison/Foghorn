@@ -59,7 +59,10 @@ VariablesConfig = VarsConfig
 # Field description reused by root model.
 VARS_DESCRIPTION = (
     "Optional mapping of variable names to arbitrary values. "
-    "These are expanded before validation and removed from the runtime config."
+    "These are expanded before validation and removed from the runtime config. "
+    "ALL_CAPS keys participate in ${VAR} interpolation. Values may be secrets "
+    "consumer refs ({id|backend, key} or {secret: {id|backend, key}}) resolved "
+    "from secrets.backends before expansion."
 )
 
 vars_field = Field(

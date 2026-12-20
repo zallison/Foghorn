@@ -313,6 +313,202 @@ def _normalize_upstream_urls_for_validation(cfg: Dict[str, Any]) -> None:
 
 _VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# Keys allowed on a bare secrets consumer ref used as a vars value.
+_SECRET_REF_KEYS = frozenset(
+    {
+        "id",
+        "backend",
+        "store",
+        "key",
+        "secret_key",
+        "secret",
+        "secret_id",
+        "field",  # select username/password/token/... from a multi-field secret
+        "attr",  # alias of field
+        "comment",
+    }
+)
+_SECRET_REF_WRAPPERS = frozenset({"secret", "from_secret", "secret_ref"})
+
+
+def _looks_like_secret_ref(value: Any) -> bool:
+    """Brief: Return True when value is a secrets consumer ref mapping.
+
+    Inputs:
+      - value: Candidate YAML/JSON value from vars.
+
+    Outputs:
+      - bool: True for ``{id|backend, key}`` refs (optional comment) or the
+        wrapper forms ``{secret|from_secret|secret_ref: {id|backend, key}}``.
+
+    Notes:
+      - Deliberately rejects dicts with unrelated keys so ordinary nested
+        vars mappings are not treated as secret refs.
+    """
+
+    if not isinstance(value, dict):
+        return False
+    keys = set(value.keys())
+    for wrap in _SECRET_REF_WRAPPERS:
+        if wrap not in keys:
+            continue
+        inner = value.get(wrap)
+        # Only treat as a wrapper when the nested value is itself a ref mapping.
+        # Bare refs may still carry a string ``secret`` field as the lookup key.
+        if not isinstance(inner, dict):
+            continue
+        # Wrapper may only carry the nested ref plus optional comment/id meta.
+        if keys - {wrap, "comment", "id"}:
+            return False
+        return _looks_like_secret_ref(inner)
+    if not keys or not keys <= _SECRET_REF_KEYS:
+        return False
+    has_key = any(
+        value.get(k) is not None and str(value.get(k)).strip()
+        for k in ("key", "secret_key", "secret", "secret_id")
+    )
+    has_backend = any(
+        value.get(k) is not None and str(value.get(k)).strip()
+        for k in ("id", "backend", "store")
+    )
+    return bool(has_key and has_backend)
+
+
+def _contains_secret_ref(value: Any) -> bool:
+    """Brief: Recursively detect secret refs inside a vars value tree.
+
+    Inputs:
+      - value: Vars value (scalar/list/dict).
+
+    Outputs:
+      - bool: True when any nested node looks like a secret ref.
+    """
+
+    if _looks_like_secret_ref(value):
+        return True
+    if isinstance(value, list):
+        return any(_contains_secret_ref(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_secret_ref(item) for item in value.values())
+    return False
+
+
+def _unwrap_secret_ref(value: dict[str, Any]) -> dict[str, Any]:
+    """Brief: Return the inner ``{id|backend, key}`` mapping from a ref/wrapper.
+
+    Inputs:
+      - value: Dict already known to look like a secret ref.
+
+    Outputs:
+      - dict: Bare consumer ref mapping passed to resolve_secret_string.
+    """
+
+    for wrap in _SECRET_REF_WRAPPERS:
+        inner = value.get(wrap)
+        if isinstance(inner, dict):
+            return inner
+    return value
+
+
+def _resolve_secret_refs_in_obj(value: Any, *, router: Any, path: str) -> Any:
+    """Brief: Replace secret refs in a vars value tree with resolved strings.
+
+    Inputs:
+      - value: Vars value tree.
+      - router: SecretsRouter used for resolution (required when refs present).
+      - path: Dotted path for error messages (for example, "vars.MYSQL_USER").
+
+    Outputs:
+      - value with secret refs replaced by non-empty secret strings.
+
+    Raises:
+      - ValueError: When a secret ref cannot be resolved.
+    """
+
+    if _looks_like_secret_ref(value):
+        assert isinstance(value, dict)
+        ref = _unwrap_secret_ref(value)
+        try:
+            from foghorn.plugins.secrets.resolve import resolve_secret_string
+        except Exception as exc:  # pragma: no cover - package always present
+            raise ValueError(
+                f"{path}: secrets support unavailable while resolving secret ref"
+            ) from exc
+        # Optional field/attr selects which SecretRecord attribute to read
+        # (e.g. username vs password on a type=credentials entry).
+        field_raw = ref.get("field")
+        if field_raw is None:
+            field_raw = ref.get("attr")
+        prefer: tuple[str, ...] | None = None
+        if field_raw is not None and str(field_raw).strip():
+            field_name = str(field_raw).strip().lower()
+            if field_name in {"user"}:
+                field_name = "username"
+            prefer = (field_name,)
+        resolved = (
+            resolve_secret_string(ref, router=router, prefer=prefer)
+            if prefer is not None
+            else resolve_secret_string(ref, router=router)
+        )
+        if resolved is None or not str(resolved).strip():
+            raise ValueError(
+                f"{path}: could not resolve secret ref {ref!r} "
+                f"(missing backend/key or empty secret)"
+            )
+        return str(resolved)
+    if isinstance(value, list):
+        return [
+            _resolve_secret_refs_in_obj(item, router=router, path=f"{path}[{idx}]")
+            for idx, item in enumerate(value)
+        ]
+    if isinstance(value, dict):
+        return {
+            k: _resolve_secret_refs_in_obj(v, router=router, path=f"{path}.{k}")
+            for k, v in value.items()
+        }
+    return value
+
+
+def _bootstrap_secrets_router_for_vars(
+    cfg: Dict[str, Any],
+    *,
+    plain_variables: Dict[str, Any],
+    expand_obj,
+) -> Any:
+    """Brief: Load secrets backends for vars secret-ref resolution.
+
+    Inputs:
+      - cfg: Full config mapping (reads cfg['secrets'] only).
+      - plain_variables: Vars mapping with secret-ref values omitted so secrets
+        backends can still use ${ENV}-style plain vars for their own config.
+      - expand_obj: Closure that expands ${VAR} using the active variables map.
+
+    Outputs:
+      - SecretsRouter or None when no secrets backends are configured.
+
+    Notes:
+      - Expands a deep copy of the secrets section using plain_variables only.
+      - Does not install the process-wide active router; callers pass the
+        returned router explicitly to resolve_secret_string and should close it.
+      - secrets.backends must not depend on vars whose values are secret refs.
+    """
+
+    secrets_raw = cfg.get("secrets")
+    if not isinstance(secrets_raw, dict):
+        return None
+
+    # Expand secrets with plain vars only. expand_obj closes over `variables`;
+    # temporarily swap in plain_variables for this bootstrap pass.
+    expanded_secrets = expand_obj(copy.deepcopy(secrets_raw), {})
+    try:
+        from foghorn.plugins.secrets import load_secrets_router
+    except Exception as exc:  # pragma: no cover - package always present
+        raise ValueError(
+            f"vars secret refs require secrets backends, but secrets support "
+            f"failed to import: {exc}"
+        ) from exc
+    return load_secrets_router(expanded_secrets)
+
 
 def _normalize_variables_for_validation(
     cfg: Dict[str, Any],
@@ -329,6 +525,9 @@ def _normalize_variables_for_validation(
 
     Behavior:
       - Reads cfg['variables'] / cfg['vars'] (a mapping of key -> YAML value).
+      - Resolves secrets consumer refs used as vars values (``{id|backend, key}``
+        or ``{secret: {id|backend, key}}``) by bootstrapping secrets.backends
+        first (secrets config may still use plain ${ENV} vars).
       - Replaces `${KEY}` occurrences inside strings.
       - If a string value is exactly `$KEY` or `${KEY}`, the value is replaced
         with the variable's underlying YAML value (list/dict/int/etc.), but only
@@ -343,6 +542,7 @@ def _normalize_variables_for_validation(
       - Variable substitution is applied across the entire config (excluding the
         `variables` group). Keys are not substituted, only values.
       - Cycles in variables are detected and will raise ValueError.
+      - secrets.backends must not depend on vars that are themselves secret refs.
     """
 
     variables = cfg.get("vars")
@@ -466,6 +666,68 @@ def _normalize_variables_for_validation(
         if isinstance(obj, dict):
             return {k: _expand_obj(v, stack) for k, v in obj.items()}
         return obj
+
+    # Phase 1: when ALL_CAPS interpolation vars include secret refs, bootstrap
+    # secrets.backends (expanded with plain vars only) and materialize those
+    # refs to strings before the normal ${VAR} expansion pass.
+    #
+    # Lowercase vars keys are YAML-anchor helpers only (for example tls_cert
+    # secret-ref mappings for cert_secret consumers) and are left unresolved so
+    # structured consumers still receive {id|backend, key} refs.
+    def _is_interpolation_key(name: object) -> bool:
+        return (
+            isinstance(name, str)
+            and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name))
+            and name.upper() == name
+        )
+
+    secret_ref_keys = [
+        str(k)
+        for k, v in variables.items()
+        if _is_interpolation_key(k) and _contains_secret_ref(v)
+    ]
+    bootstrap_router = None
+    if secret_ref_keys:
+        plain_variables = {
+            k: v
+            for k, v in variables.items()
+            if not (_is_interpolation_key(k) and _contains_secret_ref(v))
+        }
+        # Point expand_obj at plain vars while bootstrapping secrets.
+        saved_variables = dict(variables)
+        variables.clear()
+        variables.update(plain_variables)
+        try:
+            bootstrap_router = _bootstrap_secrets_router_for_vars(
+                cfg,
+                plain_variables=plain_variables,
+                expand_obj=_expand_obj,
+            )
+        finally:
+            variables.clear()
+            variables.update(saved_variables)
+            resolved.clear()
+
+        if bootstrap_router is None:
+            raise ValueError(
+                "config.vars contains secret refs but no secrets.backends are "
+                "configured (or none loaded successfully)"
+            )
+        try:
+            for key in secret_ref_keys:
+                variables[key] = _resolve_secret_refs_in_obj(
+                    variables[key],
+                    router=bootstrap_router,
+                    path=f"vars.{key}",
+                )
+        finally:
+            try:
+                bootstrap_router.close_all()
+            except Exception:
+                logger.debug(
+                    "Failed closing bootstrap secrets router after vars resolution",
+                    exc_info=True,
+                )
 
     # Resolve all variables first (so missing references are caught early).
     for k in list(variables.keys()):
