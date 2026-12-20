@@ -37,7 +37,13 @@ The Makefile defines a few key variables that control where things are written:
   PEM-encoded version of the CA certificate, suitable for installing as a trust anchor.
 
 - `CNAME` (default: system hostname)
-  Common Name for the server certificate. You typically override this on the command line, e.g. `CNAME=server` or `CNAME=myservice.local`.
+  Common Name for the server certificate. You typically override this on the command line, e.g. `CNAME=server` or `CNAME=myservice.local`. A certificate carries only one CN.
+
+- `SAN_EXTRA` (default: empty)
+  Extra Subject Alternative Name (SAN) entries, space-separated. Bare names become `DNS:` entries; prefix IP addresses with `IP:` — e.g. `SAN_EXTRA="alt.example.com dns2.example.com IP:127.0.0.1"`. Modern TLS clients validate SAN and ignore CN, so list every extra name the certificate must be valid for here.
+
+- `SAN` (computed from `CNAME` + `SAN_EXTRA`)
+  The full `subjectAltName` value written into the certificate, e.g. `DNS:server,DNS:alt.example.com,IP:127.0.0.1`. Inspect it with `make var-print-SAN` or `make vars-print-all`.
 
 - `SERVER` (default: `${KEYDIR}/foghorn_${CNAME}`)
   Base filename used for the server key, CSR, certificate, and PEM.
@@ -110,7 +116,7 @@ These variables are wired into the targets described below.
 - Depends on `ssl-key-dir` and `${SERVER}.crt`.
 - To produce `${SERVER}.crt`, it runs the following chain:
   1. Generate a server private key `${SERVER}.key` if needed.
-  2. Generate a certificate signing request `${SERVER}.csr` using that key and `CNAME` as the Common Name.
+  2. Generate a certificate signing request `${SERVER}.csr` using that key, `CNAME` as the Common Name, and the computed `SAN` list as the subjectAltName.
   3. Sign the CSR with the CA key and certificate to produce `${SERVER}.crt`.
 
 Concretely, the steps are:
@@ -120,15 +126,15 @@ Concretely, the steps are:
 	 - `openssl genrsa -out ${SERVER}.key 2048`
 
 2. **Certificate Signing Request (CSR):**
-   - Create a CSR using the server key:
-	 - `openssl req -new -key ${SERVER}.key -out ${SERVER}.csr -subj "/O=Foghorn/CN=${CNAME}"`
+   - Create a CSR using the server key, with `CNAME` as the Common Name and the SAN entries:
+	 - `openssl req -new -key ${SERVER}.key -out ${SERVER}.csr -subj "/O=Foghorn/CN=${CNAME}" -addext "subjectAltName = ${SAN}"`
 
 3. **Server certificate:**
-   - Sign the CSR with the CA certificate and key:
-	 - `openssl x509 -req -in ${SERVER}.csr -CA ${CA_CERT} -CAkey ${CA_KEY} -CAcreateserial -out ${SERVER}.crt -days 365 -sha256`
+   - Sign the CSR with the CA certificate and key (`-copy_extensions copy` carries the CSR's subjectAltName into the certificate):
+	 - `openssl x509 -req -in ${SERVER}.csr -CA ${CA_CERT} -CAkey ${CA_KEY} -CAcreateserial -out ${SERVER}.crt -days 365 -sha256 -copy_extensions copy`
 
 **Key characteristics:**
-- Binds the server certificate to the Common Name you pass via `CNAME`.
+- Binds the server certificate to the Common Name you pass via `CNAME`, plus a `subjectAltName` (SAN) extension listing `CNAME` and any `SAN_EXTRA` names — DNS names (`DNS:`) and IP addresses (`IP:`). Clients that validate SAN (browsers, curl, Go, Python) accept any of these names.
 - Issues a **1-year** certificate (`-days 365`).
 - Uses SHA-256 for the signature.
 
@@ -242,3 +248,19 @@ make ssl-clean-keys
 ```
 
 and then repeat the quick-start or manual flow.
+
+### 3. Certificate covering multiple names (SAN)
+
+A certificate can only carry one Common Name; additional names go into the Subject Alternative Name (SAN). Pass them space-separated via `SAN_EXTRA` — bare names become `DNS:` entries, and prefix IP addresses with `IP:`:
+
+```bash
+make ssl-cert-pem CNAME=foghorn.example.com SAN_EXTRA="foghorn-alt.example.com dns2.example.com IP:127.0.0.1"
+```
+
+The issued certificate lists all of them under SAN, so clients accept any of the names. Verify with:
+
+```bash
+openssl x509 -in ./keys/foghorn_foghorn.example.com.crt -text -noout | grep -A1 "Alternative Name"
+```
+
+If you change the names later, delete the old server files first (`rm ./keys/foghorn_<oldname>.*`) — make only rebuilds missing or stale files.

@@ -179,6 +179,8 @@ The SSL-related targets use:
 
 - `KEYDIR` (default: `./keys`) – where CA/server keys and certs live.
 - `CNAME` – Common Name for the server certificate (defaults to `hostname`).
+- `SAN_EXTRA` – extra SAN names, space-separated; bare names become `DNS:` entries, prefix IPs with `IP:` (e.g. `SAN_EXTRA="alt.example.com IP:127.0.0.1"`).
+- `SAN` – computed `subjectAltName` value: `CNAME` plus `SAN_EXTRA` (inspect via `make var-print-SAN` or `make vars-print-all`).
 - `CA_KEY`, `CA_CERT`, `CA_PEM` – paths for the CA key/cert/PEM.
 - `SERVER`, `SERVER_PEM` – base path and PEM for the server certificate and key.
 
@@ -299,7 +301,7 @@ These targets help you create a simple CA and server certificate for local use.
   - Produces a PEM-encoded CA certificate (trust anchor).
 - `ssl-cert`
   - Depends on: `ssl-key-dir`, `${SERVER}.crt`
-  - Creates a key and certificate for the server (CN=`${CNAME}`).
+  - Creates a key and certificate for the server (CN=`${CNAME}`, plus SAN=`${SAN}` built from `CNAME` + `SAN_EXTRA` — DNS names and `IP:` addresses).
 - `ssl-cert-pem`
   - Depends on: `ssl-cert`, `$(SERVER_PEM)`
   - Produces a combined server PEM containing both certificate and key.

@@ -32,15 +32,26 @@ TCPPORT ?= ${LISTEN_PORT}
 ######
 # Common Name, aka server name
 CNAME ?= $(shell hostname)
+# Extra subjectAltName names, space-separated. Bare names become DNS: entries;
+# prefix IPs with "IP:" (e.g. SAN_EXTRA="alt.example.com dns2.example.com IP:127.0.0.1")
+SAN_EXTRA ?=
 # Where to store keys
 KEYDIR ?=  ./keys
+# Prefix for generated server key/cert names: $(KEY_PREFIX)_<cname>
+# (CA file locations below are separate variables, not prefixed by this)
+KEY_PREFIX ?= foghorn
 # CA Locations
 CA_KEY ?=  ${KEYDIR}/foghorn_ca.key
 CA_CERT ?= ${KEYDIR}/foghorn_ca.crt
 CA_PEM ?=  ${KEYDIR}/foghorn_ca.pem
 # Server keys for CNAME
-SERVER :=  ${KEYDIR}/foghorn_${CNAME}
+SERVER :=  ${KEYDIR}/$(KEY_PREFIX)_${CNAME}
 SERVER_PEM ?= ${SERVER}.pem
+# subjectAltName value: CNAME first, then SAN_EXTRA; bare names become DNS: entries
+empty :=
+space := $(empty) $(empty)
+comma := ,
+SAN := $(subst $(space),$(comma),$(foreach e,$(CNAME) $(SAN_EXTRA),$(if $(findstring :,$(e)),$(e),DNS:$(e))))
 
 ## :Python:
 #########
@@ -81,7 +92,7 @@ vars-docker: vars-header-Docker var-print-PREFIX var-print-TAG var-print-CONTAIN
 
 # Variables for openssl
 .PHONY: vars-ssl
-vars-ssl: vars-header-SSL var-print-CNAME var-print-KEYDIR var-print-CA_KEY var-print-CA_CERT var-print-CA_PEM var-print-SERVER var-print-SERVER_PEM
+vars-ssl: vars-header-SSL var-print-CNAME var-print-SAN_EXTRA var-print-SAN var-print-KEYDIR var-print-KEY_PREFIX var-print-CA_KEY var-print-CA_CERT var-print-CA_PEM var-print-SERVER var-print-SERVER_PEM
 	@echo
 
 # Variables for Python
@@ -244,11 +255,11 @@ $(CA_KEY): ssl-key-dir
 # :ssl:Server: Generate ${SERVER} key, CSR, and sign with CA
 ${SERVER}.crt: ${SERVER}.csr | $(CA_CERT)
 	@echo "== Generating ${SERVER}.crt"
-	openssl x509 -req -in ${SERVER}.csr -CA $(CA_CERT) -CAkey $(CA_KEY) -CAcreateserial -out ${SERVER}.crt -days 365 -sha256
+	openssl x509 -req -in ${SERVER}.csr -CA $(CA_CERT) -CAkey $(CA_KEY) -CAcreateserial -out ${SERVER}.crt -days 365 -sha256 -copy_extensions copy
 
 ${SERVER}.csr: ${SERVER}.key
-	@echo "== Generating ${SERVER}.csr"
-	openssl req -new -key ${SERVER}.key -out ${SERVER}.csr -subj "/O=Foghorn/CN=${CNAME}"
+	@echo "== Generating ${SERVER}.csr (CN=${CNAME}, SAN=${SAN})"
+	openssl req -new -key ${SERVER}.key -out ${SERVER}.csr -subj "/O=Foghorn/CN=${CNAME}" -addext "subjectAltName = ${SAN}"
 
 ${SERVER}.key: ${CA_CERT}
 	@echo "== Generating ${SERVER}.key"
@@ -375,7 +386,7 @@ help:
 	@echo "OpenSSL CA and signed certs:"
 	@echo "  ssl-ca           - Generate only the CA key and certificate under ${KEYDIR} (.crt)"
 	@echo "  ssl-ca-pem       - Generate a PEM-encoded CA certificate ${CA_PEM} for use as a trust anchor"
-	@echo "  ssl-cert         - Generate a CA and server certificate/key pair under ${KEYDIR} for CN=${CNAME} (.crt/.key)"
+	@echo "  ssl-cert         - Generate a CA and server certificate/key pair under ${KEYDIR} for CN=${CNAME} with SAN=${SAN} (.crt/.key; add names via SAN_EXTRA=\"name1 name2 IP:1.2.3.4\"; server keys are ${KEY_PREFIX}_<cname>, set KEY_PREFIX= to rename)"
 	@echo "  ssl-cert-pem     - Generate a combined server PEM (${SERVER_PEM}) containing cert + key"
 	@echo "  ssl-clean-keys   - Remove generated CA and server key/cert files from ${KEYDIR}"
 
