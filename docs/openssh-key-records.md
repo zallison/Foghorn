@@ -25,7 +25,6 @@ This will print one or more SSHFP records, depending on which host key algorithm
 
 ```text
 example.com IN SSHFP 1 1 <fingerprint>
-example.com IN SSHFP 2 1 <fingerprint>
 example.com IN SSHFP 4 2 <fingerprint>
 ```
 
@@ -38,7 +37,7 @@ Each SSHFP record has the form:
 Where:
 
 - `<name>`: the hostname (e.g., `example.com`)
-- `<algorithm>`: numeric code for the key algorithm (e.g., 1 = RSA, 2 = DSA, 3 = ECDSA, 4 = Ed25519, etc.)
+- `<algorithm>`: numeric code for the key algorithm (e.g., 1 = RSA, 3 = ECDSA, 4 = Ed25519, etc.; DSA/2 is obsolete and not used by Foghorn)
 - `<fp_type>`: fingerprint type (1 = SHA-1, 2 = SHA-256)
 - `<fingerprint>`: the hex-encoded fingerprint
 

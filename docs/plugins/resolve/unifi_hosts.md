@@ -107,6 +107,10 @@ console each reload. For independent consoles you want merged in DNS, configure
   unless `publish_mac` provides a usable alias.
 - When `suffix` is set, only suffixed names are published (same as DockerHosts /
   ProxmoxHosts).
+- `targets.domains` scopes **forward** names (A/AAAA/TXT). Reverse PTR owners
+  (`in-addr.arpa` / `ip6.arpa`) never match a forward suffix such as
+  `dhcp.example`; Foghorn still answers PTR from the reverse map when the IP
+  was published (listener/client IP filters still apply).
 - Official client list is **connected only**; offline fixed-IP hosts do not
   appear.
 - Integration overview objects expose a single `ipAddress` field; A vs AAAA is
