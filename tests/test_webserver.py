@@ -2101,6 +2101,95 @@ def test_static_www_serves_files_and_blocks_traversal(monkeypatch, tmp_path) -> 
     assert resp_missing.status_code == 404
 
 
+def test_static_www_serves_multipage_admin_ui_assets(tmp_path) -> None:
+    """Brief: FastAPI static routes serve multi-page admin UI assets.
+
+    Inputs:
+      - Temporary www_root with representative multi-page files
+        (config.html, js/app.js, styles.css, tokens.css, assets/favicon.ico).
+
+    Outputs:
+      - Each asset is served with HTTP 200 and an appropriate content-type.
+      - /config.html is static HTML and does not collide with the /config API.
+    """
+
+    import os
+
+    www_root = tmp_path / "html"
+    (www_root / "js").mkdir(parents=True)
+    (www_root / "assets").mkdir()
+    (www_root / "index.html").write_text(
+        "<!doctype html><title>Dashboard</title>", encoding="utf-8"
+    )
+    (www_root / "config.html").write_text(
+        '<!doctype html><body data-page="config">config</body>', encoding="utf-8"
+    )
+    (www_root / "styles.css").write_text("body{color:#fff}", encoding="utf-8")
+    (www_root / "tokens.css").write_text(":root{--x:1}", encoding="utf-8")
+    (www_root / "js" / "app.js").write_text("window.FOG=1;", encoding="utf-8")
+    (www_root / "assets" / "favicon.ico").write_bytes(b"\x00\x00\x01\x00")
+
+    app = create_app(
+        stats=None,
+        config={
+            "server": {
+                "http": {"enabled": True, "enable_api": True, "auth": {"mode": "none"}}
+            }
+        },
+        log_buffer=RingBuffer(),
+    )
+    app.state.www_root = os.fspath(www_root)
+    client = TestClient(app)
+
+    cases = [
+        ("/config.html", "text/html", 'data-page="config"'),
+        ("/styles.css", "text/css", "body{color:#fff}"),
+        ("/tokens.css", "text/css", ":root{--x:1}"),
+        ("/js/app.js", "javascript", "window.FOG=1;"),
+        ("/assets/favicon.ico", "image/", None),
+    ]
+    for path, ctype_substr, body_substr in cases:
+        resp = client.get(path)
+        assert resp.status_code == 200, path
+        assert ctype_substr in resp.headers.get("content-type", ""), path
+        if body_substr is not None:
+            assert body_substr in resp.text
+
+
+def test_resolve_www_file_and_guess_static_content_type(tmp_path) -> None:
+    """Brief: Static helpers resolve safe paths and guess multi-page MIME types.
+
+    Inputs:
+      - Temporary www_root with one file and traversal candidates.
+
+    Outputs:
+      - resolve_www_file returns contained files only.
+      - guess_static_content_type returns charset for textual UI assets.
+    """
+
+    import os
+
+    from foghorn.servers.webserver.http_helpers import (
+        guess_static_content_type,
+        resolve_www_file,
+    )
+
+    www_root = tmp_path / "html"
+    www_root.mkdir()
+    target = www_root / "config.html"
+    target.write_text("<html></html>", encoding="utf-8")
+
+    resolved = resolve_www_file(os.fspath(www_root), "config.html")
+    assert resolved == os.fspath(target.resolve())
+    assert resolve_www_file(os.fspath(www_root), "../config.html") is None
+    assert resolve_www_file(os.fspath(www_root), "") is None
+    assert resolve_www_file(os.fspath(www_root), "missing.html") is None
+
+    assert guess_static_content_type("app.js").startswith("text/javascript")
+    assert "charset=utf-8" in guess_static_content_type("styles.css")
+    assert guess_static_content_type("mark.png").startswith("image/png")
+
+
 def test_config_raw_endpoint_reads_from_disk(tmp_path) -> None:
     """Brief: /config/raw must return the raw YAML config body.
 

@@ -6,11 +6,13 @@ from typing import Any, Dict
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
+from .http_helpers import guess_static_content_type, resolve_www_file
+
 
 def _register_static_routes(
     app: FastAPI, web_cfg: Dict[str, Any], www_root: str, auth_dep: Any
 ) -> None:
-    """Register index and static-file routes.
+    """Register index and static-file routes for the multi-page admin UI.
 
     Inputs:
       - app: FastAPI application instance.
@@ -21,6 +23,13 @@ def _register_static_routes(
 
     Outputs:
       - None (routes are registered on the app).
+
+    Notes:
+      - Serves ``/`` and ``/index.html`` from ``index.html`` when enabled.
+      - Catch-all ``/{path:path}`` serves multi-page UI assets under www_root
+        (``*.html``, ``js/``, ``assets/``, ``styles.css``, ``tokens.css``, etc.).
+      - API routes registered earlier take precedence over the catch-all, so
+        ``/config`` remains the YAML API while ``/config.html`` is static.
     """
 
     index_enabled = bool(web_cfg.get("index", True))
@@ -31,7 +40,7 @@ def _register_static_routes(
         """Serve html/index.html for root and index when enabled.
 
         Inputs: none
-        Outputs: HTMLResponse when enabled and index.html exists; otherwise 404.
+        Outputs: FileResponse when enabled and index.html exists; otherwise 404.
         """
 
         if not index_enabled:
@@ -47,14 +56,18 @@ def _register_static_routes(
                 status_code=404,
                 detail="index not found",
             )
-        return FileResponse(index_path)
+        return FileResponse(
+            index_path,
+            media_type=guess_static_content_type(index_path),
+        )
 
     @app.get("/{path:path}")
     async def static_www(path: str) -> Any:
         """Serve files from the project-level html/ directory when they exist.
 
         Inputs:
-          - path: Requested path segment (e.g., "logo.png" or "css/app.css").
+          - path: Requested path segment (e.g., ``config.html``, ``js/app.js``,
+            ``assets/favicon.ico``, ``styles.css``).
 
         Outputs:
           - FileResponse when the file exists under html/, otherwise 404.
@@ -64,13 +77,11 @@ def _register_static_routes(
             raise HTTPException(status_code=404, detail="not found")
 
         www_root_local = getattr(app.state, "www_root", www_root)
-        root_abs = os.path.abspath(www_root_local)
-        candidate = os.path.abspath(os.path.join(root_abs, path))
-
-        # Simple path traversal protection: require candidate under html root.
-        if not candidate.startswith(root_abs + os.sep):
-            raise HTTPException(status_code=404, detail="not found")
-        if not os.path.isfile(candidate):
+        candidate = resolve_www_file(www_root_local, path)
+        if candidate is None:
             raise HTTPException(status_code=404, detail="not found")
 
-        return FileResponse(candidate)
+        return FileResponse(
+            candidate,
+            media_type=guess_static_content_type(candidate),
+        )

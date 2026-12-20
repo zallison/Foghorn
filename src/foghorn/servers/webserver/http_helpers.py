@@ -5,6 +5,7 @@ import binascii
 import hmac
 import json
 import logging
+import mimetypes
 import os
 import secrets
 import signal
@@ -19,6 +20,33 @@ from fastapi import HTTPException, Request, status
 from .stats_helpers import _utc_now_iso
 
 logger = logging.getLogger("foghorn.webserver")
+
+# Multi-page admin UI asset extensions and content-type fallbacks.
+_STATIC_CONTENT_TYPE_BY_EXT: dict[str, str] = {
+    ".css": "text/css",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".ico": "image/x-icon",
+    ".js": "text/javascript",
+    ".json": "application/json",
+    ".map": "application/json",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+_STATIC_TEXTUAL_MIME_TYPES: frozenset[str] = frozenset(
+    {
+        "application/javascript",
+        "application/json",
+        "image/svg+xml",
+        "text/css",
+        "text/html",
+        "text/javascript",
+        "text/plain",
+    }
+)
 
 
 def _json_safe(value: Any) -> Any:
@@ -98,6 +126,65 @@ def resolve_www_root(config: dict[str, Any] | None = None) -> str:
         pkg_root = here.parent.parent
     pkg_html = pkg_root / "html"
     return str(pkg_html.resolve())
+
+
+def resolve_www_file(www_root: str, rel_path: str) -> str | None:
+    """Brief: Resolve a path under www_root to an existing file, safely.
+
+    Inputs:
+      - www_root: Absolute or relative static root directory.
+      - rel_path: Request path relative to www_root (leading '/' optional).
+
+    Outputs:
+      - Absolute filesystem path when the candidate is a regular file under
+        www_root; None when missing, not a file, or outside www_root.
+
+    Notes:
+      - Rejects empty paths and path-traversal attempts via abspath containment.
+      - Used by FastAPI and threaded static handlers for the multi-page admin UI
+        (html/, js/, assets/, css).
+    """
+
+    if not isinstance(rel_path, str):
+        return None
+    rel = rel_path.lstrip("/")
+    if not rel:
+        return None
+
+    root_abs = os.path.abspath(str(www_root or ""))
+    candidate = os.path.abspath(os.path.join(root_abs, rel))
+    if not candidate.startswith(root_abs + os.sep):
+        return None
+    if not os.path.isfile(candidate):
+        return None
+    return candidate
+
+
+def guess_static_content_type(path: str) -> str:
+    """Brief: Guess a Content-Type for a static admin UI asset path.
+
+    Inputs:
+      - path: Filesystem path or filename (extension drives the type).
+
+    Outputs:
+      - Content-Type string; textual types include ``charset=utf-8``.
+
+    Notes:
+      - Prefers ``mimetypes.guess_type``, then extension fallbacks for common
+        multi-page UI assets (``.js``, ``.css``, ``.html``, images, fonts).
+    """
+
+    content_type, _encoding = mimetypes.guess_type(str(path or ""))
+    if not content_type:
+        ext = os.path.splitext(str(path or ""))[1].lower()
+        content_type = _STATIC_CONTENT_TYPE_BY_EXT.get(ext, "application/octet-stream")
+
+    base = content_type.split(";", 1)[0].strip().lower()
+    if base.startswith("text/") or base in _STATIC_TEXTUAL_MIME_TYPES:
+        if "charset=" not in content_type.lower():
+            return f"{base}; charset=utf-8"
+        return content_type
+    return content_type
 
 
 _AUTO_TOKEN_ALPHABET = string.ascii_letters + string.digits

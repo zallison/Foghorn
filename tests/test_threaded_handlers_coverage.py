@@ -137,6 +137,61 @@ def _multipart_file_body(
     return head + payload + tail
 
 
+def test_threaded_static_multipage_ui_when_api_disabled(tmp_path: Path) -> None:
+    """Brief: Threaded server serves multi-page UI even when enable_api is false.
+
+    Inputs:
+      - Temporary www_root with config.html/js/css and server.http.enable_api=false.
+
+    Outputs:
+      - /config.html and /js/app.js return 200 (not blocked by /config prefix).
+      - Unknown API paths still 404.
+    """
+
+    import os
+
+    www_root = tmp_path / "html"
+    (www_root / "js").mkdir(parents=True)
+    (www_root / "config.html").write_text(
+        '<!doctype html><body data-page="config">config page</body>',
+        encoding="utf-8",
+    )
+    (www_root / "js" / "app.js").write_text("window.FOG=1;", encoding="utf-8")
+    (www_root / "index.html").write_text("<html>index</html>", encoding="utf-8")
+
+    cfg = {
+        "server": {
+            "http": {
+                "enabled": True,
+                "enable_api": False,
+                "index": True,
+                "auth": {"mode": "none"},
+                "www_root": os.fspath(www_root),
+            }
+        }
+    }
+
+    st_cfg, hdrs_cfg, body_cfg = _one_shot_http_request(
+        method="GET", path="/config.html", config=cfg
+    )
+    assert st_cfg == 200
+    assert b"config page" in body_cfg
+    assert "text/html" in hdrs_cfg.get("content-type", "")
+
+    st_js, hdrs_js, body_js = _one_shot_http_request(
+        method="GET", path="/js/app.js", config=cfg
+    )
+    assert st_js == 200
+    assert body_js == b"window.FOG=1;"
+    assert "javascript" in hdrs_js.get("content-type", "")
+
+    st_api, _h, body_api = _one_shot_http_request(
+        method="GET", path="/api/v1/stats", config=cfg
+    )
+    assert st_api == 404
+    assert body_api == b"not found"
+
+
 def test_threaded_query_param_helpers_defensive_branches() -> None:
     """Brief: Exercise defensive parsing branches for query-param helper methods.
 

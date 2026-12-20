@@ -10,7 +10,6 @@ from __future__ import annotations
 import http.server
 import json
 import logging
-import mimetypes
 import os
 import shutil
 import signal
@@ -43,6 +42,8 @@ from .http_helpers import (
     _evaluate_web_auth,
     _json_safe,
     _schedule_process_signal,
+    guess_static_content_type,
+    resolve_www_file,
     resolve_www_root,
 )
 from .rate_limit_helpers import _collect_rate_limit_stats
@@ -140,7 +141,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
     Outputs:
       - Serves /health, /stats, /stats/reset, /traffic, /config, /logs,
-        virtual / and /index.html, and static files from html/ when present.
+        virtual / and /index.html, and multi-page static UI assets from html/
+        (``*.html``, ``js/``, ``assets/``, CSS) when present.
     """
 
     HTTP_GET_MAP_STATIC: ClassVar[dict[str, str]] = {
@@ -3154,20 +3156,15 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         """Brief: Attempt to serve a static file from html/ for the given path.
 
         Inputs:
-          - path: Request path (e.g., "/logo.png" or "/css/app.css").
+          - path: Request path (e.g., "/config.html", "/js/app.js",
+            "/assets/favicon.ico", "/styles.css").
 
         Outputs:
           - bool: True if a response was sent, False if no matching file exists.
         """
 
-        # Normalize and guard against path traversal
-        rel = path.lstrip("/")
-        root = self._www_root()
-        root_abs = os.path.abspath(root)
-        candidate = os.path.abspath(os.path.join(root_abs, rel))
-        if not candidate.startswith(root_abs + os.sep):
-            return False
-        if not os.path.isfile(candidate):
+        candidate = resolve_www_file(self._www_root(), path)
+        if candidate is None:
             return False
 
         try:
@@ -3180,9 +3177,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_text(500, "failed to read static file")
             return True
 
-        content_type, _ = mimetypes.guess_type(candidate)
-        if not content_type:
-            content_type = "application/octet-stream"
+        content_type = guess_static_content_type(candidate)
 
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -4135,29 +4130,21 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         enable_admin = bool(web_cfg.get("enable_admin", False))
 
         if not enable_api:
-            # Keep a minimal surface when the admin API is disabled.
-            # - Allow / and /index.html (static UI)
-            # - Allow /docs and /openapi.json only when separately enabled
-            # - Block all other known API endpoints (both /api/v1/* and short aliases)
-            blocked_prefixes = (
-                "/api/v1/",
-                "/config",
-                "/stats",
-                "/traffic",
-                "/health",
-                "/about",
-                "/ready",
-                "/logs",
-                "/query_log",
-                "/reload",
-                "/restart",
-            )
-            if path.startswith(blocked_prefixes):
-                # /openapi.json and /docs are handled below and may still be enabled
-                # even when the API is disabled.
-                if path not in {"/openapi.json", "/docs", "/docs/oauth2-redirect"}:
-                    self._send_text(404, "not found")
-                    return
+            # Minimal surface when the admin API is disabled:
+            # - / and /index.html via the index handler
+            # - multi-page UI static assets under www_root (config.html, js/, ...)
+            # - /docs and /openapi.json only when separately enabled
+            # Do not use startswith("/config")-style blocks: that wrongly 404s
+            # static pages like /config.html and /config-schema.json.
+            if path in {"/openapi.json", "/docs", "/docs/oauth2-redirect"}:
+                pass  # fall through to optional docs/schema handlers below
+            elif path in {"/", "/index.html"}:
+                return self._handle_index()
+            elif self._try_serve_www(path):
+                return
+            else:
+                self._send_text(404, "not found")
+                return
         elif not enable_admin and _is_control_plane_path(path):
             self._send_text(404, "not found")
             return
