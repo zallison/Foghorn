@@ -20,8 +20,13 @@
 			color: #4169e1;
 		}
 	</style>
-	<!-- Ajv JSON Schema validator for client-side config checks -->
-	<script src="https://cdn.jsdelivr.net/npm/ajv@8.12.0/dist/ajv7.min.js"></script>
+	<!-- Ajv JSON Schema validator for client-side config checks. Ajv 8 ships no
+	     classic-script build, so load the ES module and expose the constructor on
+	     window.Ajv; the main script resolves it lazily at validation time. -->
+	<script type="module">
+		import Ajv from 'https://cdn.jsdelivr.net/npm/ajv@8.12.0/+esm';
+		window.Ajv = Ajv;
+	</script>
 	<!-- js-yaml for parsing YAML config in the browser -->
 	<script src="https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js"></script>
 	<script>
@@ -392,8 +397,11 @@
 			// Client-side JSON Schema validation (Ajv from CDN). We prefer window.ajv7.Ajv
 			// when available, falling back to window.Ajv when present. When Ajv is
 			// missing, validation becomes a no-op and server-side validation still
-			// enforces correctness on save/startup.
-			var AjvCtor = (window.ajv7 && window.ajv7.Ajv) || window.Ajv || null;
+			// enforces correctness on save/startup. Resolved lazily because the Ajv
+			// ES module finishes loading after this classic script runs.
+			function getConfigAjvCtor() {
+				return (window.ajv7 && window.ajv7.Ajv) || window.Ajv || null;
+			}
 			var configSchemaValidator = null;
 
 			var STATS_TOOLTIPS = {
@@ -687,7 +695,8 @@
 			}
 
 			function ensureConfigValidator() {
-				if (!AjvCtor) {
+				var ajvCtor = getConfigAjvCtor();
+				if (!ajvCtor) {
 					// Ajv not available; skip client-side schema validation.
 					return Promise.resolve(null);
 				}
@@ -702,7 +711,7 @@
 						return resp.json();
 					})
 					.then(function (schema) {
-						var ajv = new AjvCtor({ allErrors: true, strict: false, allowUnionTypes: true });
+						var ajv = new ajvCtor({ allErrors: true, strict: false, allowUnionTypes: true });
 						configSchemaValidator = ajv.compile(schema);
 						return configSchemaValidator;
 					});

@@ -65,6 +65,7 @@ a:visited {
 
 .fh-header-main {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 1.5rem;
 }
@@ -813,6 +814,11 @@ td:hover .fh-query-log-filter-add,
     color: #166534;
 }
 
+:root[data-theme='light'] .fh-messages-error {
+    /* Darken error text for readability on the light theme background. */
+    color: #991b1b;
+}
+
 .fh-messages-info {
     color: var(--fg-muted);
 }
@@ -844,6 +850,12 @@ td:hover .fh-query-log-filter-add,
     font-size: 0.85rem;
 }
 
+:root[data-theme='light'] .fh-textarea {
+    background: #e5e7eb;
+    color: #111827;
+    border-color: #9ca3af;
+}
+
 .fh-warning {
     margin-bottom: 0.75rem;
     font-size: 0.8rem;
@@ -870,5 +882,10 @@ td:hover .fh-query-log-filter-add,
 
     .fh-header-inner {
         align-items: flex-start;
+    }
+
+    /* Keep the logo small enough that the header fits narrow viewports. */
+    .fh-logo {
+        max-height: 96px;
     }
 }
