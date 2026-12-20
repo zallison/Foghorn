@@ -278,47 +278,6 @@ def test_config_schema_error_branch(monkeypatch) -> None:
     assert resp.json()["detail"] == "schema unreadable"
 
 
-def test_config_diagram_png_branches(monkeypatch, tmp_path) -> None:
-    """Brief: Diagram PNG endpoints cover FileResponse and missing-path errors.
-
-    Inputs:
-      - monkeypatch: build_config_diagram_png_result fakes per variant.
-      - tmp_path: Fixture dir with a real PNG file.
-
-    Outputs:
-      - None; asserts image/png success and 500 when the path is unavailable.
-    """
-
-    png = tmp_path / "diagram.png"
-    png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
-
-    monkeypatch.setattr(
-        routes_core._endpoint_services,
-        "build_config_diagram_png_result",
-        lambda **_kwargs: (200, {}, str(png), None, None),
-    )
-    client = TestClient(_config_app())
-    resp = client.get("/api/v1/config/diagram.png")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("image/png")
-
-    monkeypatch.setattr(
-        routes_core._endpoint_services,
-        "build_config_diagram_png_result",
-        lambda **_kwargs: (200, {}, None, None, None),
-    )
-    client2 = TestClient(_config_app())
-    resp2 = client2.get("/api/v1/config/diagram.png")
-    assert resp2.status_code == 500
-    assert resp2.json()["detail"] == "config diagram path unavailable"
-
-    # Dark variant with a missing path.
-    client3 = TestClient(_config_app())
-    resp3 = client3.get("/api/v1/config/diagram-dark.png")
-    assert resp3.status_code == 500
-    assert resp3.json()["detail"] == "config diagram path unavailable"
-
-
 def test_admin_json_body_branches(monkeypatch) -> None:
     """Brief: _read_admin_json_body enforces size limits and JSON shape.
 

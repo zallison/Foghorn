@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import sys as _sys
 from datetime import UTC, datetime, timezone
@@ -11,14 +10,12 @@ from typing import Annotated, Any, Dict, Optional
 from fastapi import (
     Depends,
     FastAPI,
-    File,
     HTTPException,
     Query,
     Request,
-    UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from ...security_limits import (
     MAX_ADMIN_JSON_BODY_BYTES,
@@ -27,10 +24,6 @@ from ...security_limits import (
     read_async_body_with_limit,
 )
 from ...stats import StatsCollector
-from ...utils.config_diagram import (
-    generate_dot_text_from_config_path,
-    stale_diagram_warning,
-)
 from pydantic import ValidationError
 
 from . import admin_logic as _admin_logic
@@ -186,229 +179,6 @@ def _register_config_routes(
                 detail=str(error_detail or "failed to read config schema"),
             )
         return payload
-
-    @app.get("/api/v1/config/diagram.png", dependencies=[Depends(auth_dep)])
-    @app.get(
-        "/config/diagram.png",
-        dependencies=[Depends(auth_dep)],
-        include_in_schema=False,
-    )
-    async def get_config_diagram_png(meta: int | None = None):
-        """Serve the config diagram PNG (when available).
-
-        Inputs:
-          - meta: When truthy, do not return the PNG body; instead return an empty
-            200 response with metadata headers.
-
-        Outputs:
-          - FileResponse (image/png) when the PNG exists and meta is not set.
-          - PlainTextResponse (empty) when meta is set, with:
-              - X-Foghorn-Exists: '1' or '0'
-              - X-Foghorn-Warning (optional): staleness warning.
-        """
-
-        meta_only = bool(meta)
-        status_code, headers, png_path, error_detail, next_attempted_sig = (
-            _endpoint_services.build_config_diagram_png_result(
-                config_path=getattr(app.state, "config_path", None),
-                attempted_signature=getattr(
-                    app.state, "_config_diagram_build_attempt_sig", None
-                ),
-                candidate_paths_fn=(
-                    _endpoint_services.diagram_png_candidate_paths_for_config
-                ),
-                refresh_stale=True,
-                meta_only=meta_only,
-                stat_fn=os.stat,
-                stale_warning_fn=stale_diagram_warning,
-            )
-        )
-        if next_attempted_sig is not None:
-            app.state._config_diagram_build_attempt_sig = next_attempted_sig
-        if error_detail is not None:
-            raise HTTPException(status_code=int(status_code), detail=str(error_detail))
-        if meta_only:
-            return PlainTextResponse("", media_type="text/plain", headers=headers)
-        if not png_path:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="config diagram path unavailable",
-            )
-        return FileResponse(str(png_path), media_type="image/png", headers=headers)
-
-    @app.get("/api/v1/config/diagram-dark.png", dependencies=[Depends(auth_dep)])
-    @app.get(
-        "/config/diagram-dark.png",
-        dependencies=[Depends(auth_dep)],
-        include_in_schema=False,
-    )
-    async def get_config_diagram_png_dark(meta: int | None = None):
-        """Serve the config diagram dark-theme PNG (when available).
-
-        Inputs:
-          - meta: When truthy, do not return the PNG body; instead return an empty
-            200 response with metadata headers.
-
-        Outputs:
-          - FileResponse (image/png) when the PNG exists and meta is not set.
-          - PlainTextResponse (empty) when meta is set, with:
-              - X-Foghorn-Exists: '1' or '0'
-              - X-Foghorn-Warning (optional): staleness warning.
-        """
-
-        meta_only = bool(meta)
-        status_code, headers, png_path, error_detail, next_attempted_sig = (
-            _endpoint_services.build_config_diagram_png_result(
-                config_path=getattr(app.state, "config_path", None),
-                attempted_signature=getattr(
-                    app.state, "_config_diagram_build_attempt_sig", None
-                ),
-                candidate_paths_fn=(
-                    _endpoint_services.diagram_dark_png_candidate_paths_for_config
-                ),
-                refresh_stale=False,
-                meta_only=meta_only,
-                stat_fn=os.stat,
-                stale_warning_fn=stale_diagram_warning,
-            )
-        )
-        if next_attempted_sig is not None:
-            app.state._config_diagram_build_attempt_sig = next_attempted_sig
-        if error_detail is not None:
-            raise HTTPException(status_code=int(status_code), detail=str(error_detail))
-        if meta_only:
-            return PlainTextResponse("", media_type="text/plain", headers=headers)
-        if not png_path:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="config diagram path unavailable",
-            )
-        return FileResponse(str(png_path), media_type="image/png", headers=headers)
-
-    @app.post("/api/v1/config/diagram.png", dependencies=[Depends(auth_dep)])
-    @app.post(
-        "/config/diagram.png",
-        dependencies=[Depends(auth_dep)],
-        include_in_schema=False,
-    )
-    async def upload_config_diagram_png(file: UploadFile = File(...)) -> dict[str, Any]:
-        """Brief: Upload a custom config diagram PNG.
-
-        Inputs:
-          - file: UploadFile (multipart/form-data) named "file".
-
-        Outputs:
-          - dict: Status payload including the saved path.
-
-        Notes:
-          - Saves to <config_dir>/diagram.png.
-          - Enforces a 1,000,000 byte max size.
-        """
-
-        cfg_path = getattr(app.state, "config_path", None)
-        if not cfg_path:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="config_path not configured",
-            )
-
-        filename = str(getattr(file, "filename", "") or "")
-        if filename and not filename.lower().endswith(".png"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="file must have .png extension",
-            )
-
-        max_bytes = 1_000_000
-        try:
-            data = await file.read(max_bytes + 1)
-        except Exception as exc:  # pragma: no cover - environment dependent
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"failed to read upload: {exc}",
-            ) from exc
-        finally:
-            try:
-                await file.close()
-            except Exception:
-                warn_suppressed_exception(
-                    "best-effort operation failed in servers/webserver/routes_core.py:upload_config_diagram_png",
-                    logger_name="foghorn.servers.webserver.routes_core",
-                )
-
-        if not isinstance(data, (bytes, bytearray, memoryview)):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="invalid upload payload",
-            )
-
-        payload = bytes(data)
-        if len(payload) > max_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail="file too large (max 1,000,000 bytes)",
-            )
-
-        # PNG signature: 89 50 4E 47 0D 0A 1A 0A
-        if not payload.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="file does not look like a PNG",
-            )
-
-        from pathlib import Path
-
-        cfg_dir = Path(str(cfg_path)).resolve().parent
-        dst_path = cfg_dir / "diagram.png"
-        tmp_path = cfg_dir / "diagram.png.new"
-
-        try:
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path.write_bytes(payload)
-            os.replace(str(tmp_path), str(dst_path))
-        except Exception as exc:  # pragma: no cover - environment dependent
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except Exception:
-                warn_suppressed_exception(
-                    "best-effort operation failed in servers/webserver/routes_core.py:upload_config_diagram_png",
-                    logger_name="foghorn.servers.webserver.routes_core",
-                )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"failed to write diagram png: {exc}",
-            ) from exc
-
-        return {
-            "status": "ok",
-            "server_time": _utc_now_iso(),
-            "path": str(dst_path),
-            "size_bytes": len(payload),
-        }
-
-    @app.get("/api/v1/config/diagram.dot", dependencies=[Depends(auth_dep)])
-    @app.get(
-        "/config/diagram.dot",
-        dependencies=[Depends(auth_dep)],
-        include_in_schema=False,
-    )
-    async def get_config_diagram_dot(meta: int | None = None) -> PlainTextResponse:
-        status_code, headers, text, error_detail = (
-            _endpoint_services.build_config_diagram_dot_result(
-                config_path=getattr(app.state, "config_path", None),
-                meta_only=bool(meta),
-                stale_warning_fn=stale_diagram_warning,
-                generate_dot_text_fn=generate_dot_text_from_config_path,
-            )
-        )
-        if error_detail is not None:
-            raise HTTPException(status_code=int(status_code), detail=str(error_detail))
-        return PlainTextResponse(
-            str(text or ""),
-            media_type="text/plain",
-            headers=headers,
-        )
 
     @app.get("/api/v1/config/raw.json", dependencies=[Depends(auth_dep)])
     @app.get(
@@ -636,19 +406,6 @@ def _register_config_routes(
             desired_cfg,
             current_cfg=getattr(app.state, "config", None) or {},
         )
-
-        # Best-effort: keep the config diagram in sync with the on-disk config.
-        # This should never block config persistence.
-        if analysis.get("changed"):
-            try:
-                from ...utils.config_diagram import ensure_config_diagram_png
-
-                ensure_config_diagram_png(config_path=str(cfg_path_abs))
-            except Exception:
-                warn_suppressed_exception(
-                    "best-effort operation failed in servers/webserver/routes_core.py:_save_config_to_disk",
-                    logger_name="foghorn.servers.webserver.routes_core",
-                )
 
         return {
             "cfg_path_abs": cfg_path_abs,

@@ -21,6 +21,86 @@
     FORMERR: "var(--danger)",
   };
 
+  // Extended DNS Error (EDE) code labels and hover tooltips for the dashboard
+  // counters. Codes follow RFC 8914; tooltips cover the codes foghorn surfaces
+  // most often. Clicking a row opens the query log filtered to that ede_code.
+  const EDE_CODE_LABELS = {
+    0: "Other",
+    1: "Unsupported DNSKEY Algorithm",
+    2: "Unsupported DS Digest Type",
+    3: "Stale Answer",
+    4: "Forged Answer",
+    5: "DNSSEC Indeterminate",
+    6: "DNSSEC Bogus",
+    7: "Signature Expired",
+    8: "Signature Not Yet Valid",
+    9: "DNSKEY Missing",
+    10: "RRSIGs Missing",
+    11: "No Zone Key Bit Set",
+    12: "NSEC Missing",
+    13: "Cached Error",
+    14: "Not Ready",
+    15: "Blocked",
+    16: "Censored",
+    17: "Filtered",
+    18: "Prohibited",
+    19: "Stale NXDOMAIN Answer",
+    20: "Not Authoritative",
+    21: "Not Supported",
+    22: "No Reachable Authority",
+    23: "Network Error",
+    24: "Invalid Data",
+  };
+  const STATS_TOOLTIPS = {
+    ede_0: "Extended DNS Error code 0 (Other); generic internal failure or unexpected resolver error.",
+    ede_6: "Extended DNS Error code 6 (DNSSEC Bogus); validation failed for the response.",
+    ede_14: "Extended DNS Error code 14 (Not Ready); commonly used for policy or rate-limit style denies.",
+    ede_15: "Extended DNS Error code 15 (Blocked); query was blocked by policy.",
+    ede_23: "Extended DNS Error code 23 (Network Error); all configured upstreams failed.",
+  };
+
+  // Open the query-log page with the given filters pre-applied (deep link).
+  // Used by EDE rows: openQueryLogWithFilters({ ede_code: edeCodeValue });
+  function openQueryLogWithFilters(filters) {
+    const sp = new URLSearchParams();
+    if (filters && typeof filters === "object") {
+      Object.keys(filters).forEach(function (k) {
+        const v = filters[k];
+        if (v === undefined || v === null || v === "") return;
+        sp.set(k, String(v));
+      });
+    }
+    const qs = sp.toString();
+    window.location.href = "query-log.html" + (qs ? "?" + qs : "");
+  }
+
+  function formatEdeKey(key) {
+    const m = String(key || "").match(/^ede_(\d+)$/i);
+    if (!m) return String(key || "");
+    const code = Number(m[1]);
+    const label = EDE_CODE_LABELS[code];
+    return label ? label + " (ede_" + code + ")" : "ede_" + code;
+  }
+
+  function edeMappingFromStats(s) {
+    const out = {};
+    const ede = s && typeof s.ede === "object" && s.ede ? s.ede : null;
+    if (ede) {
+      Object.keys(ede).forEach(function (k) {
+        const n = Number(ede[k]);
+        if (n > 0) out[k] = n;
+      });
+      return out;
+    }
+    const totals = (s && s.totals) || {};
+    Object.keys(totals).forEach(function (k) {
+      if (!/^ede_\d+$/i.test(k)) return;
+      const n = Number(totals[k]);
+      if (n > 0) out[k] = n;
+    });
+    return out;
+  }
+
   // Range -> aggregation window and bucket size for query_log/aggregate.
   const RANGES = {
     "1h": { seconds: 3600, interval: 2, units: "minutes" },
@@ -236,6 +316,7 @@
         clients: pairs(s.top_clients),
         subdomains: pairs(s.top_subdomains),
       },
+      ede: edeMappingFromStats(s),
     };
   }
 
@@ -948,6 +1029,74 @@
     );
   }
 
+
+  // Per-code Extended DNS Error counters from /api/v1/stats. Rows are clickable
+  // and open the query log filtered to that ede_code so operators can inspect
+  // the underlying queries.
+  function edePanel(v) {
+    const mapping = v.ede || {};
+    const keys = Object.keys(mapping).sort(function (a, b) {
+      const na = Number(String(a).replace(/^ede_/i, "")) || 0;
+      const nb = Number(String(b).replace(/^ede_/i, "")) || 0;
+      return na - nb;
+    });
+    let body;
+    if (!keys.length) {
+      body = '<p class="panel__empty">No Extended DNS Errors recorded yet.</p>';
+    } else {
+      const max = Math.max.apply(
+        null,
+        keys.map(function (k) {
+          return Number(mapping[k]) || 0;
+        }).concat([1])
+      );
+      const rows = keys
+        .map(function (k) {
+          const count = Number(mapping[k]) || 0;
+          const tip = STATS_TOOLTIPS[k] || "";
+          const codeMatch = String(k).match(/^ede_(\d+)$/i);
+          const edeCodeValue = codeMatch ? codeMatch[1] : "";
+          const label = formatEdeKey(k);
+          return (
+            '<tr class="ede-row" data-ede-code="' +
+            FH.esc(edeCodeValue) +
+            '"' +
+            (tip ? ' title="' + FH.esc(tip) + '"' : "") +
+            ">" +
+            '<td class="name"><button type="button" class="cell-filter" data-ede-open="' +
+            FH.esc(edeCodeValue) +
+            '" title="' +
+            FH.esc(tip || "Open query log for this EDE code") +
+            '">' +
+            FH.esc(label) +
+            "</button></td>" +
+            '<td class="num is-num">' +
+            FH.fmt(count) +
+            "</td>" +
+            '<td><span class="bar-cell">' +
+            FH.meter((count / max) * 100) +
+            "</span></td>" +
+            "</tr>"
+          );
+        })
+        .join("");
+      body =
+        '<table class="data-table" aria-label="Extended DNS Error counts">' +
+        "<thead><tr><th>Code</th><th class=\"num\">Count</th><th>Share</th></tr></thead>" +
+        "<tbody>" +
+        rows +
+        "</tbody></table>";
+    }
+    return (
+      '<section class="panel" aria-label="Extended DNS Errors (EDE)">' +
+      '<div class="panel__head"><div><span class="panel__title">Extended DNS Errors (EDE)</span>' +
+      '<span class="panel__sub">RFC 8914 codes · all-time · click a row to open matching query-log entries</span></div></div>' +
+      '<div class="panel__body panel__body--flush">' +
+      body +
+      "</div></section>"
+    );
+  }
+
   function topPanel(v) {
     const items = v.top[topTab] || [];
     const body = items.length
@@ -1033,6 +1182,13 @@
   }
 
   function wire() {
+    content.querySelectorAll("[data-ede-open]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const edeCodeValue = b.getAttribute("data-ede-open") || "";
+        if (!edeCodeValue) return;
+        openQueryLogWithFilters({ ede_code: edeCodeValue });
+      });
+    });
     content.querySelectorAll("[data-range]").forEach((b) => {
       b.addEventListener("click", function () {
         range = b.dataset.range;

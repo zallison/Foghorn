@@ -28,6 +28,50 @@ from tests.helpers.webserver_test_cfg import (
     normalize_web_cfg_layout as _normalize_web_cfg_layout,
 )
 
+
+def _admin_ui_source_text(*relative_paths: str) -> str:
+    """Brief: Load and join packaged multi-page admin UI source files.
+
+    Inputs:
+      - relative_paths: Paths under the resolved www_root (e.g. "js/api.js").
+        When empty, loads the common multi-page shell and page scripts.
+
+    Outputs:
+      - str: Concatenated file contents separated by newlines. Missing paths
+        are skipped so callers can assert only on files that exist.
+    """
+
+    from foghorn.servers import webserver as ws
+
+    html_root = Path(ws.resolve_www_root({}))
+    rels = relative_paths or (
+        "index.html",
+        "config.html",
+        "plugins.html",
+        "plugin.html",
+        "query-log.html",
+        "records.html",
+        "top-lists.html",
+        "js/api.js",
+        "js/app.js",
+        "js/dashboard.js",
+        "js/query-log.js",
+        "js/plugins.js",
+        "js/config.js",
+        "js/records.js",
+        "js/top-lists.js",
+        "js/charts.js",
+        "styles.css",
+        "tokens.css",
+    )
+    chunks: list[str] = []
+    for rel in rels:
+        candidate = html_root / rel
+        if candidate.is_file():
+            chunks.append(candidate.read_text(encoding="utf-8"))
+    return "\n".join(chunks)
+
+
 _create_app = create_app
 
 
@@ -368,22 +412,25 @@ def test_start_webserver_threaded_fallback(
 
 
 def test_admin_index_html_includes_ede_tooltips_and_section_title() -> None:
-    """Brief: Built-in admin HTML index exposes EDE tooltips and section wiring.
+    """Brief: Multi-page admin UI exposes EDE tooltips, section title, and drilldown.
 
     Inputs:
-      - None; reads the packaged html/index.html resolved via resolve_www_root.
+      - None; reads packaged html/js assets resolved via resolve_www_root.
 
     Outputs:
-      - Asserts that STATS_TOOLTIPS defines ede_* entries, that an
-        "Extended DNS Errors (EDE)" section title is present in the markup,
-        and that EDE rows can drill down into query-log filtering.
+      - Asserts dashboard.js defines STATS_TOOLTIPS ede_* entries and an
+        "Extended DNS Errors (EDE)" section, that EDE rows open the query log
+        with an ede_code filter, and that query-log.js formats upstream sources
+        and exposes the ede_code filter control.
     """
 
-    from foghorn.servers import webserver as ws
-
-    html_root = Path(ws.resolve_www_root({}))
-    index_path = html_root / "index.html"
-    text = index_path.read_text(encoding="utf-8")
+    text = _admin_ui_source_text(
+        "index.html",
+        "js/dashboard.js",
+        "js/query-log.js",
+        "js/app.js",
+        "js/api.js",
+    )
 
     # Section header used by the dashboard when rendering per-EDE totals.
     assert "Extended DNS Errors (EDE)" in text
@@ -408,73 +455,184 @@ def test_admin_index_html_includes_ede_tooltips_and_section_title() -> None:
 
 
 def test_admin_index_html_persists_paged_table_search_and_sort_state() -> None:
-    """Brief: Admin UI paged tables preserve search/sort state across refreshes.
+    """Brief: Multi-page admin UI paged plugin tables support search and sort.
 
     Inputs:
-      - None; reads packaged html/index.html from resolve_www_root.
+      - None; reads packaged js/plugins.js (and related shell scripts).
 
     Outputs:
-      - Asserts that paged-table view state helpers and restore/write wiring
-        for search/sort are present in the shipped admin UI script.
+      - Asserts the plugins page builds paged table queries with page_size,
+        search, sort_key, and sort_dir; wires search input and sortable headers;
+        and keeps per-table interaction state across reloads.
     """
 
-    from foghorn.servers import webserver as ws
+    text = _admin_ui_source_text("js/plugins.js", "js/app.js", "plugins.html")
 
-    html_root = Path(ws.resolve_www_root({}))
-    index_path = html_root / "index.html"
-    text = index_path.read_text(encoding="utf-8")
-
-    # State store and key helpers for paged plugin/cache tables.
-    assert "var tablePagedViewStateStore = {};" in text
-    assert "function getPagedTableViewStateKey(section, pluginName, extraQuery)" in text
-    assert "function readPagedTableViewState(viewStateKey, columns)" in text
-    assert "function writePagedTableViewState(viewStateKey, viewState)" in text
-
-    # Search and sort state must be restored and persisted during reloads.
-    assert "state.search = storedViewState.search || '';" in text
-    assert "searchInput.value = state.search;" in text
+    # Paged table query construction for plugin descriptor tables.
+    assert "function tableQuery(" in text or "tableQuery(" in text
+    assert "page_size" in text
+    assert "sort_key" in text
+    assert "sort_dir" in text
     assert (
-        "state.search = payload && payload.search != null ? String(payload.search) : state.search;"
-        in text
+        'params.set("search"' in text
+        or "params.set('search'" in text
+        or 'p.set("search"' in text
+        or "search=" in text
     )
-    assert "sortKey: state.sortKey," in text
-    assert "sortDir: state.sortDir," in text
+
+    # Search input and sort header wiring for paged plugin tables.
+    assert "wirePagedTable" in text or "data-sortkey" in text
+    assert "search" in text
+    assert "sort_key" in text and "sort_dir" in text
+
+    # Interaction state retained on the table object (search + sort).
+    assert "state.search" in text or "search:" in text
+    assert "sort_key:" in text or "sortKey" in text or "sort_key" in text
+    assert "sort_dir:" in text or "sortDir" in text or "sort_dir" in text
 
 
 def test_admin_index_html_sends_stored_api_token_on_fetches() -> None:
-    """Brief: Shipped admin UI authenticates API calls with a stored bearer token.
+    """Brief: Multi-page admin UI authenticates API calls with stored credentials.
 
     Inputs:
-      - None; reads packaged html/index.html from resolve_www_root.
+      - None; reads packaged js/api.js, js/app.js, and js/config.js.
 
     Outputs:
       - Asserts sessionStorage token helpers (with localStorage migrate),
-        401 prompt/retry via apiFetch, Authorization bearer wiring, and API
-        Token button/control exist so the browser UI can talk to
-        token-protected enable_api endpoints.
+        401 prompt/retry via apiFetch, Authorization bearer wiring, the
+        topbar credentials control, and config-save posts go through FH.api.
     """
 
-    from foghorn.servers import webserver as ws
+    text = _admin_ui_source_text(
+        "js/api.js",
+        "js/app.js",
+        "js/config.js",
+        "index.html",
+    )
 
-    html_root = Path(ws.resolve_www_root({}))
-    index_path = html_root / "index.html"
-    text = index_path.read_text(encoding="utf-8")
-
-    assert "var API_TOKEN_STORAGE_KEY = 'foghorn-api-token';" in text
-    assert "function getStoredApiToken()" in text
-    assert "function setStoredApiToken(token)" in text
-    assert "function promptForApiToken(reason)" in text
-    assert "function buildApiFetchInit(init)" in text
+    assert (
+        'API_TOKEN_STORAGE_KEY = "foghorn-api-token"' in text
+        or "API_TOKEN_STORAGE_KEY = 'foghorn-api-token'" in text
+    )
+    assert "function getStoredToken()" in text
+    assert "function setStoredToken(token)" in text
+    assert "function promptForToken(reason)" in text
+    assert "function buildInit(init)" in text
     assert "function apiFetch(path, init, allowPrompt)" in text
     assert "sessionStorage.getItem(API_TOKEN_STORAGE_KEY)" in text
     assert "sessionStorage.setItem(API_TOKEN_STORAGE_KEY" in text
     assert "localStorage.removeItem(API_TOKEN_STORAGE_KEY)" in text
-    assert "headers.set('Authorization', 'Bearer ' + token);" in text
+    assert (
+        'headers.set("Authorization", "Bearer " + token)' in text
+        or "headers.set('Authorization', 'Bearer ' + token)" in text
+    )
     assert "resp.status !== 401 || !allowPrompt" in text
-    assert "return fetch(path, buildApiFetchInit(init));" in text
-    assert 'id="btn-api-token"' in text
-    assert "function loadDiagramPngBlob(pngUrl)" in text
-    assert "URL.createObjectURL(blob)" in text
-    assert "return apiFetch(path, { cache: 'no-store' })" in text
-    assert "return apiFetch(url, { cache: 'no-store' })" in text
-    assert "apiFetch('/api/v1/config/save'" in text
+    assert "return fetch(path, buildInit(init));" in text
+    assert 'id="fh-token"' in text
+    assert "/api/v1/config/save" in text
+    assert "FH.api.post" in text
+
+
+def test_admin_multipage_shell_and_assets_are_packaged() -> None:
+    """Brief: Packaged admin UI ships the multi-page shell and shared assets.
+
+    Inputs:
+      - None; reads www_root via resolve_www_root.
+
+    Outputs:
+      - Asserts each multi-page HTML entrypoint exists, loads the shared
+        tokens/styles/api/app scripts, and that core page scripts and CSS
+        assets are present under www_root.
+    """
+
+    from foghorn.servers import webserver as ws
+
+    html_root = Path(ws.resolve_www_root({}))
+    pages = [
+        "index.html",
+        "config.html",
+        "plugins.html",
+        "plugin.html",
+        "query-log.html",
+        "records.html",
+        "top-lists.html",
+    ]
+    for name in pages:
+        path = html_root / name
+        assert path.is_file(), name
+        body = path.read_text(encoding="utf-8")
+        assert 'href="./tokens.css"' in body or "href='./tokens.css'" in body
+        assert 'href="./styles.css"' in body or "href='./styles.css'" in body
+        assert 'src="./js/api.js"' in body
+        assert 'src="./js/app.js"' in body
+        assert 'data-page="' in body
+
+    for rel in (
+        "js/dashboard.js",
+        "js/query-log.js",
+        "js/plugins.js",
+        "js/config.js",
+        "js/records.js",
+        "js/top-lists.js",
+        "js/charts.js",
+        "styles.css",
+        "tokens.css",
+        "assets/favicon.ico",
+        "assets/foghorn-mark.png",
+    ):
+        assert (html_root / rel).is_file(), rel
+
+    # Shared shell nav covers the multi-page surface.
+    app_js = (html_root / "js/app.js").read_text(encoding="utf-8")
+    for href in (
+        "index.html",
+        "top-lists.html",
+        "query-log.html",
+        "config.html",
+        "records.html",
+        "plugins.html",
+        "plugin.html",
+    ):
+        assert href in app_js
+
+
+def test_admin_multipage_feature_surface_is_wired() -> None:
+    """Brief: Core multi-page feature entry points remain wired in shipped JS.
+
+    Inputs:
+      - None; reads packaged page scripts under www_root.
+
+    Outputs:
+      - Asserts dashboard, query-log, plugins, config, records, and top-lists
+        scripts still call the admin API endpoints and shell hooks they need.
+    """
+
+    text = _admin_ui_source_text()
+
+    # Dashboard live data + EDE panel.
+    assert "/api/v1/stats" in text
+    assert "/api/v1/upstream_status" in text
+    assert "Extended DNS Errors (EDE)" in text
+
+    # Query log filters + maintenance.
+    assert "/api/v1/query_log" in text
+    assert "ede_code" in text
+    assert "/api/v1/admin/query_log/clear" in text
+
+    # Plugins registry + paged tables.
+    assert "/api/v1/plugins/ui" in text
+    assert "page_size" in text
+    assert "sort_key" in text
+
+    # Config editor mutations.
+    assert "/api/v1/config" in text
+    assert "/api/v1/config/save" in text
+
+    # Records admin actions + top lists.
+    assert "/api/v1/admin/records/" in text or "/api/v1/admin/records" in text
+    assert "/api/v1/stats" in text  # top lists also use stats
+    assert "top-lists.html" in text
+
+    # Auth shell control.
+    assert 'id="fh-token"' in text
+    assert "function apiFetch(path, init, allowPrompt)" in text

@@ -231,11 +231,9 @@
     );
   }
   // ---------- pipeline graph, built client-side from /api/v1/config.json ----------
-  // The server's /config/diagram.* endpoints need graphviz and 500 without it,
-  // so the diagram is derived here from the same sanitized config the editor
-  // shows. Plugins are placed by their hooks: only pre_resolve/post_resolve put
-  // a plugin in the query path — setup-only plugins (downloaders, warmers) run
-  // at boot and get their own "Setup" section above the query path.
+  // Plugins are placed by their hooks: only pre_resolve/post_resolve put a plugin
+  // in the query path — setup-only plugins (downloaders, warmers) run at boot and
+  // get their own "Setup" section above the query path.
   function hookPriority(entry) {
     const hooks = entry && typeof entry.hooks === "object" ? entry.hooks : null;
     if (!hooks) return null;
@@ -389,7 +387,7 @@
     const counts = [g.listeners.length, g.preResolve.length, 1, g.upstreams.length, g.postResolve.length];
     const maxC = Math.max.apply(null, counts.concat([1]));
     // Setup band above the query path: boot-time plugins (e.g. file_downloader)
-    // laid out in rows, so the diagram always has a place for them.
+    // laid out in rows, so the graph always has a place for them.
     const SETUP_W = 150;
     const setupPerRow = Math.max(1, Math.floor((W - 32 + GAP) / (SETUP_W + GAP)));
     const setupRows = g.setupOnly.length ? Math.ceil(g.setupOnly.length / setupPerRow) : 0;

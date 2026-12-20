@@ -268,15 +268,6 @@ For local development there is a `Makefile` with a few convenience targets:
 - `make package-build` / `make package-publish` / `make package-publish-dev` – build and (optionally) publish Python packages.
 - `make ssl-cert` – generate a CA-signed server TLS key and certificate under `./keys` (section 3.5 covers SAN names via `SAN_EXTRA`).
 
-### Rendering config diagrams (Graphviz dot)
-
-If you have a `diagram.dot` and want to render it to `diagram.png`:
-
-```bash
-dot -Tpng diagram.dot -o diagram.png
-```
-
-
 ---
 
 ## Additional Documentation

@@ -38,6 +38,13 @@
     { field: "status", label: "Status", placeholder: "ok, cache_hit…" },
     { field: "source", label: "Source", placeholder: "result source" },
     {
+      field: "ede_code",
+      label: "EDE",
+      placeholder: "0, 15, 23…",
+      inputType: "text",
+      ariaHint: "Extended DNS Error code number",
+    },
+    {
       field: "min_latency_ms",
       label: "Latency ≥",
       placeholder: "min ms",
@@ -589,6 +596,40 @@
   }
 
   // ---------- formatting ----------
+
+  // Normalize a query-log source label and, when source is upstream, attach
+  // upstream id/url context from the result payload.
+  function normalizeQueryLogSourceDisplay(sourceRaw) {
+    const sourceText = String(sourceRaw || "").trim().toLowerCase();
+    if (!sourceText) return "";
+    return sourceText;
+  }
+
+  function normalizeQueryLogSourceDisplayWithUpstream(sourceRaw, result, upstreamValue) {
+    const sourceText = normalizeQueryLogSourceDisplay(sourceRaw);
+    if (sourceText === 'upstream') {
+      const resultObj = result && typeof result === "object" ? result : {};
+      const upstreamBits = [];
+      let upstreamId =
+        resultObj.upstream != null && String(resultObj.upstream).trim()
+          ? String(resultObj.upstream).trim()
+          : resultObj.upstream_id != null && String(resultObj.upstream_id).trim()
+            ? String(resultObj.upstream_id).trim()
+            : upstreamValue != null && String(upstreamValue).trim()
+              ? String(upstreamValue).trim()
+              : "";
+      if (upstreamId) upstreamBits.push(upstreamId);
+      const upstreamUrl =
+        resultObj.upstream_url != null && String(resultObj.upstream_url).trim()
+          ? String(resultObj.upstream_url).trim()
+          : "";
+      if (upstreamUrl && upstreamUrl !== upstreamId) upstreamBits.push(upstreamUrl);
+      if (!upstreamBits.length) return "upstream";
+      return "upstream (" + upstreamBits.join(' | ') + ")";
+    }
+    return sourceText || String(sourceRaw || "");
+  }
+
   function ttlOf(r) {
     const answers = r.result && Array.isArray(r.result.answers) ? r.result.answers : [];
     let min = null;
@@ -607,6 +648,7 @@
           '<span class="chip">' +
           '<span class="chip__key">' + FH.esc(fieldLabel(f.field)) + "</span>" +
           '<input class="chip__input" type="' + (meta.inputType || "text") + '"' +
+          (f.field === "ede_code" ? ' id="query-log-filter-ede-code"' : "") +
           (meta.min !== undefined ? ' min="' + FH.esc(meta.min) + '"' : "") +
           ' data-chip="' + i +
           '" value="' + FH.esc(f.value) +
@@ -637,6 +679,9 @@
       '<button class="btn btn--ghost btn--sm" type="button" data-popover-trigger aria-expanded="false" aria-haspopup="menu">+ Add filter</button>' +
       "</span>" +
       chipsHtml() +
+      (filterValue("ede_code")
+        ? ""
+        : '<input type="hidden" id="query-log-filter-ede-code" value="" aria-hidden="true">') +
       '<button class="btn btn--ghost btn--sm" type="button" id="fh-ql-clear"' +
       (hasTableFilters() ? "" : " disabled") + ">Clear all</button>" +
       "</div>"
@@ -797,6 +842,20 @@
           FH.badge(r.status, tone) +
           (r.error ? ' <span class="muted" title="' + FH.esc(r.error) + '">ⓘ</span>' : "");
         return cellFilter("status", r.status, inner);
+      },
+    },
+
+    {
+      key: "source",
+      label: "Source",
+      render: function (r) {
+        const sourceRaw = r.source;
+        const result = r.result;
+        const upstreamValue = r.upstream_id;
+        const display = normalizeQueryLogSourceDisplayWithUpstream(sourceRaw, result, upstreamValue);
+        if (!display) return '<span class="muted">—</span>';
+        const filterVal = normalizeQueryLogSourceDisplay(sourceRaw) || sourceRaw;
+        return cellFilter("source", filterVal, FH.esc(display));
       },
     },
     {
