@@ -379,7 +379,7 @@ class MdnsBridge(BasePlugin):
         self._lock = threading.RLock()
 
         # Validate/normalize config once for the setup lifecycle.
-        self._config_model = MdnsBridgeConfig(**(self.config or {}))
+        self._config_model = MdnsBridgeConfig(**(self.config or {}))  # type: ignore[arg-type]
 
         # Prefer per-plugin logger when available.
         log = getattr(self, "logger", logger)
@@ -498,7 +498,7 @@ class MdnsBridge(BasePlugin):
         )
         if isinstance(interfaces_cfg, str):
             if interfaces_cfg == "default":
-                interfaces = InterfaceChoice.Default
+                interfaces: object = InterfaceChoice.Default
             else:
                 interfaces = InterfaceChoice.All
         elif isinstance(interfaces_cfg, (list, tuple)):
@@ -526,7 +526,7 @@ class MdnsBridge(BasePlugin):
 
         try:
             self._zc = Zeroconf(
-                interfaces=interfaces,
+                interfaces=interfaces,  # type: ignore[arg-type]
                 unicast=bool(self._config_model.zeroconf_unicast),
                 ip_version=ip_version,
             )
@@ -1160,7 +1160,7 @@ class MdnsBridge(BasePlugin):
 
         try:
             key_for_state = canonical_instance or getattr(info, "name", name)
-            self._update_service_state(key_for_state, status="up", host=host)
+            self._update_service_state(key_for_state, status="up", host=host)  # type: ignore[arg-type]
         except Exception:
             log.debug(
                 "MdnsBridge: failed to update service state for %s (type=%s)",
@@ -1962,7 +1962,7 @@ class MdnsBridge(BasePlugin):
                         # same targets as `_services._dns-sd._udp.<suffix>` and
                         # `_services.<suffix>`.
                         if len(labels) >= 2:
-                            alias_suffix: Optional[str] = None
+                            alias_suffix = None
                             allowed_suffixes = getattr(
                                 self, "_dns_domains", {self._dns_domain}
                             )
@@ -2244,10 +2244,10 @@ class MdnsBridge(BasePlugin):
                 return True
             return any(name.endswith(suf) for suf in allowed_suffixes)
 
-        for owner, srv in srv_items:
+        for owner, srv_value in srv_items:
             owner_name = str(owner or "").strip().lower()
             if owner_name and _matches_suffix(owner_name):
-                srv_by_owner[owner_name] = srv
+                srv_by_owner[owner_name] = srv_value
                 all_owner_names.add(owner_name)
         for owner in state_snapshot.keys():
             owner_name = str(owner or "").strip().lower()

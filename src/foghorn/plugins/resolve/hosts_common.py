@@ -10,6 +10,7 @@ Brief:
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -270,6 +271,29 @@ def ptr_owner(hostname: str) -> str:
     if not host:
         return "."
     return host if host.endswith(".") else host + "."
+
+
+def ip_to_reverse_owner(client_ip: str) -> str | None:
+    """Brief: Compute the reverse DNS owner name for a client IP address.
+
+    Inputs:
+      - client_ip: Client IP address string (IPv4 or IPv6).
+
+    Outputs:
+      - Lowercase reverse owner without trailing dot (e.g.
+        "30.88.168.192.in-addr.arpa"), or None when the input is not a valid
+        IP address.
+
+    Notes:
+      - Keys match the reverse maps built by the DynamicHosts plugins and the
+        zone auto-PTR loader, which both use ipaddress.reverse_pointer.
+    """
+
+    try:
+        addr = ipaddress.ip_address(str(client_ip).strip())
+    except ValueError:
+        return None
+    return addr.reverse_pointer.lower()
 
 
 def format_exception_brief(exc: BaseException) -> str:
@@ -876,7 +900,7 @@ def parse_endpoint_ttl(
     if ttl_raw is None:
         return None
     try:
-        ttl_val = int(ttl_raw)  # type: ignore[arg-type]
+        ttl_val = int(ttl_raw)  # type: ignore[call-overload]
         return ttl_val if ttl_val >= 0 else None
     except (TypeError, ValueError):
         lg.warning(
@@ -1237,6 +1261,26 @@ class DynamicHostsPlugin(BasePlugin):
                 reply.header.tc = 1
         return PluginDecision(action="override", response=reply.pack())
 
+    def client_host_for_ip(self, client_ip: str) -> str | None:
+        """Brief: Return the inventory hostname for a client IP (reverse map).
+
+        Inputs:
+          - client_ip: Client IP address string (IPv4 or IPv6).
+
+        Outputs:
+          - Hostname when the reverse map knows one, else None.
+
+        Notes:
+          - The maps lock is only held for the fast swap during reload, so
+            this read never waits on inventory refresh work.
+        """
+
+        owner = ip_to_reverse_owner(client_ip)
+        if owner is None:
+            return None
+        with self._lock:
+            return self._reverse.get(owner)
+
     def pre_resolve(
         self, qname: str, qtype: int, req: bytes, ctx: PluginContext
     ) -> PluginDecision | None:
@@ -1252,10 +1296,13 @@ class DynamicHostsPlugin(BasePlugin):
           - PluginDecision(override) when answered; else None.
         """
 
-        if not self.targets(ctx):
+        name = normalize_name(qname)
+        # Forward domain targets (e.g. dhcp.example) never match reverse PTR
+        # owners under in-addr.arpa / ip6.arpa. Still honor IP/listener filters;
+        # map miss below returns None so we do not steal unrelated PTRs.
+        if not self.targets(ctx, apply_domain_filter=(qtype != QTYPE.PTR)):
             return None
 
-        name = normalize_name(qname)
         default_ttl = int(getattr(self, "_ttl", 300) or 300)
 
         if qtype == QTYPE.A:

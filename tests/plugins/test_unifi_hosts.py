@@ -445,6 +445,75 @@ def test_reload_publishes_clients_devices_suffix_and_dns():
         plugin.shutdown()
 
 
+def test_ptr_answers_with_forward_domain_targets():
+    """Brief: domain targets scope A names; PTR reverse owners still answer.
+
+    Inputs:
+      - None.
+    Outputs:
+      - None.
+
+    Notes:
+      - Regression: targets.domains suffix filters must not block in-addr.arpa
+        PTR lookups when the reverse map has the address.
+    """
+
+    import ipaddress
+
+    from dnslib import DNSRecord, QTYPE
+
+    from foghorn.plugins.resolve.base import PluginContext
+
+    plugin = _make_plugin(
+        endpoints=[
+            {
+                "id": "udm",
+                "url": "https://udm.lan",
+                "api_key": "secret-key",
+                "verify_tls": False,
+            }
+        ],
+        suffix="dhcp.example",
+        ttl=30,
+        reload_interval_second=0,
+        include_clients=True,
+        include_devices=False,
+        targets={"domains": ["dhcp.example"], "domains_mode": "suffix"},
+    )
+    _wire_fake(plugin, _FakeClient())
+    plugin.setup()
+    try:
+        host = "ryan-s-laptop.dhcp.example"
+        assert host in plugin._forward_v4
+        ptr = ipaddress.ip_address(LAPTOP_V4).reverse_pointer
+        assert plugin._reverse[ptr] == host
+
+        ctx = PluginContext(client_ip=CLIENT_IP, listener="udp")
+        ctx.qname = ptr  # server attaches reverse owner for domain targeting
+
+        # Forward still works under domain target.
+        q_a = DNSRecord.question(host, "A")
+        ctx_fwd = PluginContext(client_ip=CLIENT_IP, listener="udp")
+        ctx_fwd.qname = host
+        dec_a = plugin.pre_resolve(host, QTYPE.A, q_a.pack(), ctx_fwd)
+        assert dec_a is not None and dec_a.action == "override"
+
+        # PTR must not be dropped solely because arpa != dhcp.example suffix.
+        q_ptr = DNSRecord.question(ptr, "PTR")
+        dec_ptr = plugin.pre_resolve(ptr, QTYPE.PTR, q_ptr.pack(), ctx)
+        assert dec_ptr is not None and dec_ptr.action == "override"
+        assert host in str(DNSRecord.parse(dec_ptr.response).rr[0].rdata)
+
+        # Unrelated reverse owner still falls through (no map entry).
+        other = ipaddress.ip_address("10.255.255.1").reverse_pointer
+        ctx2 = PluginContext(client_ip=CLIENT_IP, listener="udp")
+        ctx2.qname = other
+        q_other = DNSRecord.question(other, "PTR")
+        assert plugin.pre_resolve(other, QTYPE.PTR, q_other.pack(), ctx2) is None
+    finally:
+        plugin.shutdown()
+
+
 def test_publish_mac_alias_and_include_types():
     """Brief: publish_mac adds host- alias; include_types filters clients.
 

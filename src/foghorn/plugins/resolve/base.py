@@ -16,6 +16,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    TypeVar,
     Union,
     final,
 )
@@ -167,7 +168,7 @@ class PluginDecision:
         # BasePlugin instance, which indicates a plugin hook constructed this
         # decision. Use direct frame walking to avoid inspect.stack() overhead.
         try:
-            frame = sys._getframe(1)
+            frame: Any = sys._getframe(1)
             while frame is not None:
                 self_obj = frame.f_locals.get("self")
                 if isinstance(self_obj, BasePlugin):
@@ -297,6 +298,10 @@ class BasePlugin:
       - Initialized plugin instance with priority attributes and targeting
         helpers.
 
+    Subclasses may override ``__init__`` to normalize plugin configuration into
+    instance attributes, but must call ``super().__init__(**config)`` so that
+    name, priorities, targeting, and the instance logger are initialized.
+
     Example use:
         >>> from foghorn.plugins.resolve.base import BasePlugin
         >>> class MyPlugin(BasePlugin):
@@ -312,9 +317,9 @@ class BasePlugin:
 
     ttl: ClassVar[int] = 300
 
-    pre_priority: ClassVar[int] = 100
-    post_priority: ClassVar[int] = 100
-    setup_priority: ClassVar[int] = 100
+    pre_priority: int = 100
+    post_priority: int = 100
+    setup_priority: int = 100
     setup_provides_dns: ClassVar[bool] = False
     setup_requires_dns: ClassVar[bool] = False
     aliases: ClassVar[Sequence[str]] = ()
@@ -342,7 +347,6 @@ class BasePlugin:
         """
         return tuple(getattr(cls, "aliases", ()))
 
-    @final
     def __init__(self, name: Optional[str] = None, **config: object) -> None:
         """Initialize the BasePlugin with configuration, priorities, and targets.
 
@@ -553,7 +557,7 @@ class BasePlugin:
             ttl_seconds = None
 
         if ttl_seconds is not None and ttl_seconds > 0:
-            self._targets_cache = TTLCache(maxsize=cache_maxsize, ttl=ttl_seconds)
+            self._targets_cache: Any = TTLCache(maxsize=cache_maxsize, ttl=ttl_seconds)
         else:
             self._targets_cache = LRUCache(maxsize=cache_maxsize)
 
@@ -641,7 +645,7 @@ class BasePlugin:
         self.logger = plugin_logger
 
     @staticmethod
-    def _normalize_qtype_list(raw: str | Sequence[str] | None) -> List[str]:
+    def _normalize_qtype_list(raw: object) -> List[str]:
         """Brief: Normalize a raw target_qtypes config value into qtype names.
 
         Inputs:
@@ -680,9 +684,7 @@ class BasePlugin:
         return normalized or ["*"]
 
     @staticmethod
-    def _parse_priority_value(
-        value: int | str | None, key: str, logger: logging.Logger
-    ) -> int:
+    def _parse_priority_value(value: object, key: str, logger: logging.Logger) -> int:
         """Brief: Parse and clamp a priority value to the inclusive range [1, 255].
 
         Inputs:
@@ -701,7 +703,7 @@ class BasePlugin:
         """
         default = 100
         try:
-            val = int(value)  # type: ignore[arg-type]
+            val = int(value)  # type: ignore[call-overload]
         except (ValueError, TypeError):
             logger.warning("Invalid %s %r; using default %d", key, value, default)
             return default
@@ -716,7 +718,7 @@ class BasePlugin:
 
     @staticmethod
     def _parse_network_list(
-        raw: str | Sequence[str] | None,
+        raw: object,
     ) -> List[ipaddress._BaseNetwork]:
         """Brief: Normalize a raw targets/targets_ignore value into IP networks.
 
@@ -767,7 +769,7 @@ class BasePlugin:
 
     @staticmethod
     def _normalize_domain_targets(
-        raw: str | Sequence[str] | None,
+        raw: object,
         mode: object = "any",
     ) -> Tuple[List[str], str]:
         """Brief: Normalize targets_domains and its mode.
@@ -827,7 +829,7 @@ class BasePlugin:
 
     @staticmethod
     def _normalize_listener_target(
-        raw: str | Sequence[str] | None,
+        raw: object,
     ) -> Set[str]:
         """Brief: Normalize a targets_listener value into a set of listener names.
 
@@ -889,14 +891,18 @@ class BasePlugin:
         # cleared by _add_token and the empty set represents "no restriction".
         return listeners
 
-    def targets(self, ctx: PluginContext) -> bool:
-        """Brief: Determine whether this plugin targets the given client IP.
+    def targets(self, ctx: PluginContext, *, apply_domain_filter: bool = True) -> bool:
+        """Brief: Determine whether this plugin targets the given client/query.
 
         Inputs:
           - ctx: PluginContext providing effective_target_ip/client_ip and
             listener info for the request.
             Callers may optionally attach a qname attribute (or similar) when
             they wish to use domain-based targeting helpers.
+          - apply_domain_filter: When False, skip targets.domains matching
+            (still apply listener and client-IP filters). Used for reverse PTR
+            lookups whose owners are in-addr.arpa/ip6.arpa and never match a
+            forward domain suffix such as dhcp.example.
 
         Outputs:
           - bool: True if the client should be targeted by this plugin based on
@@ -917,11 +923,12 @@ class BasePlugin:
             This is not equivalent to checking ctx.secure. Empty set means any
             listener.
           - When targets_domains is non-empty with a non-"any" mode and ctx has
-            no qname-like attribute, the query is rejected (returns False).
+            no qname-like attribute, the query is rejected (returns False)
+            unless apply_domain_filter is False.
 
         Example use:
-            >>> ctx = PluginContext(client_ip="127.0.0.1")
-            >>> p = BasePlugin(targets=["192.0.2.1/24"])
+            >>> ctx = PluginContext(client_ip="192.0.2.1")
+            >>> p = BasePlugin(targets=["192.0.2.0/24"])
             >>> p.targets(ctx)
             True
         """
@@ -943,7 +950,7 @@ class BasePlugin:
         # is active, treat as non-targeted.
         domains_cfg: List[str] = getattr(self, "_targets_domains", [])
         domains_mode: str = getattr(self, "_targets_domains_mode", "any")
-        if domains_cfg and domains_mode != "any":
+        if apply_domain_filter and domains_cfg and domains_mode != "any":
             qname_val = getattr(ctx, "qname", None)
             if qname_val is None:
                 # No qname context available; treat as non-targeted when an
@@ -1091,7 +1098,7 @@ class BasePlugin:
 
     @staticmethod
     def _normalize_opcode_list(
-        raw: str | int | Sequence[str | int] | None,
+        raw: object,
     ) -> List[Union[str, int]]:
         """Brief: Normalize a raw target_opcodes config value.
 
@@ -1167,7 +1174,7 @@ class BasePlugin:
 
     @staticmethod
     def _normalize_rcode_list(
-        raw: str | int | Sequence[str | int] | None,
+        raw: object,
     ) -> List[Union[str, int]]:
         """Brief: Normalize a raw target_rcodes config value.
 
@@ -1337,7 +1344,7 @@ class BasePlugin:
             return ".".join(labels[-int(base_labels) :])
         return name
 
-    def _decision(self, action: str, **kwargs: object) -> PluginDecision:
+    def _decision(self, action: str, **kwargs: Any) -> PluginDecision:
         """Brief: Create a PluginDecision with explicit plugin metadata.
 
         Inputs:
@@ -1401,7 +1408,7 @@ class BasePlugin:
           'example'
         """
 
-        def _targets_to_strings(values: object) -> list[str]:
+        def _targets_to_strings(values: Any) -> list[str]:
             """Brief: Coerce a targets collection to a list of strings.
 
             Inputs:
@@ -1468,6 +1475,24 @@ class BasePlugin:
                 for it in (config_items or [])
             ]
         return payload
+
+    def client_host_for_ip(self, client_ip: str) -> Optional[str]:
+        """Brief: Optional hostname hint for a client IP from plugin inventory.
+
+        Inputs:
+          - client_ip: Client IP address string (IPv4 or IPv6).
+
+        Outputs:
+          - Hostname (no trailing dot) when this plugin knows one for the
+            address, or None when unknown (default).
+
+        Notes:
+          - Implementations must stay cheap: in-memory map reads only, never
+            network calls or inventory refreshes.
+          - StatsCollector calls this per query-log row and keeps the first
+            non-empty result across plugins (pipeline order).
+        """
+        return None
 
     def pre_resolve(
         self, qname: str, qtype: int, req: bytes, ctx: PluginContext
@@ -1677,7 +1702,7 @@ class BasePlugin:
                     rname=request.q.qname,
                     rtype=QTYPE.A,
                     rclass=1,
-                    ttl=self._ttl,
+                    ttl=getattr(self, "_ttl"),
                     rdata=A(ip),
                 )
             )
@@ -1693,6 +1718,9 @@ class BasePlugin:
             )
 
         return reply.pack()
+
+
+_PluginClsT = TypeVar("_PluginClsT", bound=BasePlugin)
 
 
 def plugin_aliases(*aliases: str):
@@ -1713,7 +1741,7 @@ def plugin_aliases(*aliases: str):
         ('acl', 'access')
     """
 
-    def _wrap(cls: type) -> type:
+    def _wrap(cls: type[_PluginClsT]) -> type[_PluginClsT]:
         cls.aliases = tuple(aliases)
         return cls
 

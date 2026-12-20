@@ -37,6 +37,7 @@ from foghorn.plugins.resolve.hosts_common import (
     resolve_plugin_tls_path,
 )
 from foghorn.utils import condition_logging as condition_log
+from foghorn.utils.type_coercion import as_int, as_list
 
 logger = logging.getLogger(__name__)
 
@@ -376,7 +377,8 @@ class ProxmoxHosts(DynamicHostsPlugin):
           - None; populates maps and starts the poller when interval > 0.
         """
 
-        self._init_dynamic_hosts_state(default_ttl=int(self.config.get("ttl", 60)))
+        ttl_cfg = as_int(self.config.get("ttl", 60))
+        self._init_dynamic_hosts_state(default_ttl=60 if ttl_cfg is None else ttl_cfg)
         self._suffix = normalize_suffix(self.config.get("suffix"))
         self._discovery = bool(self.config.get("discovery", False))
         self._expose_txt_in_additional = bool(
@@ -394,18 +396,20 @@ class ProxmoxHosts(DynamicHostsPlugin):
             self.config.get("exclude_cidrs"), option_name="exclude_cidrs"
         )
         self._include_interfaces = parse_str_list(self.config.get("include_interfaces"))
-        try:
-            self._address_limit = max(0, int(self.config.get("address_limit", 0)))
-        except (TypeError, ValueError):
+        address_limit_raw = as_int(self.config.get("address_limit", 0))
+        if address_limit_raw is None:
             logger.warning(
                 "invalid address_limit %r; using 0 (unlimited)",
                 self.config.get("address_limit"),
             )
             self._address_limit = 0
-        try:
-            self._max_workers = max(1, min(32, int(self.config.get("max_workers", 4))))
-        except (TypeError, ValueError):
+        else:
+            self._address_limit = max(0, address_limit_raw)
+        max_workers_raw = as_int(self.config.get("max_workers", 4))
+        if max_workers_raw is None:
             self._max_workers = 4
+        else:
+            self._max_workers = max(1, min(32, max_workers_raw))
 
         raw_status = self.config.get("status")
         if raw_status is None:
@@ -446,7 +450,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
 
         raw_endpoints = self.config.get("endpoints") or []
         endpoints_cfg: list[dict[str, object]] = []
-        for raw_item in raw_endpoints:
+        for raw_item in as_list(raw_endpoints):
             if not isinstance(raw_item, dict):
                 logger.warning("ignoring non-mapping endpoint %r", raw_item)
                 continue
@@ -515,7 +519,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
                 interval = float(interval_raw)  # type: ignore[arg-type]
             except (TypeError, ValueError):
                 interval = float(
-                    self.config.get("reload_interval_second", 300.0) or 300.0
+                    self.config.get("reload_interval_second", 300.0) or 300.0  # type: ignore[arg-type]
                 )
             if interval < 0:
                 interval = 0.0
@@ -604,14 +608,14 @@ class ProxmoxHosts(DynamicHostsPlugin):
             )
 
         positive = [
-            float(ep["interval"]) for ep in self._endpoints if float(ep["interval"]) > 0
+            float(ep["interval"]) for ep in self._endpoints if float(ep["interval"]) > 0  # type: ignore[arg-type]
         ]
         if positive:
             self._reload_interval = min(positive)
         else:
             try:
                 self._reload_interval = float(
-                    self.config.get("reload_interval_second", 300.0) or 0.0
+                    self.config.get("reload_interval_second", 300.0) or 0.0  # type: ignore[arg-type]
                 )
             except (TypeError, ValueError):
                 self._reload_interval = 300.0
@@ -661,7 +665,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
             )
             return None
         self._clients[url] = client
-        logger.info("using endpoint %s", label)
+        logger.info("using endpoint=%s", label)
         return client
 
     def _fetch_cluster_vms(self, client: _PveClient) -> list[dict[str, Any]]:
@@ -1107,7 +1111,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
             ep_ttl_override = endpoint.get("ttl")
             try:
                 ep_ttl = (
-                    int(ep_ttl_override)
+                    int(ep_ttl_override)  # type: ignore[call-overload]
                     if ep_ttl_override is not None
                     else int(self._ttl)
                 )
@@ -1266,7 +1270,7 @@ class ProxmoxHosts(DynamicHostsPlugin):
         guests_meta.sort(
             key=lambda g: (
                 str(g.get("node") or ""),
-                int(g.get("vmid") or 0),
+                int(g.get("vmid") or 0),  # type: ignore[call-overload]
                 str(g.get("name") or ""),
             )
         )

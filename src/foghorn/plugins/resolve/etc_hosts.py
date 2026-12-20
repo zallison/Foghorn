@@ -6,7 +6,7 @@ import os
 import pathlib
 import threading
 import time
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from dnslib import QTYPE
 from pydantic import BaseModel, Field, ConfigDict
@@ -15,7 +15,7 @@ try:  # watchdog is used for cross-platform file watching
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 except Exception:  # pragma: no cover - defensive fallback when watchdog is unavailable
-    FileSystemEventHandler = object  # type: ignore[assignment]
+    FileSystemEventHandler = object  # type: ignore[assignment, misc]
     Observer = None  # type: ignore[assignment]
 
 from foghorn.plugins.resolve.base import (
@@ -27,6 +27,7 @@ from foghorn.plugins.resolve.base import (
 )
 from foghorn.plugins.resolve.hosts_common import (
     ip_matches_qtype,
+    ip_to_reverse_owner,
     is_reverse_ptr_name,
     make_a_aaaa_response,
     make_ptr_response,
@@ -34,8 +35,13 @@ from foghorn.plugins.resolve.hosts_common import (
 from foghorn.plugins.resolve.zone_records import update_helpers
 from foghorn.utils import dns_names
 from foghorn.utils import condition_logging as condition_log
+from foghorn.utils.type_coercion import as_float, as_int, as_list
 
 logger = logging.getLogger(__name__)
+
+# Stat snapshot entry for polling change detection: (path, stat tuple, or None
+# when the file could not be stat'ed).
+_StatSnapshotEntry = tuple[str, tuple[int, int, float] | None]
 
 
 class EtcHostsConfig(BaseModel):
@@ -111,16 +117,16 @@ class EtcHosts(BasePlugin):
         """
 
         # Normalize configuration into a list of paths. Default to /etc/hosts.
-        provided = self.config.get("file_paths")
+        raw_paths = self.config.get("file_paths")
         legacy_path = self.config.get("file_path")
+        provided: list[str] | None = None
+        if raw_paths is not None:
+            provided = [str(p) for p in as_list(raw_paths, "file_paths")]
         if legacy_path:
             logger.info(
                 "EtcHosts: using legacy config key 'file_path'; prefer 'file_paths'"
             )
-            if provided is None:
-                provided = [legacy_path]
-            else:
-                provided = list(provided) + [legacy_path]
+            provided = (provided or []) + [str(legacy_path)]
 
         self.file_paths: List[str] = self._normalize_paths(provided)
 
@@ -129,35 +135,40 @@ class EtcHosts(BasePlugin):
         self.hosts: Dict[str, str] = {}
         # Optional per-entry source tracking for admin snapshots: name -> file path.
         self._entry_sources: Dict[str, str] = {}
-        self._observer = None
+        self._observer: Any = None
 
         # Watchdog reload debouncing: avoid tight reload loops when a single
         # change event causes additional filesystem notifications (e.g. from
         # our own reload reads).
-        self._watchdog_min_interval = float(
+        watchdog_interval = as_float(
             self.config.get("watchdog_min_interval_seconds", 1.0)
+        )
+        self._watchdog_min_interval = (
+            1.0 if watchdog_interval is None else watchdog_interval
         )
         self._last_watchdog_reload_ts = 0.0
         # Timer used to coalesce multiple rapid watchdog events into a single
         # deferred reload while still guaranteeing that no change is lost.
-        self._reload_debounce_timer = None
+        self._reload_debounce_timer: Optional[threading.Timer] = None
         self._reload_timer_lock = threading.Lock()
 
         # Polling-based fallback reload behaviour (useful when filesystem
         # events are not delivered, such as in certain container or bind-mount
         # environments).
-        self._poll_interval = float(
+        poll_interval = as_float(
             self.config.get("watchdog_poll_interval_seconds", 60.0)
         )
+        self._poll_interval = 60.0 if poll_interval is None else poll_interval
         self._poll_interval_configured = "watchdog_poll_interval_seconds" in self.config
-        self._last_stat_snapshot = None
+        self._last_stat_snapshot: Optional[list[_StatSnapshotEntry]] = None
         self._poll_stop = None
-        self._poll_thread = None
+        self._poll_thread: Optional[threading.Thread] = None
 
         # Initial load
         self._load_hosts()
 
-        self._ttl = self.config.get("ttl", 300)
+        ttl = as_int(self.config.get("ttl", 300))
+        self._ttl = 300 if ttl is None else ttl
 
         # Optionally start watchdog-based reloads
         watchdog_cfg = self.config.get("watchdog_enabled")
@@ -495,22 +506,38 @@ class EtcHosts(BasePlugin):
           - Tuple (allowed, reason).
         """
 
-        block_names = [str(v) for v in (self.config.get("admin_block_names") or [])]
+        block_names = [
+            str(v)
+            for v in as_list(self.config.get("admin_block_names"), "admin_block_names")
+        ]
         if block_names and update_helpers.matches_name_pattern(name, block_names):
             return False, "name blocked by admin_block_names"
 
-        allow_names = [str(v) for v in (self.config.get("admin_allow_names") or [])]
+        allow_names = [
+            str(v)
+            for v in as_list(self.config.get("admin_allow_names"), "admin_allow_names")
+        ]
         if allow_names and not update_helpers.matches_name_pattern(name, allow_names):
             return False, "name not allowed by admin_allow_names"
 
-        allow_ips = [str(v) for v in (self.config.get("admin_allow_update_ips") or [])]
+        allow_ips = [
+            str(v)
+            for v in as_list(
+                self.config.get("admin_allow_update_ips"), "admin_allow_update_ips"
+            )
+        ]
         if allow_ips:
             from foghorn.utils import ip_networks
 
             if not ip_networks.ip_string_in_cidrs(value, allow_ips):
                 return False, "value not allowed by admin_allow_update_ips"
 
-        block_ips = [str(v) for v in (self.config.get("admin_block_update_ips") or [])]
+        block_ips = [
+            str(v)
+            for v in as_list(
+                self.config.get("admin_block_update_ips"), "admin_block_update_ips"
+            )
+        ]
         if block_ips:
             from foghorn.utils import ip_networks
 
@@ -571,7 +598,10 @@ class EtcHosts(BasePlugin):
         if persist:
             allowed_paths = self._admin_editable_file_paths()
             if not allowed_paths:
-                raise ValueError("no editable file paths are configured")
+                raise ValueError(
+                    "no editable file paths are configured: set "
+                    "admin_editable_file_paths or file_paths in the plugin config"
+                )
             if file_path is not None and str(file_path).strip():
                 chosen = os.path.expanduser(str(file_path).strip())
                 if chosen not in allowed_paths:
@@ -653,7 +683,10 @@ class EtcHosts(BasePlugin):
         if persist:
             allowed_paths = self._admin_editable_file_paths()
             if not allowed_paths:
-                raise ValueError("no editable file paths are configured")
+                raise ValueError(
+                    "no editable file paths are configured: set "
+                    "admin_editable_file_paths or file_paths in the plugin config"
+                )
             if file_path is not None and str(file_path).strip():
                 chosen = os.path.expanduser(str(file_path).strip())
                 if chosen not in allowed_paths:
@@ -730,6 +763,26 @@ class EtcHosts(BasePlugin):
                 setattr(ctx, "qname", original_qname)
             except Exception:  # pragma: no cover - defensive
                 pass
+
+    def client_host_for_ip(self, client_ip: str) -> str | None:
+        """Brief: Return the hosts-file hostname for a client IP.
+
+        Inputs:
+            client_ip: Client IP address string (IPv4 or IPv6).
+
+        Outputs:
+            Hostname when the hosts file maps the address, otherwise None.
+
+        Notes:
+            The hosts map is swapped atomically on reload, so the lock-free
+            read is safe and never blocks the query path.
+        """
+
+        owner = ip_to_reverse_owner(client_ip)
+        if owner is None:
+            return None
+        hosts = getattr(self, "hosts", None) or {}
+        return hosts.get(owner)
 
     def pre_resolve(
         self, qname: str, qtype: int, req: bytes, ctx: PluginContext
@@ -984,7 +1037,7 @@ class EtcHosts(BasePlugin):
           snapshot; subsequent calls only return True when a file's inode,
           size, or mtime changes.
         """
-        snapshot = []
+        snapshot: list[_StatSnapshotEntry] = []
         for fp in self.file_paths:
             try:
                 st = os.stat(fp)

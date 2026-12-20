@@ -202,9 +202,9 @@ class DockerHosts(DynamicHostsPlugin):
         """
 
         # Runtime configuration + shared host maps / condition logging.
-        self._init_dynamic_hosts_state(default_ttl=int(self.config.get("ttl", 300)))
+        self._init_dynamic_hosts_state(default_ttl=int(self.config.get("ttl", 300)))  # type: ignore[call-overload]
         self._apply_setup_options()
-        self._endpoints = self._parse_endpoints(self.config.get("endpoints") or [])
+        self._endpoints = self._parse_endpoints(self.config.get("endpoints") or [])  # type: ignore[arg-type]
 
         # Per-host exported ports (hostports) for admin UI display.
         self._hostports: dict[str, list[str]] = {}
@@ -380,7 +380,7 @@ class DockerHosts(DynamicHostsPlugin):
 
         interval_raw = item.get("reload_interval_second", 60.0)
         try:
-            interval = float(interval_raw)
+            interval: float = float(interval_raw)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             interval = 60.0
         if interval < 0:
@@ -470,7 +470,7 @@ class DockerHosts(DynamicHostsPlugin):
             "tls_ca": None,
         }
 
-    def _parse_endpoints(self, raw_endpoints: object) -> list[dict[str, object]]:
+    def _parse_endpoints(self, raw_endpoints: list | None) -> list[dict[str, object]]:
         """Brief: Normalize endpoints list, defaulting to local docker.sock.
 
         Inputs:
@@ -519,13 +519,12 @@ class DockerHosts(DynamicHostsPlugin):
                     continue
                 self._clients[url] = client
                 connected += 1
-                logger.info("connected to endpoint %s", ep.get("id") or url)
+                logger.info("connected to endpoint=%s", ep.get("id") or url)
             if self._endpoints:
                 logger.info(
-                    "docker endpoints: %d connected, %d unavailable "
-                    "(will retry on reload)",
-                    connected,
-                    failed,
+                    "endpoints: connected=%d, unavailable=%s ",
+                    connected or 0,
+                    failed or 0,
                 )
         else:
             logger.warning(
@@ -581,7 +580,7 @@ class DockerHosts(DynamicHostsPlugin):
                 return []
             else:
                 self._clients[url] = client
-                logger.info("connected to endpoint %s", endpoint.get("id") or url)
+                logger.info("connected to endpoint=%s", endpoint.get("id") or url)
         elif client is None:
             # docker SDK is unavailable; nothing to do for this endpoint.
             return []
@@ -593,7 +592,7 @@ class DockerHosts(DynamicHostsPlugin):
             # this endpoint and drop all containers from this host until the
             # next interval so that stale mappings disappear when a host is
             # unreachable.
-            containers = client.containers.list()
+            containers = client.containers.list()  # type: ignore[attr-defined]
             result = [c.attrs for c in containers]
         except Exception as exc:
             condition_log.note_condition_failure(
@@ -840,7 +839,7 @@ class DockerHosts(DynamicHostsPlugin):
                 ).strip()
                 or "1.41"
             )
-            client = docker.DockerClient(base_url=url, tls=tls_cfg, version=api_version)
+            client = docker.DockerClient(base_url=url, tls=tls_cfg, version=api_version)  # type: ignore[attr-defined]
             # Mount adapter before any API traffic so private CAs missing
             # keyUsage still verify under OpenSSL 3.
             if tls_verify or client_cert or tls_ca:
@@ -851,7 +850,7 @@ class DockerHosts(DynamicHostsPlugin):
                     verify=bool(tls_verify),
                 )
             return client
-        return docker.DockerClient(base_url=url)
+        return docker.DockerClient(base_url=url)  # type: ignore[attr-defined]
 
     @staticmethod
     def _is_valid_container_id_alias(name: str) -> bool:
@@ -937,7 +936,7 @@ class DockerHosts(DynamicHostsPlugin):
             ep_ttl_override = endpoint.get("ttl")
             try:
                 ep_ttl = (
-                    int(ep_ttl_override)
+                    int(ep_ttl_override)  # type: ignore[call-overload]
                     if ep_ttl_override is not None
                     else int(self._ttl)
                 )
@@ -1879,7 +1878,7 @@ class DockerHosts(DynamicHostsPlugin):
                         break
                     values = next_vals
 
-                flat: list[str] = []
+                flat = []
 
                 def _flatten(obj: object) -> None:
                     """Brief: Flatten JSONPath terminal values into flat strings.
@@ -2099,7 +2098,7 @@ class DockerHosts(DynamicHostsPlugin):
 
         cfg_hostname = str(cfg.get("Hostname") or "").strip()
 
-        hostname = raw_name or cfg_hostname or ""
+        hostname: str | None = raw_name or cfg_hostname or ""
         if hostname:
             hostname = hostname.strip()
         if not hostname:

@@ -11,9 +11,11 @@ import os
 import socket
 import threading
 import time
+from collections.abc import Iterable
+from typing import Any
 
 from cachetools import TTLCache
-from dnslib import OPCODE, QTYPE, RCODE, DNSHeader, DNSRecord
+from dnslib import OPCODE, QTYPE, RCODE, RR, DNSHeader, DNSRecord
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from foghorn.plugins.resolve.base import (
@@ -23,9 +25,11 @@ from foghorn.plugins.resolve.base import (
     PluginDecision,
     plugin_aliases,
 )
+from foghorn.plugins.resolve.hosts_common import ip_to_reverse_owner
 from foghorn.servers.dns_runtime_state import DNSRuntimeState
 from foghorn.utils import dns_names, ip_networks
 from foghorn.utils.register_caches import registered_ttl_cache
+from foghorn.utils.type_coercion import as_float, as_int
 
 from . import (
     axfr_polling,
@@ -41,7 +45,7 @@ logger = logging.getLogger(__name__)
 _NOTIFY_LOGGER = logging.getLogger("foghorn.server")
 _NOTIFY_BG_LOCK = threading.Lock()
 _NOTIFY_REFRESH_INFLIGHT: set[str] = set()
-_NOTIFY_REFRESH_STATE: dict[str, dict[str, object]] = {}
+_NOTIFY_REFRESH_STATE: dict[str, dict[str, Any]] = {}
 _NOTIFY_RESOLVE_CACHE_LOCK = threading.Lock()
 _NOTIFY_RESOLVE_CACHE_TTL_SECONDS = 30.0
 _NOTIFY_RESOLVE_CACHE_MAX_ENTRIES = 4096
@@ -1279,7 +1283,7 @@ def _zone_has_axfr_config(plugin: ZoneRecords, zone_name: str) -> bool:
 
 
 def _get_zone_notify_min_refresh_seconds(
-    plugin: ZoneRecords,
+    plugin: object,
     zone_norm: str,
 ) -> float:
     """Brief: Read the per-zone NOTIFY refresh cooldown from AXFR config.
@@ -1801,15 +1805,15 @@ class ZoneRecords(BasePlugin):
           - None
         """
         # Normalize and validate paths
-        provided_paths = self.config.get("file_paths")
-        legacy_path = self.config.get("file_path")
+        provided_paths: Any = self.config.get("file_paths")
+        legacy_path: Any = self.config.get("file_path")
         bind_paths_cfg = self.config.get("bind_paths")
         path_allowlist_cfg = self.config.get("path_allowlist")
-        inline_records_cfg = self.config.get("records")
+        inline_records_cfg: Any = self.config.get("records")
         axfr_cfg = self.config.get("axfr_zones")
 
         self.file_paths = []
-        self.bind_paths: list[object] = []
+        self.bind_paths: list[dict[str, object]] = []
         self._path_allowlist = helpers.normalize_path_allowlist(path_allowlist_cfg)
 
         if provided_paths is not None or legacy_path is not None:
@@ -1847,18 +1851,18 @@ class ZoneRecords(BasePlugin):
             self.config.get("nxdomain_zones")
         )
         self._any_query_enabled = bool(self.config.get("any_query_enabled", False))
-        try:
-            self._any_answer_rrset_limit = max(
-                1, int(self.config.get("any_answer_rrset_limit", 16))
-            )
-        except (TypeError, ValueError):
-            self._any_answer_rrset_limit = 16
-        try:
-            self._any_answer_record_limit = max(
-                1, int(self.config.get("any_answer_record_limit", 64))
-            )
-        except (TypeError, ValueError):
-            self._any_answer_record_limit = 64
+        _any_answer_rrset_limit_raw = as_int(
+            self.config.get("any_answer_rrset_limit", 16)
+        )
+        if _any_answer_rrset_limit_raw is None:
+            _any_answer_rrset_limit_raw = 16
+        self._any_answer_rrset_limit = max(1, _any_answer_rrset_limit_raw)
+        _any_answer_record_limit_raw = as_int(
+            self.config.get("any_answer_record_limit", 64)
+        )
+        if _any_answer_record_limit_raw is None:
+            _any_answer_record_limit_raw = 64
+        self._any_answer_record_limit = max(1, _any_answer_record_limit_raw)
 
         # Normalize AXFR and NOTIFY configuration
         self._axfr_zones = helpers.normalize_axfr_config(axfr_cfg)
@@ -1891,31 +1895,21 @@ class ZoneRecords(BasePlugin):
                 self._axfr_notify_target_allowlist_networks.append(net)
             else:
                 self._axfr_notify_target_allowlist_hosts.add(item.lower().rstrip("."))
-        try:
-            self._axfr_notify_min_interval_seconds = max(
-                0.0, float(self.config.get("axfr_notify_min_interval_seconds", 1.0))
-            )
-        except (TypeError, ValueError):
-            self._axfr_notify_min_interval_seconds = 1.0
-        try:
-            self._axfr_notify_rate_limit_per_target_per_minute = max(
-                1,
-                int(
-                    self.config.get(
-                        "axfr_notify_rate_limit_per_target_per_minute",
-                        60,
-                    )
-                ),
-            )
-        except (TypeError, ValueError):
-            self._axfr_notify_rate_limit_per_target_per_minute = 60
-        notify_delay_raw = self.config.get("axfr_notify_scheduled")
-        try:
-            notify_delay = (
-                int(notify_delay_raw) if notify_delay_raw is not None else None
-            )
-        except (TypeError, ValueError):
-            notify_delay = None
+        _axfr_notify_min_interval_raw = as_float(
+            self.config.get("axfr_notify_min_interval_seconds", 1.0)
+        )
+        if _axfr_notify_min_interval_raw is None:
+            _axfr_notify_min_interval_raw = 1.0
+        self._axfr_notify_min_interval_seconds = max(0.0, _axfr_notify_min_interval_raw)
+        _axfr_notify_rate_limit_raw = as_int(
+            self.config.get("axfr_notify_rate_limit_per_target_per_minute", 60)
+        )
+        if _axfr_notify_rate_limit_raw is None:
+            _axfr_notify_rate_limit_raw = 60
+        self._axfr_notify_rate_limit_per_target_per_minute = max(
+            1, _axfr_notify_rate_limit_raw
+        )
+        notify_delay = as_int(self.config.get("axfr_notify_scheduled"))
         if notify_delay is not None and notify_delay < 0:
             notify_delay = None
         self._axfr_notify_delay = notify_delay
@@ -1924,11 +1918,11 @@ class ZoneRecords(BasePlugin):
         self._axfr_notify_last_sent: dict[str, float] = {}
         if "axfr_notify_all" in self.config:
             logger.warning(
-                "ZoneRecords: axfr_notify_all is deprecated and ignored; use axfr_notify targets only."
+                "axfr_notify_all is deprecated and ignored; use axfr_notify targets only."
             )
 
         # Normalize DNS UPDATE configuration
-        dns_update_cfg = self.config.get("dns_update")
+        dns_update_cfg: Any = self.config.get("dns_update")
         if isinstance(dns_update_cfg, dict):
             # Defense in depth: PSK is rejected by the Pydantic model, but raw
             # dict configs (tests/manual) must still fail closed.
@@ -1944,7 +1938,7 @@ class ZoneRecords(BasePlugin):
                         )
         self._dns_update_config = dns_update_cfg
         self._dns_update_persistence_config = {}
-        self._dns_update_journal_state_dir = None
+        self._dns_update_journal_state_dir: str | None = None
         self._dns_update_node_id = str(os.getenv("FOGHORN_NODE_ID", "unknown"))
         self._dynamic_last_seq_by_zone: dict[str, int] = {}
         self._dns_update_replay_duration_seconds: float = 0.0
@@ -1985,14 +1979,20 @@ class ZoneRecords(BasePlugin):
         self._axfr_poll_stop = None
         self._axfr_poll_thread = None
         self._axfr_poll_interval = 0.0
-        self._axfr_poll_min_interval = float(
+        _axfr_poll_min_interval_raw = as_float(
             self.config.get("axfr_poll_min_interval_seconds", 60.0)
         )
+        if _axfr_poll_min_interval_raw is None:
+            _axfr_poll_min_interval_raw = 60.0
+        self._axfr_poll_min_interval = _axfr_poll_min_interval_raw
 
         # Watchdog configuration
-        self._watchdog_min_interval = float(
+        _watchdog_min_interval_raw = as_float(
             self.config.get("watchdog_min_interval_seconds", 1.0)
         )
+        if _watchdog_min_interval_raw is None:
+            _watchdog_min_interval_raw = 1.0
+        self._watchdog_min_interval = _watchdog_min_interval_raw
         self._watchdog_reject_absolute_paths = bool(
             self.config.get("watchdog_reject_absolute_paths", False)
         )
@@ -2003,32 +2003,33 @@ class ZoneRecords(BasePlugin):
             )
         else:
             self._watchdog_path_allowlist = list(self._path_allowlist or [])
-        try:
-            self._watchdog_max_files = max(
-                1, int(self.config.get("watchdog_max_files", 4096))
-            )
-        except (TypeError, ValueError):
-            self._watchdog_max_files = 4096
-        try:
-            self._watchdog_max_directories = max(
-                1, int(self.config.get("watchdog_max_directories", 256))
-            )
-        except (TypeError, ValueError):
-            self._watchdog_max_directories = 256
-        try:
-            self._watchdog_snapshot_max_entries = max(
-                1, int(self.config.get("watchdog_snapshot_max_entries", 4096))
-            )
-        except (TypeError, ValueError):
-            self._watchdog_snapshot_max_entries = 4096
+        _watchdog_max_files_raw = as_int(self.config.get("watchdog_max_files", 4096))
+        if _watchdog_max_files_raw is None:
+            _watchdog_max_files_raw = 4096
+        self._watchdog_max_files = max(1, _watchdog_max_files_raw)
+        _watchdog_max_directories_raw = as_int(
+            self.config.get("watchdog_max_directories", 256)
+        )
+        if _watchdog_max_directories_raw is None:
+            _watchdog_max_directories_raw = 256
+        self._watchdog_max_directories = max(1, _watchdog_max_directories_raw)
+        _watchdog_snapshot_max_entries_raw = as_int(
+            self.config.get("watchdog_snapshot_max_entries", 4096)
+        )
+        if _watchdog_snapshot_max_entries_raw is None:
+            _watchdog_snapshot_max_entries_raw = 4096
+        self._watchdog_snapshot_max_entries = max(1, _watchdog_snapshot_max_entries_raw)
         self._last_watchdog_reload_ts = 0.0
         self._reload_debounce_timer = None
         self._reload_timer_lock = threading.Lock()
 
         # Polling configuration
-        self._poll_interval = float(
+        _watchdog_poll_interval_raw = as_float(
             self.config.get("watchdog_poll_interval_seconds", 60.0)
         )
+        if _watchdog_poll_interval_raw is None:
+            _watchdog_poll_interval_raw = 60.0
+        self._poll_interval = _watchdog_poll_interval_raw
         self._last_stat_snapshot = None
         self._poll_stop = None
         self._poll_thread = None
@@ -2059,6 +2060,34 @@ class ZoneRecords(BasePlugin):
 
         # Optional AXFR polling
         axfr_polling.start_axfr_polling(self)
+
+    def client_host_for_ip(self, client_ip: str) -> str | None:
+        """Brief: Return the zone PTR hostname for a client IP (non-blocking).
+
+        Inputs:
+          - client_ip: Client IP address string (IPv4 or IPv6).
+
+        Outputs:
+          - Hostname (trailing dot stripped) when the loaded zone has a PTR
+            record for the address, else None.
+
+        Notes:
+          - The record table is read under a try-lock: while records reload,
+            the lookup is skipped instead of blocking the query path.
+          - When several PTRs share the IP (e.g. two pinned A records), the
+            lexicographically first target wins so stamps stay deterministic.
+        """
+
+        owner = ip_to_reverse_owner(client_ip)
+        if owner is None:
+            return None
+        values = resolver._get_reverse_ptr_values(
+            self, owner, int(QTYPE.PTR), blocking=False
+        )
+        if not values:
+            return None
+        host = min(str(value) for value in values)
+        return host[:-1] if host.endswith(".") else host
 
     def pre_resolve(
         self, qname: str, qtype: int, req: bytes, ctx: PluginContext
@@ -2250,6 +2279,7 @@ class ZoneRecords(BasePlugin):
                         for z in zones_raw
                         if isinstance(z, dict) and z.get("zone")
                     ]
+                load_manifest: Any = None
                 try:
                     from .journal import load_manifest
                 except Exception:
@@ -2565,7 +2595,9 @@ class ZoneRecords(BasePlugin):
             state_dir = getattr(self, "_dns_update_journal_state_dir", None)
         if not state_dir:
             try:
-                from foghorn.runtime_config import get_runtime_state_dir
+                from foghorn.runtime_config import (  # type: ignore[attr-defined]
+                    get_runtime_state_dir,
+                )
 
                 runtime_state_dir = get_runtime_state_dir()
                 if runtime_state_dir:
@@ -2609,7 +2641,7 @@ class ZoneRecords(BasePlugin):
         """
         from . import commit as zone_commit
 
-        check = self.admin_validate_record_mutation(
+        check: Any = self.admin_validate_record_mutation(
             owner=owner,
             qtype=qtype,
             value=value,
@@ -2626,7 +2658,10 @@ class ZoneRecords(BasePlugin):
         if persist:
             allowed_paths = self._admin_editable_file_paths()
             if not allowed_paths:
-                raise ValueError("no editable file paths are configured")
+                raise ValueError(
+                    "no editable file paths are configured: set "
+                    "admin_editable_file_paths or file_paths in the plugin config"
+                )
             if file_path is not None and str(file_path).strip():
                 chosen = os.path.expanduser(str(file_path).strip())
                 if chosen not in allowed_paths:
@@ -2777,7 +2812,10 @@ class ZoneRecords(BasePlugin):
         if persist:
             allowed_paths = self._admin_editable_file_paths()
             if not allowed_paths:
-                raise ValueError("no editable file paths are configured")
+                raise ValueError(
+                    "no editable file paths are configured: set "
+                    "admin_editable_file_paths or file_paths in the plugin config"
+                )
             if file_path is not None and str(file_path).strip():
                 chosen = os.path.expanduser(str(file_path).strip())
                 if chosen not in allowed_paths:
@@ -2818,6 +2856,7 @@ class ZoneRecords(BasePlugin):
                         "\n".join(out_lines).rstrip("\n") + ("\n" if out_lines else "")
                     )
 
+        actions: list[dict[str, object]]
         if qtype_i is None:
             actions = [{"type": "name_delete_all", "owner": owner_norm}]
         elif value_text is None:
@@ -2902,7 +2941,7 @@ class ZoneRecords(BasePlugin):
 
     def iter_zone_rrs_for_transfer(
         self, zone_apex: str, client_ip: str | None = None
-    ) -> list | None:
+    ) -> Iterable[RR] | None:
         """Brief: Export authoritative RRsets for a zone for AXFR/IXFR.
 
         Inputs:
@@ -2910,7 +2949,7 @@ class ZoneRecords(BasePlugin):
           - client_ip: Optional IP address of the AXFR/IXFR client.
 
         Outputs:
-          - list[RR]: All RRs in the zone suitable for AXFR/IXFR transfer, or
+          - Iterable[RR]: All RRs in the zone suitable for AXFR/IXFR transfer, or
             None when this plugin is not authoritative for the requested apex.
         """
         return transfer.iter_zone_rrs_for_transfer(self, zone_apex, client_ip)
@@ -2944,11 +2983,12 @@ class ZoneRecords(BasePlugin):
         """
         name_index: dict[str, dict[int, tuple[int, list[str], list[str]]]] = {}
         for (owner, qtype), entry in (self.records or {}).items():
+            entry_raw: Any = entry
             try:
-                ttl, values, sources = entry
+                ttl, values, sources = entry_raw
             except (TypeError, ValueError):
                 try:
-                    ttl, values = entry
+                    ttl, values = entry_raw
                     sources = []
                 except (TypeError, ValueError):
                     continue
@@ -2993,7 +3033,9 @@ class ZoneRecords(BasePlugin):
         state_dir = persistence_cfg.get("state_dir")
         if not state_dir:
             try:
-                from foghorn.runtime_config import get_runtime_state_dir
+                from foghorn.runtime_config import (  # type: ignore[attr-defined]
+                    get_runtime_state_dir,
+                )
 
                 runtime_state_dir = get_runtime_state_dir()
                 if runtime_state_dir:
@@ -3035,6 +3077,13 @@ class ZoneRecords(BasePlugin):
             0.0, float(time.time() - replay_started_at)
         )
         self._dns_update_replay_entries = int(replay_entries)
+        logger.info(
+            "DNS UPDATE journal replay: %d zones, %d entries, " "%.3fs (state_dir=%s)",
+            len(zones),
+            self._dns_update_replay_entries,
+            self._dns_update_replay_duration_seconds,
+            state_dir,
+        )
 
     def compact_dns_update_journals(
         self, zone_apex: str | None = None
@@ -3185,7 +3234,7 @@ def iter_axfr_messages(
     req: DNSRecord,
     client_ip: str | None = None,
     req_wire: bytes | None = None,
-) -> list[bytes]:
+) -> Iterable[bytes]:
     """Backward-compat wrapper for ZoneRecords-owned AXFR/IXFR message streaming."""
     return transfer.iter_axfr_messages(req, client_ip=client_ip, req_wire=req_wire)
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from dnslib import OPCODE, QTYPE, RCODE, DNSHeader, DNSRecord
 
@@ -56,7 +56,7 @@ def _get_any_query_policy(plugin: object) -> Tuple[bool, int, int]:
     return enabled, rrset_limit_int, record_limit_int
 
 
-def _entry_has_update_source(entry: object) -> bool:
+def _entry_has_update_source(entry: Any) -> bool:
     """Brief: Determine whether an RRset entry is tagged as update-sourced.
 
     Inputs:
@@ -66,7 +66,7 @@ def _entry_has_update_source(entry: object) -> bool:
       - bool: True when the entry has "update" in its sources list/set.
     """
     try:
-        _ttl, _values, sources = entry  # type: ignore[misc]
+        _ttl, _values, sources = entry
     except (ValueError, TypeError):
         return False
     if not isinstance(sources, (list, set)):
@@ -116,7 +116,7 @@ def _search_alias_applies(
 
 
 def _min_rrset_ttl(
-    rrsets: dict[int, tuple[int, list[str], list[str]]],
+    rrsets: dict[int, tuple[int, list[str], object]],
     default_ttl: int = 300,
 ) -> int:
     """Brief: Return the smallest positive TTL across owner RRsets.
@@ -212,7 +212,7 @@ def _add_positive_rrset_with_search_alias(
     ttl: int,
     values: List[str],
     include_dnssec: bool,
-    mapping_by_qtype: object = None,
+    mapping_by_qtype: Any = None,
 ) -> bool:
     """Brief: Add positive RRset data, synthesizing a search CNAME when needed.
 
@@ -273,6 +273,8 @@ def _get_reverse_ptr_values(
     plugin: object,
     reverse_owner: str,
     ptr_qtype: int,
+    *,
+    blocking: bool = True,
 ) -> List[str]:
     """Brief: Read PTR values for one reverse owner from ZoneRecords state.
 
@@ -280,15 +282,25 @@ def _get_reverse_ptr_values(
       - plugin: ZoneRecords plugin instance.
       - reverse_owner: Normalized reverse owner (in-addr.arpa/ip6.arpa).
       - ptr_qtype: Numeric PTR qtype code.
+      - blocking: When False, skip the lookup (empty result) instead of
+        waiting if the records lock is held by a reload. _records_lock is an
+        RLock, so a successful non-blocking acquire makes the guarded read
+        reentrant.
 
     Outputs:
       - list[str]: PTR rdata values for the owner, or an empty list.
     """
     lock = getattr(plugin, "_records_lock", None)
+    if lock is not None and not blocking and not lock.acquire(blocking=False):
+        return []
     lock_context = lock if lock is not None else contextlib.nullcontext()
-    with lock_context:
-        records = getattr(plugin, "records", {}) or {}
-        entry = records.get((reverse_owner, int(ptr_qtype)))
+    try:
+        with lock_context:
+            records = getattr(plugin, "records", {}) or {}
+            entry = records.get((reverse_owner, int(ptr_qtype)))
+    finally:
+        if lock is not None and not blocking:
+            lock.release()
 
     if entry is None:
         return []
@@ -363,7 +375,7 @@ def _targets_match_reverse_ptr_hostname(
             if not target_name:
                 continue
             setattr(ctx, "qname", target_name)
-            if bool(plugin.targets(ctx)):
+            if bool(getattr(plugin, "targets")(ctx)):
                 return True
     except Exception:
         return False
@@ -410,7 +422,9 @@ def handle_opcode(
             from foghorn.plugins.resolve.zone_records import _handle_notify_opcode
         except Exception:
             return None
-        return _handle_notify_opcode(plugin, opcode, qname, qtype, req, ctx)
+        return _handle_notify_opcode(
+            plugin, opcode, qname, qtype, req, ctx  # type: ignore[arg-type]
+        )
     # DNS UPDATE (RFC 2136)
     if (
         int(opcode)
@@ -515,7 +529,7 @@ def pre_resolve(
 
     # Honour BasePlugin client/listener/domain targeting.
     try:
-        if ctx is not None and not plugin.targets(ctx):
+        if ctx is not None and not getattr(plugin, "targets")(ctx):
             if not _targets_match_reverse_ptr_hostname(plugin, ctx, name, qtype_int):
                 return None
     except Exception:  # pragma: no cover - defensive

@@ -828,7 +828,9 @@ class KubernetesHosts(DynamicHostsPlugin):
             ).strip()
             or "dns_name"
         )
-        label_names = dns_names_from_labels(labels, label_key)
+        label_names = dns_names_from_labels(
+            labels if isinstance(labels, dict) else None, label_key
+        )
         bases: list[str] = []
         seen_bases: set[str] = set()
         for n in label_names + [resource_name]:
@@ -952,12 +954,10 @@ class KubernetesHosts(DynamicHostsPlugin):
                         ns_label,
                     )
                 for svc in services:
-                    meta = (
-                        svc.get("metadata")
-                        if isinstance(svc.get("metadata"), dict)
-                        else {}
-                    )
-                    spec = svc.get("spec") if isinstance(svc.get("spec"), dict) else {}
+                    meta_raw = svc.get("metadata")
+                    meta = meta_raw if isinstance(meta_raw, dict) else {}
+                    spec_raw = svc.get("spec")
+                    spec = spec_raw if isinstance(spec_raw, dict) else {}
                     sname = str(meta.get("name") or "")
                     sns = str(meta.get("namespace") or ns or "")
                     if not sname or not sns:
@@ -970,11 +970,8 @@ class KubernetesHosts(DynamicHostsPlugin):
                     for ext in spec.get("externalIPs") or []:
                         if ext:
                             ips.append(str(ext))
-                    labels = (
-                        meta.get("labels")
-                        if isinstance(meta.get("labels"), dict)
-                        else {}
-                    )
+                    labels_raw = meta.get("labels")
+                    labels = labels_raw if isinstance(labels_raw, dict) else {}
                     names = self._publish_names_for_resource(
                         resource_name=sname,
                         namespace=sns,
@@ -1047,14 +1044,10 @@ class KubernetesHosts(DynamicHostsPlugin):
                         ns_label,
                     )
                 for pod in pods:
-                    meta = (
-                        pod.get("metadata")
-                        if isinstance(pod.get("metadata"), dict)
-                        else {}
-                    )
-                    status = (
-                        pod.get("status") if isinstance(pod.get("status"), dict) else {}
-                    )
+                    meta_raw = pod.get("metadata")
+                    meta = meta_raw if isinstance(meta_raw, dict) else {}
+                    status_raw = pod.get("status")
+                    status = status_raw if isinstance(status_raw, dict) else {}
                     pname = str(meta.get("name") or "")
                     pns = str(meta.get("namespace") or ns or "")
                     if not pname or not pns:
@@ -1064,7 +1057,7 @@ class KubernetesHosts(DynamicHostsPlugin):
                         # Still index Running primarily; allow empty phase.
                         if phase.lower() not in ("running",):
                             continue
-                    ips: list[str] = []
+                    ips = []
                     pod_ip = status.get("podIP")
                     if pod_ip:
                         ips.append(str(pod_ip))
@@ -1075,11 +1068,8 @@ class KubernetesHosts(DynamicHostsPlugin):
                                 ips.append(ip_s)
                     if not ips:
                         continue
-                    labels = (
-                        meta.get("labels")
-                        if isinstance(meta.get("labels"), dict)
-                        else {}
-                    )
+                    labels_raw = meta.get("labels")
+                    labels = labels_raw if isinstance(labels_raw, dict) else {}
                     names = self._publish_names_for_resource(
                         resource_name=pname,
                         namespace=pns,

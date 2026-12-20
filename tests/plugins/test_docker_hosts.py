@@ -599,11 +599,13 @@ def test_docker_hosts_iter_containers_returns_empty_when_no_client(monkeypatch):
     assert items == []
 
 
-def test_docker_hosts_iter_containers_logs_and_returns_empty_on_exception(caplog):
+def test_docker_hosts_iter_containers_logs_and_returns_empty_on_exception(
+    monkeypatch, caplog
+):
     """Brief: _iter_containers_for_endpoint swallows DockerException and returns [].
 
     Inputs:
-      - caplog: pytest caplog fixture.
+      - monkeypatch/caplog: pytest fixtures.
 
     Outputs:
       - None; asserts warning log and empty return.
@@ -611,6 +613,11 @@ def test_docker_hosts_iter_containers_logs_and_returns_empty_on_exception(caplog
 
     mod = importlib.import_module("foghorn.plugins.resolve.docker_hosts")
     DockerHosts = mod.DockerHosts
+
+    # Keep setup independent of any local Docker daemon (like the test above):
+    # a real connection failure would claim this endpoint's condition-failure
+    # slot and suppress the warning asserted below.
+    monkeypatch.setattr(mod, "docker", None, raising=True)
 
     plugin = DockerHosts(endpoints=[{"url": "unix:///var/run/docker.sock"}])  # type: ignore[arg-type]
     plugin.setup()
@@ -627,7 +634,7 @@ def test_docker_hosts_iter_containers_logs_and_returns_empty_on_exception(caplog
     bad_client = types.SimpleNamespace(containers=BadContainers())
 
     # Replace the exception type and install the bad client.
-    mod.DockerException = DummyDockerExc  # type: ignore[attr-defined]
+    monkeypatch.setattr(mod, "DockerException", DummyDockerExc, raising=True)
     plugin._clients = {"unix:///var/run/docker.sock": bad_client}  # type: ignore[attr-defined]
 
     caplog.set_level("WARNING", logger=mod.__name__)
@@ -1048,10 +1055,10 @@ def test_docker_hosts_setup_continues_after_one_endpoint_fails(monkeypatch, capl
     assert "tcp://good.example:2376" in clients
     assert any("failed to create client" in r.getMessage() for r in caplog.records)
     assert any(
-        "connected to endpoint tcp://good.example:2376" in r.getMessage()
+        "connected to endpoint=tcp://good.example:2376" in r.getMessage()
         for r in caplog.records
     )
-    assert any("1 connected, 1 unavailable" in r.getMessage() for r in caplog.records)
+    assert any("connected=1, unavailable=1" in r.getMessage() for r in caplog.records)
 
 
 def test_docker_hosts_setup_continues_after_one_endpoint_fails_with_id(
@@ -1101,9 +1108,9 @@ def test_docker_hosts_setup_continues_after_one_endpoint_fails_with_id(
     assert "tcp://good.example:2376" in clients
     assert any("failed to create client" in r.getMessage() for r in caplog.records)
     assert any(
-        "connected to endpoint good-id" in r.getMessage() for r in caplog.records
+        "connected to endpoint=good-id" in r.getMessage() for r in caplog.records
     )
-    assert any("1 connected, 1 unavailable" in r.getMessage() for r in caplog.records)
+    assert any("connected=1, unavailable=1" in r.getMessage() for r in caplog.records)
 
 
 def test_docker_hosts_reload_loop_executes_reload_once(monkeypatch):

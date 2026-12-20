@@ -39,6 +39,7 @@ from foghorn.plugins.resolve.hosts_common import (
     sanitize_txt_chunk,
 )
 from foghorn.utils import condition_logging as condition_log
+from foghorn.utils.type_coercion import as_int, as_list
 
 logger = logging.getLogger(__name__)
 
@@ -573,7 +574,8 @@ class UnifiHosts(DynamicHostsPlugin):
           - None; populates maps and starts the poller when interval > 0.
         """
 
-        self._init_dynamic_hosts_state(default_ttl=int(self.config.get("ttl", 60)))
+        ttl_cfg = as_int(self.config.get("ttl", 60))
+        self._init_dynamic_hosts_state(default_ttl=60 if ttl_cfg is None else ttl_cfg)
         self._suffix = normalize_suffix(self.config.get("suffix"))
         self._discovery = bool(self.config.get("discovery", False))
         self._expose_txt_in_additional = bool(
@@ -590,14 +592,15 @@ class UnifiHosts(DynamicHostsPlugin):
         self._exclude_cidrs = parse_cidr_list(
             self.config.get("exclude_cidrs"), option_name="exclude_cidrs"
         )
-        try:
-            self._address_limit = max(0, int(self.config.get("address_limit", 0)))
-        except (TypeError, ValueError):
+        address_limit_raw = as_int(self.config.get("address_limit", 0))
+        if address_limit_raw is None:
             logger.warning(
                 "invalid address_limit %r; using 0 (unlimited)",
                 self.config.get("address_limit"),
             )
             self._address_limit = 0
+        else:
+            self._address_limit = max(0, address_limit_raw)
 
         self._include_kinds = {
             k for k in parse_str_list(self.config.get("include_kinds")) if k
@@ -635,22 +638,24 @@ class UnifiHosts(DynamicHostsPlugin):
 
         self._site_ids = {
             str(x).strip()
-            for x in (self.config.get("site_ids") or [])
+            for x in as_list(self.config.get("site_ids"), "site_ids")
             if str(x).strip()
         }
         self._site_names = {
             str(x).strip().lower()
-            for x in (self.config.get("site_names") or [])
+            for x in as_list(self.config.get("site_names"), "site_names")
             if str(x).strip()
         }
         self._exclude_site_ids = {
             str(x).strip()
-            for x in (self.config.get("exclude_site_ids") or [])
+            for x in as_list(self.config.get("exclude_site_ids"), "exclude_site_ids")
             if str(x).strip()
         }
         self._exclude_site_names = {
             str(x).strip().lower()
-            for x in (self.config.get("exclude_site_names") or [])
+            for x in as_list(
+                self.config.get("exclude_site_names"), "exclude_site_names"
+            )
             if str(x).strip()
         }
         self._include_names = parse_str_list(
@@ -661,12 +666,12 @@ class UnifiHosts(DynamicHostsPlugin):
         )
         self._include_macs = {
             normalize_mac_key(x)
-            for x in (self.config.get("include_macs") or [])
+            for x in as_list(self.config.get("include_macs"), "include_macs")
             if normalize_mac_key(x)
         }
         self._exclude_macs = {
             normalize_mac_key(x)
-            for x in (self.config.get("exclude_macs") or [])
+            for x in as_list(self.config.get("exclude_macs"), "exclude_macs")
             if normalize_mac_key(x)
         }
         self._include_networks = parse_str_list(
@@ -677,12 +682,12 @@ class UnifiHosts(DynamicHostsPlugin):
         )
         self._include_vlans = {
             str(x).strip()
-            for x in (self.config.get("include_vlans") or [])
+            for x in as_list(self.config.get("include_vlans"), "include_vlans")
             if str(x).strip() != ""
         }
         self._exclude_vlans = {
             str(x).strip()
-            for x in (self.config.get("exclude_vlans") or [])
+            for x in as_list(self.config.get("exclude_vlans"), "exclude_vlans")
             if str(x).strip() != ""
         }
         # Need network inventory when VLAN/network filters are configured.
@@ -705,14 +710,14 @@ class UnifiHosts(DynamicHostsPlugin):
             logger.warning("no usable endpoints configured; plugin will stay empty")
 
         positive = [
-            float(ep["interval"]) for ep in self._endpoints if float(ep["interval"]) > 0
+            float(ep["interval"]) for ep in self._endpoints if float(ep["interval"]) > 0  # type: ignore[arg-type]
         ]
         if positive:
             self._reload_interval = min(positive)
         else:
             try:
                 self._reload_interval = float(
-                    self.config.get("reload_interval_second", 120.0) or 0.0
+                    self.config.get("reload_interval_second", 120.0) or 0.0  # type: ignore[arg-type]
                 )
             except (TypeError, ValueError):
                 self._reload_interval = 120.0
@@ -733,7 +738,7 @@ class UnifiHosts(DynamicHostsPlugin):
         """
 
         endpoints_cfg: list[dict[str, object]] = []
-        for raw_item in raw_endpoints or []:
+        for raw_item in as_list(raw_endpoints):
             if not isinstance(raw_item, dict):
                 logger.warning("ignoring non-mapping endpoint %r", raw_item)
                 continue
@@ -787,7 +792,7 @@ class UnifiHosts(DynamicHostsPlugin):
                 interval = float(interval_raw)  # type: ignore[arg-type]
             except (TypeError, ValueError):
                 interval = float(
-                    self.config.get("reload_interval_second", 120.0) or 120.0
+                    self.config.get("reload_interval_second", 120.0) or 120.0  # type: ignore[arg-type]
                 )
             if interval < 0:
                 interval = 0.0
@@ -1361,7 +1366,7 @@ class UnifiHosts(DynamicHostsPlugin):
         model = str(row.get("model") or "").strip()
         site_name = str(site.get("name") or site.get("internalName") or "").strip()
         site_id = str(site.get("id") or "").strip()
-        networks = list(endpoint.get("_networks") or [])  # type: ignore[arg-type]
+        networks = list(endpoint.get("_networks") or [])  # type: ignore[call-overload]
 
         if not self._kind_allowed(kind):
             return False
@@ -1517,7 +1522,7 @@ class UnifiHosts(DynamicHostsPlugin):
                     s
                     for s in sites_raw
                     if self._site_allowed(
-                        s, endpoint_site_ids=list(endpoint.get("site_ids") or [])
+                        s, endpoint_site_ids=list(endpoint.get("site_ids") or [])  # type: ignore[call-overload]
                     )
                 ]
                 if not sites and sites_raw:
@@ -1530,7 +1535,7 @@ class UnifiHosts(DynamicHostsPlugin):
                 ep_ttl_override = endpoint.get("ttl")
                 try:
                     ep_ttl = (
-                        int(ep_ttl_override)
+                        int(ep_ttl_override)  # type: ignore[call-overload]
                         if ep_ttl_override is not None
                         else int(self._ttl)
                     )
