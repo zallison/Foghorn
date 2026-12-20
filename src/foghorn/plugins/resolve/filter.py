@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 from datetime import UTC, datetime
-from typing import Dict, Iterator, List, Literal, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterator, List, Literal, Optional, Set, Tuple, Union
 from zoneinfo import ZoneInfo
 
 from dnslib import AAAA as RDATA_AAAA
@@ -24,7 +24,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from foghorn.utils import ip_networks
 from foghorn.utils.current_cache import get_current_namespaced_cache, module_namespace
 
-from .base import BasePlugin, PluginContext, PluginDecision, plugin_aliases
+from .base import (
+    AdminPageSpec,
+    BasePlugin,
+    PluginContext,
+    PluginDecision,
+    plugin_aliases,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +281,7 @@ class TimeRule(BaseModel):
         """
         if isinstance(value, str):
             value = [value]
-        return [_normalize_time_rule_domain(item) for item in value]
+        return [_normalize_time_rule_domain(item) for item in value]  # type: ignore[attr-defined]
 
     @field_validator("days", mode="before")
     @classmethod
@@ -930,7 +936,7 @@ class Filter(BasePlugin):
 
         return dns_names.normalize_name(domain)
 
-    def add_to_cache(self, key: any, allowed: bool):
+    def add_to_cache(self, key: Any, allowed: bool):
         """Brief: Add a pre-resolve decision to the TTL cache.
 
         Inputs:
@@ -2149,7 +2155,7 @@ class Filter(BasePlugin):
             Integer seconds since epoch.
         """
         try:
-            raw = float(value)
+            raw = float(value)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return 0
         # Heuristic: values >=1e12 are ns; convert to seconds.
@@ -2577,3 +2583,129 @@ class Filter(BasePlugin):
                 break
 
         return allowed
+
+    def get_admin_pages(self) -> List[AdminPageSpec]:
+        """Describe the Filter admin documentation page for the web UI.
+
+        Returns a single page descriptor; the core UI renders it from the
+        plugin's Markdown documentation (kind "filter" -> filter.md).
+        """
+
+        return [
+            AdminPageSpec(
+                slug="filter",
+                title="Filter",
+                description=(
+                    "Domain, pattern, keyword and IP filtering rules for this "
+                    "Filter instance."
+                ),
+                layout="one_column",
+                kind="filter",
+            )
+        ]
+
+    def get_admin_ui_descriptor(self) -> Dict[str, object]:
+        """Describe the Filter admin UI using a generic snapshot layout.
+
+        Returns a mapping with the plugin instance name, a human-friendly
+        title, ordering hint, the "filter" kind for the frontend renderer,
+        the snapshot endpoint URL and a single kv summary section.
+        """
+
+        plugin_name = str(getattr(self, "name", "") or self.__class__.__name__)
+        snapshot_url = f"/api/v1/plugins/{plugin_name}/snapshot"
+        base_title = "Filter"
+        title = f"{base_title} ({plugin_name})" if plugin_name else base_title
+
+        layout: Dict[str, object] = {
+            "sections": [
+                {
+                    "id": "summary",
+                    "title": "Summary",
+                    "type": "kv",
+                    "path": "summary",
+                    "rows": [
+                        {"key": "default", "label": "Default policy"},
+                        {"key": "deny_response", "label": "Deny response"},
+                        {"key": "ttl", "label": "TTL (s)"},
+                        {"key": "timezone", "label": "Timezone"},
+                        {"key": "blocked_domains", "label": "Blocked domains"},
+                        {"key": "allowed_domains", "label": "Allowed domains"},
+                        {"key": "blocked_patterns", "label": "Patterns"},
+                        {"key": "blocked_keywords", "label": "Keywords"},
+                        {"key": "blocked_ips", "label": "IP rules"},
+                        {"key": "blocked_networks", "label": "Networks"},
+                        {"key": "time_rules", "label": "Time rules"},
+                    ],
+                },
+            ]
+        }
+
+        return {
+            "name": plugin_name,
+            "title": title,
+            "order": 78,
+            "kind": "filter",
+            "endpoints": {"snapshot": snapshot_url},
+            "layout": layout,
+        }
+
+    def get_http_snapshot(self) -> Dict[str, object]:
+        """Summarize Filter configuration and effective rule counts.
+
+        Extends the generic BasePlugin snapshot: the summary gains the
+        default policy, deny response, TTL and timezone, plus counts of the
+        compiled pattern/keyword/IP/network/time-rule structures and the
+        allow/deny domain rows in the blocklist database (inline entries and
+        file-loaded lists both live there).
+        """
+
+        snapshot = super().get_http_snapshot()
+        summary = snapshot.get("summary")
+        if not isinstance(summary, dict):
+            summary = {}
+            snapshot["summary"] = summary
+
+        try:
+            cfg = dict(self.config or {})
+        except Exception:  # pragma: no cover - defensive config access
+            cfg = {}
+
+        summary["default"] = str(getattr(self, "default", cfg.get("default", "deny")))
+        summary["deny_response"] = str(
+            getattr(self, "deny_response", cfg.get("deny_response", "nxdomain"))
+        )
+        try:
+            summary["ttl"] = int(cfg.get("ttl", 300) or 0)  # type: ignore[call-overload]
+        except (TypeError, ValueError):
+            summary["ttl"] = None
+        summary["timezone"] = str(cfg.get("timezone") or "system local")
+
+        summary["blocked_patterns"] = len(getattr(self, "blocked_patterns", []) or [])
+        summary["blocked_keywords"] = len(
+            getattr(self, "blocked_keywords", set()) or set()
+        )
+        summary["blocked_ips"] = len(getattr(self, "blocked_ips", {}) or {})
+        summary["blocked_networks"] = len(getattr(self, "blocked_networks", {}) or {})
+        summary["time_rules"] = len(getattr(self, "_time_rules", []) or [])
+
+        blocked_count = 0
+        allowed_count = 0
+        conn = getattr(self, "conn", None)
+        if conn is not None:
+            try:
+                with self._db_lock:
+                    cur = conn.execute(
+                        "SELECT mode, COUNT(*) FROM blocked_domains GROUP BY mode"
+                    )
+                    for mode, count in cur.fetchall():
+                        if str(mode) == "allow":
+                            allowed_count = int(count)
+                        else:
+                            blocked_count = int(count)
+            except Exception:  # pragma: no cover - defensive: DB unavailable
+                pass
+        summary["blocked_domains"] = blocked_count
+        summary["allowed_domains"] = allowed_count
+
+        return snapshot

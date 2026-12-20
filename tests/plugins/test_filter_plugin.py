@@ -1274,3 +1274,67 @@ def test_build_deny_decision_post_unknown_mode_defaults_to_deny(tmp_path):
         dec = p.post_resolve("ex.com", QTYPE.A, resp, ctx)
         assert isinstance(dec, PluginDecision)
         assert dec.action == "deny"
+
+
+def test_filter_admin_ui_descriptor_and_snapshot(tmp_path):
+    """
+    Brief: Descriptor and snapshot expose the admin summary for Filter.
+
+    Inputs:
+      - None
+
+    Outputs:
+      - None: Asserts descriptor keys and snapshot summary counts.
+    """
+    db = tmp_path / "bl_admin.db"
+    p = Filter(
+        db_path=str(db),
+        default="allow",
+        deny_response="refused",
+        ttl=120,
+        timezone="Europe/Warsaw",
+        blocked_domains=["bad.example"],
+        allowed_domains=["good.example"],
+        blocked_patterns=[r"\.ads\."],
+        blocked_keywords=["malware"],
+        blocked_ips=["192.0.2.1", "198.51.100.0/24"],
+    )
+    p.setup()
+    p.name = "malware_and_ads"
+
+    pages = p.get_admin_pages()
+    assert len(pages) == 1
+    assert pages[0].slug == "filter"
+    assert pages[0].title == "Filter"
+    assert pages[0].kind == "filter"
+
+    descriptor = p.get_admin_ui_descriptor()
+    assert descriptor["name"] == "malware_and_ads"
+    assert descriptor["kind"] == "filter"
+    assert descriptor["title"] == "Filter (malware_and_ads)"
+    assert descriptor["order"] == 78
+    assert (
+        descriptor["endpoints"]["snapshot"]
+        == "/api/v1/plugins/malware_and_ads/snapshot"
+    )
+    sections = descriptor["layout"]["sections"]
+    assert sections[0]["id"] == "summary"
+    assert sections[0]["type"] == "kv"
+    assert sections[0]["path"] == "summary"
+
+    snapshot = p.get_http_snapshot()
+    summary = snapshot["summary"]
+    assert summary["default"] == "allow"
+    assert summary["deny_response"] == "refused"
+    assert summary["ttl"] == 120
+    assert summary["timezone"] == "Europe/Warsaw"
+    assert summary["blocked_domains"] == 1
+    assert summary["allowed_domains"] == 1
+    assert summary["blocked_patterns"] == 1
+    assert summary["blocked_keywords"] == 1
+    assert summary["blocked_ips"] == 1
+    assert summary["blocked_networks"] == 1
+    assert summary["time_rules"] == 0
+
+    with closing(p.conn):
+        pass

@@ -903,14 +903,15 @@ def test_increment_window_default_now_uses_time(monkeypatch, tmp_path):
 
 
 def test_get_http_snapshot_includes_current_rps(tmp_path, monkeypatch):
-    """Brief: get_http_snapshot includes active current_rps in settings.
+    """Brief: get_http_snapshot reports live current_rps under activity.
 
     Inputs:
       - tmp_path: pytest temporary path for sqlite DB.
       - monkeypatch: fixture used to pin time to one active request window.
 
     Outputs:
-      - None: asserts settings.current_rps reflects the in-progress global window.
+      - None: asserts activity.current_rps reflects the in-progress global
+        window, and that settings no longer carries live measurements.
     """
 
     db = tmp_path / "rl-snapshot-current-rps.db"
@@ -932,10 +933,13 @@ def test_get_http_snapshot_includes_current_rps(tmp_path, monkeypatch):
 
     settings = snapshot.get("settings")
     assert isinstance(settings, dict)
-    assert float(settings.get("current_rps", -1.0)) == pytest.approx(2.5)
-    assert float(settings.get("rps_1m", -1.0)) == pytest.approx(0.0)
-    assert float(settings.get("rps_5m", -1.0)) == pytest.approx(0.0)
-    assert float(settings.get("rps_10m", -1.0)) == pytest.approx(0.0)
+    activity = snapshot.get("activity")
+    assert isinstance(activity, dict)
+    assert float(activity.get("current_rps", -1.0)) == pytest.approx(2.5)
+    assert "current_rps" not in settings
+    assert float(activity.get("rps_1m", -1.0)) == pytest.approx(0.0)
+    assert float(activity.get("rps_5m", -1.0)) == pytest.approx(0.0)
+    assert float(activity.get("rps_10m", -1.0)) == pytest.approx(0.0)
 
 
 def test_get_http_snapshot_passes_config_only_keys_through(tmp_path):
@@ -996,9 +1000,11 @@ def test_get_http_snapshot_includes_recent_global_rps_metrics(tmp_path, monkeypa
 
     settings = snapshot.get("settings")
     assert isinstance(settings, dict)
-    assert float(settings.get("rps_1m", 0.0)) > 0.0
-    assert float(settings.get("rps_5m", 0.0)) > 0.0
-    assert float(settings.get("rps_10m", 0.0)) > 0.0
+    activity = snapshot.get("activity")
+    assert isinstance(activity, dict)
+    assert float(activity.get("rps_1m", 0.0)) > 0.0
+    assert float(activity.get("rps_5m", 0.0)) > 0.0
+    assert float(activity.get("rps_10m", 0.0)) > 0.0
 
 
 def test_increment_window_is_atomic_under_concurrency(tmp_path):
@@ -2320,12 +2326,15 @@ def test_admin_descriptor_snapshot_and_shutdown_branches(tmp_path):
     assert pages
     assert descriptor.get("name")
     assert descriptor.get("kind") == "rate_limit"
-    # The raw config table was dropped; Settings is the single section and
-    # carries the config-only knobs as labeled rows.
+    # The raw config table was dropped; Settings carries the config-only
+    # knobs as labeled rows, and a separate Activity section carries the
+    # live RPS measurements.
     sections = (descriptor.get("layout") or {}).get("sections") or []
-    assert [s.get("id") for s in sections] == ["settings"]
+    assert [s.get("id") for s in sections] == ["settings", "activity"]
     row_keys = {r.get("key") for r in sections[0].get("rows") or []}
     assert {"active_window_max_keys", "deny_delay", "ttl", "targets"} <= row_keys
+    activity_keys = {r.get("key") for r in sections[1].get("rows") or []}
+    assert {"current_rps", "rps_1m", "total_avg_rps", "window_max_rps"} <= activity_keys
     assert set(snapshot_stats.keys()) == {
         "total_avg_rps",
         "total_max_rps",

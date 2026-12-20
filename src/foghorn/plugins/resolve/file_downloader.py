@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from foghorn.security_limits import maybe_parse_content_length
 from foghorn.utils import condition_logging as condition_log
+from foghorn.utils.type_coercion import as_float, as_int, as_list
 
 from .base import AdminPageSpec, BasePlugin
 
@@ -126,7 +127,7 @@ class FileDownloader(BasePlugin):
 
         return FileDownloaderConfig
 
-    def __init__(self, **config):
+    def __init__(self, **config) -> None:
         """Brief: Initialize FileDownloader configuration and merge URL sources.
 
         Inputs:
@@ -147,8 +148,8 @@ class FileDownloader(BasePlugin):
         # Global defaults for per-URL options. add_comment may be None to
         # indicate "no header"; headers are only written when the effective
         # value is True.
-        self._default_add_comment: Optional[bool] = self.config.get(
-            "add_comment", False
+        self._default_add_comment: Optional[bool] = bool(
+            self.config.get("add_comment", False)
         )
         self._default_hash_filenames: bool = bool(
             self.config.get("hash_filenames", False)
@@ -159,7 +160,7 @@ class FileDownloader(BasePlugin):
         raw_allowlist = self.config.get("allowlist_hosts")
         self._allowlist_hosts: List[str] = [
             str(host).strip().lower()
-            for host in (raw_allowlist or [])
+            for host in as_list(raw_allowlist, "allowlist_hosts")
             if str(host).strip()
         ]
         self._head_check: str = str(self.config.get("head_check", "stale")).lower()
@@ -167,12 +168,13 @@ class FileDownloader(BasePlugin):
         # Public, string-only URL list preserved for backwards compatibility and
         # tests. Per-URL options are tracked separately in _url_options.
         self.urls: List[str] = []
-        self._url_options: dict[str, dict[str, Optional[bool] | bool]] = {}
+        self._url_options: dict[str, dict[str, object]] = {}
 
-        raw_urls = self.config.get("urls", []) or []
-        self._init_urls_with_options(raw_urls)
+        self._init_urls_with_options(as_list(self.config.get("urls"), "urls"))
 
-        self.url_files: List[str] = list(self.config.get("url_files", []) or [])
+        self.url_files: List[str] = [
+            str(path) for path in as_list(self.config.get("url_files"), "url_files")
+        ]
         # interval_days is the primary public setting; interval_seconds remains an
         # internal, seconds-based representation. The legacy config key
         # 'interval_seconds' is still accepted as a deprecated alias.
@@ -180,24 +182,25 @@ class FileDownloader(BasePlugin):
         legacy_interval_seconds = self.config.get("interval_seconds")
         self.interval_seconds: int | None
         if interval_days_cfg is not None:
-            try:
-                days = float(interval_days_cfg)
-                self.interval_seconds = int(days * ONE_DAY_SECONDS)
-            except (TypeError, ValueError):
+            days = as_float(interval_days_cfg)
+            if days is None:
                 logger.warning(
                     "FileDownloader interval_days %r is invalid; disabling periodic refresh",
                     interval_days_cfg,
                 )
                 self.interval_seconds = None
+            else:
+                self.interval_seconds = int(days * ONE_DAY_SECONDS)
         elif legacy_interval_seconds is not None:
-            try:
-                self.interval_seconds = int(legacy_interval_seconds)
-            except (TypeError, ValueError):
+            legacy_seconds = as_int(legacy_interval_seconds)
+            if legacy_seconds is None:
                 logger.warning(
                     "FileDownloader interval_seconds %r is invalid; disabling periodic refresh",
                     legacy_interval_seconds,
                 )
                 self.interval_seconds = None
+            else:
+                self.interval_seconds = legacy_seconds
         else:
             self.interval_seconds = None
         self._last_run: float = 0.0
@@ -281,34 +284,8 @@ class FileDownloader(BasePlugin):
           >>> dl.setup()  # doctest: +SKIP
         """
 
-        # Merge URLs from url_files
-        if self.url_files:
-            try:
-                urls_from_files = self._read_url_files(self.url_files)
-                merged: Set[str] = set(self.urls)
-                merged.update(urls_from_files)
-
-                # Ensure all new URLs have option records using plugin defaults.
-                for url in urls_from_files:
-                    if url not in self._url_options:
-                        self._url_options[url] = {
-                            "hash_filenames": self._default_hash_filenames,
-                            "add_comment": self._default_add_comment,
-                        }
-
-                self.urls = sorted(merged)
-                logger.debug(
-                    "FileDownloader added %d URLs from url_files", len(urls_from_files)
-                )
-            except (
-                Exception
-            ) as e:  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-                condition_log.note_condition_failure(
-                    self,
-                    "url-files-read",
-                    "Failed reading url_files: %s",
-                    e,
-                )
+        # Merge URLs from url_files (idempotent; __init__ already merged once).
+        self._merge_urls_from_files()
 
         os.makedirs(self.download_path, exist_ok=True)
         # Initial fetch at startup; failures propagate to caller so that
@@ -339,6 +316,17 @@ class FileDownloader(BasePlugin):
             # Already started
             return
 
+        self._start_periodic_refresh(interval)
+
+    def _start_periodic_refresh(self, interval: int) -> None:
+        """Brief: Start the background thread that refreshes lists periodically.
+
+        Inputs:
+          - interval: Refresh interval in seconds (must be positive).
+
+        Outputs:
+          - None; sets _stop_event and _background_thread on success.
+        """
         self._stop_event = threading.Event()
 
         def _loop() -> None:
@@ -593,42 +581,78 @@ class FileDownloader(BasePlugin):
         if self._is_failure_cooldown_active(url, now):
             return False
 
+        try:
+            local_mtime = os.path.getmtime(filepath)
+        except OSError:
+            # If we cannot stat the file, fall back to remote checks.
+            return self._remote_is_newer(url, filepath, now)
+
         # Do not update files that are younger than the configured interval_days
         # (when present) or younger than one day by default; during setup this
         # prevents recently-created list files from being rewritten unnecessarily.
-        try:
-            local_mtime = os.path.getmtime(filepath)
-            min_age = ONE_DAY_SECONDS
-            if self.interval_seconds is not None:
-                try:
-                    min_age = max(0, int(self.interval_seconds))
-                except (
-                    TypeError,
-                    ValueError,
-                ):  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
-                    min_age = ONE_DAY_SECONDS
-            age_seconds = now - local_mtime
-            if self._head_check == "never":
-                return age_seconds >= min_age
-            if self._head_check not in {"always", "half_age", "stale"}:
-                logger.warning(
-                    "FileDownloader head_check %r is invalid; defaulting to 'half_age'",
-                    self._head_check,
-                )
-                self._head_check = "half_age"
-            if self._head_check == "stale" and age_seconds < min_age:
-                return False
-            if self._head_check == "half_age" and age_seconds < (min_age / 2):
-                return False
-        except OSError:
-            # If we cannot stat the file, fall back to remote checks.
-            pass
+        min_age = self._effective_min_age_seconds()
+        age_seconds = now - local_mtime
+        if self._head_check == "never":
+            return age_seconds >= min_age
+        self._normalize_head_check()
+        if self._head_check == "stale" and age_seconds < min_age:
+            return False
+        if self._head_check == "half_age" and age_seconds < (min_age / 2):
+            return False
+        return self._remote_is_newer(url, filepath, now)
 
+    def _effective_min_age_seconds(self) -> int:
+        """Brief: Minimum local file age (seconds) before a refresh is considered.
+
+        Inputs:
+          - None; uses self.interval_seconds.
+
+        Outputs:
+          - ONE_DAY_SECONDS when no interval is configured or it is invalid;
+            otherwise the configured interval, never negative.
+        """
+        if self.interval_seconds is None:
+            return ONE_DAY_SECONDS
+        try:
+            return max(0, int(self.interval_seconds))
+        except (
+            TypeError,
+            ValueError,
+        ):  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
+            return ONE_DAY_SECONDS
+
+    def _normalize_head_check(self) -> None:
+        """Brief: Reset an invalid head_check setting to 'half_age' with a warning.
+
+        Inputs:
+          - None; mutates self._head_check in place when invalid.
+
+        Outputs:
+          - None.
+        """
+        if self._head_check not in {"always", "half_age", "stale"}:
+            logger.warning(
+                "FileDownloader head_check %r is invalid; defaulting to 'half_age'",
+                self._head_check,
+            )
+            self._head_check = "half_age"
+
+    def _remote_is_newer(self, url: str, filepath: str, now: float) -> bool:
+        """Brief: HEAD the upstream list and report whether it is newer than local.
+
+        Inputs:
+          - url: Source URL to inspect.
+          - filepath: Local list file path whose mtime is the comparison point.
+          - now: Current time, used for failure backoff bookkeeping.
+
+        Outputs:
+          - True when the remote Last-Modified header is newer than the local
+            file; False when the header is missing, unparsable, or the request
+            fails (failures are recorded for backoff).
+        """
         res: requests.Response | None = None
         try:
-            logger.info(
-                "checking upstream (HEAD) for %s", self._get_url_display_name(url)
-            )
+            logger.info("checking upstream=%s", self._get_url_display_name(url))
             res = self._request_with_safe_redirects(
                 method="HEAD",
                 url=url,
@@ -754,7 +778,8 @@ class FileDownloader(BasePlugin):
 
     def _get_url_display_name(self, url: str) -> str:
         """Brief: Return the id of a URL if available, otherwise the URL."""
-        return self._url_options.get(url, {}).get("id") or url
+        url_id: object = self._url_options.get(url, {}).get("id")
+        return str(url_id) if url_id else url
 
     def _get_effective_url_options(self, url: str) -> tuple[bool, Optional[bool]]:
         """Brief: Resolve per-URL options for hash_filenames and add_comment.
@@ -774,7 +799,10 @@ class FileDownloader(BasePlugin):
             return self._default_hash_filenames, self._default_add_comment
 
         use_hashed = bool(opts.get("hash_filenames", self._default_hash_filenames))
-        add_comment = opts.get("add_comment", self._default_add_comment)
+        raw_add_comment: object = opts.get("add_comment", self._default_add_comment)
+        add_comment: Optional[bool] = (
+            raw_add_comment if isinstance(raw_add_comment, bool) else None
+        )
         return use_hashed, add_comment
 
     def _url_hash12(self, url: str) -> str:
@@ -1299,18 +1327,19 @@ class FileDownloader(BasePlugin):
         current_url = self._validate_and_normalize_url(url, source=source)
         redirect_hops = 0
         while True:
-            request_kwargs = {
-                "timeout": int(timeout),
-                "allow_redirects": False,
-            }
             if method_norm == "GET":
                 response = requests.get(
                     current_url,
                     stream=bool(stream),
-                    **request_kwargs,
+                    timeout=int(timeout),
+                    allow_redirects=False,
                 )
             else:
-                response = requests.head(current_url, **request_kwargs)
+                response = requests.head(
+                    current_url,
+                    timeout=int(timeout),
+                    allow_redirects=False,
+                )
 
             location = response.headers.get("Location")
             if response.status_code not in {301, 302, 303, 307, 308} or not location:

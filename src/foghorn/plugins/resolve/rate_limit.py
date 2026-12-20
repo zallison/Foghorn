@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Mapping
+from typing import Any
 
 from dnslib import QTYPE, RCODE, DNSRecord
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -23,6 +24,7 @@ from foghorn.plugins.resolve.base import (
 from foghorn.utils import dns_names, ip_networks
 from foghorn.utils.current_cache import TTLCacheAdapter, module_namespace
 from foghorn.utils.register_caches import registered_lru_cache
+from foghorn.utils.type_coercion import as_float, as_int
 
 logger = logging.getLogger(__name__)
 _GLOBAL_RPS_DB_KEY = "global"
@@ -566,6 +568,10 @@ class RateLimit(BasePlugin):
         # blocked episode.  Resets when the key's rate drops below threshold.
         self.deny_log_first_n = self._parse_int_config("deny_log_first_n", 3, minimum=0)
         self._deny_episode_count: dict[str, int] = {}
+        # Sibling episode counters kept in sync with the reset paths in
+        # admin_clear_profiles and the admin reset endpoint.
+        self._burst_exceeded_count: dict[str, int] = {}
+        self._below_threshold_count: dict[str, int] = {}
         self._deny_episode_lock = threading.Lock()
 
         # Deny policy configuration
@@ -588,16 +594,14 @@ class RateLimit(BasePlugin):
             )
             deny_resp = "nxdomain"
         self.deny_response: str = deny_resp
-        self.deny_response_ip4: str | None = self.config.get("deny_response_ip4")
-        self.deny_response_ip6: str | None = self.config.get("deny_response_ip6")
+        self.deny_response_ip4 = self.config.get("deny_response_ip4")
+        self.deny_response_ip6 = self.config.get("deny_response_ip6")
 
         # TTL for synthetic IP responses when deny_response == 'ip'
-        try:
-            self._ttl = int(self.config.get("ttl", 60))
-        except (
-            TypeError,
-            ValueError,
-        ):  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
+        self._ttl = as_int(self.config.get("ttl", 60))
+        if (
+            self._ttl is None
+        ):  # pragma: no cover - defensive: malformed ttl config is not worth dedicated tests
             self._ttl = 60
 
         # Per-key rolling window counters (key -> "window_id:count").
@@ -707,9 +711,8 @@ class RateLimit(BasePlugin):
         raw = self.config.get(key, default)
         if key == "bucket_network_prefix_v4":
             raw = _normalize_prefix_length_value(raw)
-        try:
-            value = int(raw)
-        except (TypeError, ValueError):
+        value = as_int(raw)
+        if value is None:
             logger.warning("%s non-integer %r; using %d", key, raw, default)
             return default
         if value < minimum:
@@ -742,9 +745,8 @@ class RateLimit(BasePlugin):
         """
 
         raw = self.config.get(key, default)
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
+        value = as_float(raw)
+        if value is None:
             logger.warning("%s non-float %r; using %s", key, raw, default)
             return default
         if value < minimum:
@@ -2931,10 +2933,6 @@ class RateLimit(BasePlugin):
                             "label": "Per-bucket max RPS",
                         },
                         {"key": "global_max_rps", "label": "Global max RPS"},
-                        {"key": "current_rps", "label": "Current RPS"},
-                        {"key": "rps_1m", "label": "RPS (1m)"},
-                        {"key": "rps_5m", "label": "RPS (5m)"},
-                        {"key": "rps_10m", "label": "RPS (10m)"},
                         {
                             "key": "stats_log_interval_seconds",
                             "label": "Stats log interval (s)",
@@ -2942,22 +2940,6 @@ class RateLimit(BasePlugin):
                         {
                             "key": "stats_window_seconds",
                             "label": "Stats window (s)",
-                        },
-                        {
-                            "key": "total_avg_rps",
-                            "label": "Average RPS (total)",
-                        },
-                        {
-                            "key": "total_max_rps",
-                            "label": "Max RPS (total)",
-                        },
-                        {
-                            "key": "window_avg_rps",
-                            "label": "Average RPS (last stats_window_seconds)",
-                        },
-                        {
-                            "key": "window_max_rps",
-                            "label": "Max RPS (last stats_window_seconds)",
                         },
                         {
                             "key": "bucket_network_prefix_v4",
@@ -2999,6 +2981,36 @@ class RateLimit(BasePlugin):
                         },
                     ],
                 },
+                {
+                    # Live measurements live apart from configuration rows so
+                    # the admin UI can present settings and activity separately.
+                    "id": "activity",
+                    "title": "Activity",
+                    "type": "kv",
+                    "path": "activity",
+                    "rows": [
+                        {"key": "current_rps", "label": "Current RPS"},
+                        {"key": "rps_1m", "label": "RPS (1m)"},
+                        {"key": "rps_5m", "label": "RPS (5m)"},
+                        {"key": "rps_10m", "label": "RPS (10m)"},
+                        {
+                            "key": "total_avg_rps",
+                            "label": "Average RPS (total)",
+                        },
+                        {
+                            "key": "total_max_rps",
+                            "label": "Max RPS (total)",
+                        },
+                        {
+                            "key": "window_avg_rps",
+                            "label": "Average RPS (last stats_window_seconds)",
+                        },
+                        {
+                            "key": "window_max_rps",
+                            "label": "Max RPS (last stats_window_seconds)",
+                        },
+                    ],
+                },
             ]
         }
 
@@ -3011,6 +3023,20 @@ class RateLimit(BasePlugin):
             "layout": layout,
         }
 
+    def _snapshot_setting(self, name: str, default: object) -> Any:
+        """Brief: Return the raw value behind one admin-snapshot settings row.
+
+        Inputs:
+          - name: Row name; used for both the runtime attribute and the config
+            key (they match for settings rows).
+          - default: Fallback config value when neither is present.
+
+        Outputs:
+          - Any: The runtime attribute when set, else the configured value,
+            else ``default``; callers coerce to the row's concrete type.
+        """
+        return getattr(self, name, self.config.get(name, default))
+
     def get_http_snapshot(self) -> dict[str, object]:
         """Brief: Summarize RateLimit configuration and derived runtime settings.
 
@@ -3021,6 +3047,8 @@ class RateLimit(BasePlugin):
           - dict with keys:
               * summary/config_items (from BasePlugin.get_http_snapshot)
               * settings: derived settings used for enforcement and keying
+              * activity: live RPS measurements (current window, recent
+                lookbacks, total/window average and max)
         """
 
         snapshot = super().get_http_snapshot()
@@ -3034,155 +3062,77 @@ class RateLimit(BasePlugin):
         recent_rps_1m = float(self._get_recent_global_rps(60))
         recent_rps_5m = float(self._get_recent_global_rps(5 * 60))
         recent_rps_10m = float(self._get_recent_global_rps(10 * 60))
-        snapshot["settings"] = {
-            "mode": str(getattr(self, "mode", self.config.get("mode", "per_client"))),
-            "window_seconds": int(
-                getattr(self, "window_seconds", self.config.get("window_seconds", 10))
-                or 10
-            ),
+        settings: dict[str, object] = {
+            "mode": str(self._snapshot_setting("mode", "per_client")),
+            "window_seconds": int(self._snapshot_setting("window_seconds", 10) or 10),
             "limit_recalc_windows": int(
-                getattr(
-                    self,
-                    "limit_recalc_windows",
-                    self.config.get("limit_recalc_windows", 10),
-                )
-                or 10
+                self._snapshot_setting("limit_recalc_windows", 10) or 10
             ),
-            "warmup_windows": int(
-                getattr(self, "warmup_windows", self.config.get("warmup_windows", 6))
-                or 0
-            ),
+            "warmup_windows": int(self._snapshot_setting("warmup_windows", 6) or 0),
             "warmup_max_rps": float(
-                getattr(self, "warmup_max_rps", self.config.get("warmup_max_rps", 0.0))
-                or 0.0
+                self._snapshot_setting("warmup_max_rps", 0.0) or 0.0
             ),
-            "alpha": float(
-                getattr(self, "alpha", self.config.get("alpha", 0.2)) or 0.0
-            ),
+            "alpha": float(self._snapshot_setting("alpha", 0.2) or 0.0),
             "alpha_down": float(
-                getattr(
-                    self,
-                    "alpha_down",
-                    self.config.get("alpha_down", getattr(self, "alpha", 0.2)),
-                )
-                or 0.0
+                self._snapshot_setting("alpha_down", getattr(self, "alpha", 0.2)) or 0.0
             ),
-            "burst_factor": float(
-                getattr(self, "burst_factor", self.config.get("burst_factor", 3.0))
-                or 0.0
-            ),
-            "burst_windows": int(
-                getattr(self, "burst_windows", self.config.get("burst_windows", 6)) or 0
-            ),
+            "burst_factor": float(self._snapshot_setting("burst_factor", 3.0) or 0.0),
+            "burst_windows": int(self._snapshot_setting("burst_windows", 6) or 0),
             "burst_reset_windows": int(
-                getattr(
-                    self,
-                    "burst_reset_windows",
-                    self.config.get("burst_reset_windows", 20),
-                )
-                or 0
+                self._snapshot_setting("burst_reset_windows", 20) or 0
             ),
-            "bootstrap_rps": float(
-                getattr(self, "bootstrap_rps", self.config.get("bootstrap_rps", 0.0))
-                or 0.0
-            ),
+            "bootstrap_rps": float(self._snapshot_setting("bootstrap_rps", 0.0) or 0.0),
             "min_enforce_rps": float(
-                getattr(
-                    self, "min_enforce_rps", self.config.get("min_enforce_rps", 50.0)
-                )
-                or 0.0
+                self._snapshot_setting("min_enforce_rps", 50.0) or 0.0
             ),
             "min_burst_threshold": float(
-                getattr(
-                    self,
-                    "min_burst_threshold",
-                    self.config.get(
-                        "min_burst_threshold",
-                        getattr(self, "min_enforce_rps", 50.0),
-                    ),
+                self._snapshot_setting(
+                    "min_burst_threshold", getattr(self, "min_enforce_rps", 50.0)
                 )
                 or 0.0
             ),
             "max_enforce_rps": float(
-                getattr(
-                    self, "max_enforce_rps", self.config.get("max_enforce_rps", 5000.0)
-                )
-                or 0.0
+                self._snapshot_setting("max_enforce_rps", 5000.0) or 0.0
             ),
             "global_max_rps": float(
-                getattr(self, "global_max_rps", self.config.get("global_max_rps", 0.0))
-                or 0.0
+                self._snapshot_setting("global_max_rps", 0.0) or 0.0
             ),
+            "stats_log_interval_seconds": int(
+                self._snapshot_setting("stats_log_interval_seconds", 900) or 0
+            ),
+            "stats_window_seconds": int(
+                self._snapshot_setting("stats_window_seconds", 0) or 0
+            ),
+            "assume_udp_when_listener_missing": bool(
+                self._snapshot_setting("assume_udp_when_listener_missing", True)
+            ),
+            "bucket_network_prefix_v4": int(
+                self._snapshot_setting("bucket_network_prefix_v4", 24) or 0
+            ),
+            "bucket_network_prefix_v6": int(
+                self._snapshot_setting("bucket_network_prefix_v6", 56) or 0
+            ),
+            "deny_response": str(self._snapshot_setting("deny_response", "nxdomain")),
+            "psl_available": bool(getattr(self, "_psl_available", False)),
+            "db_path": db_path,
+            "max_profiles": int(self._snapshot_setting("max_profiles", 10000) or 0),
+            "profile_ttl_seconds": int(
+                self._snapshot_setting("profile_ttl_seconds", 7 * 24 * 60 * 60) or 0
+            ),
+            "prune_interval_seconds": int(
+                self._snapshot_setting("prune_interval_seconds", 60) or 0
+            ),
+        }
+        snapshot["settings"] = settings
+
+        # Live measurements stay apart from configuration so the admin UI can
+        # show them as their own Activity section instead of mixing them into
+        # the Settings rows.
+        snapshot["activity"] = {
             "current_rps": float(self._get_current_window_rps(_GLOBAL_RPS_DB_KEY)),
             "rps_1m": float(recent_rps_1m),
             "rps_5m": float(recent_rps_5m),
             "rps_10m": float(recent_rps_10m),
-            "stats_log_interval_seconds": int(
-                getattr(
-                    self,
-                    "stats_log_interval_seconds",
-                    self.config.get("stats_log_interval_seconds", 900),
-                )
-                or 0
-            ),
-            "stats_window_seconds": int(
-                getattr(
-                    self,
-                    "stats_window_seconds",
-                    self.config.get("stats_window_seconds", 0),
-                )
-                or 0
-            ),
-            "assume_udp_when_listener_missing": bool(
-                getattr(
-                    self,
-                    "assume_udp_when_listener_missing",
-                    self.config.get("assume_udp_when_listener_missing", True),
-                )
-            ),
-            "bucket_network_prefix_v4": int(
-                getattr(
-                    self,
-                    "bucket_network_prefix_v4",
-                    self.config.get("bucket_network_prefix_v4", 24),
-                )
-                or 0
-            ),
-            "bucket_network_prefix_v6": int(
-                getattr(
-                    self,
-                    "bucket_network_prefix_v6",
-                    self.config.get("bucket_network_prefix_v6", 56),
-                )
-                or 0
-            ),
-            "deny_response": str(
-                getattr(
-                    self, "deny_response", self.config.get("deny_response", "nxdomain")
-                )
-            ),
-            "psl_available": bool(getattr(self, "_psl_available", False)),
-            "db_path": db_path,
-            "max_profiles": int(
-                getattr(self, "max_profiles", self.config.get("max_profiles", 10000))
-                or 0
-            ),
-            "profile_ttl_seconds": int(
-                getattr(
-                    self,
-                    "profile_ttl_seconds",
-                    self.config.get("profile_ttl_seconds", 7 * 24 * 60 * 60),
-                )
-                or 0
-            ),
-            "prune_interval_seconds": int(
-                getattr(
-                    self,
-                    "prune_interval_seconds",
-                    self.config.get("prune_interval_seconds", 60),
-                )
-                or 0
-            ),
             "total_avg_rps": float(rps_snapshot.get("total_avg_rps", 0.0) or 0.0),
             "total_max_rps": float(rps_snapshot.get("total_max_rps", 0.0) or 0.0),
             "window_avg_rps": float(rps_snapshot.get("window_avg_rps", 0.0) or 0.0),
@@ -3192,7 +3142,6 @@ class RateLimit(BasePlugin):
         # Config-only knobs the Settings section carries as labeled rows. The
         # raw config table was dropped as a near-duplicate, so pass whatever
         # the operator configured through here instead.
-        settings = snapshot["settings"]
         for extra_key in (
             "active_window_max_keys",
             "deny_delay",
@@ -3503,5 +3452,5 @@ class RateLimit(BasePlugin):
                     Exception
                 ):  # pragma: no cover - defensive: shutdown should ignore close errors
                     pass
-                self._conn = None
+                setattr(self, "_conn", None)
         super().shutdown()
