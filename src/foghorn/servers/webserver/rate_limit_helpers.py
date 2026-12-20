@@ -721,13 +721,13 @@ def _collect_rate_limit_stats(
     import foghorn.servers.webserver as web_core
 
     now = time.time()
-    with web_core._RATE_LIMIT_CACHE_LOCK:
+    with web_core._RATE_LIMIT_CACHE_LOCK:  # type: ignore[attr-defined]
         if (
-            web_core._last_rate_limit_snapshot is not None
-            and now - web_core._last_rate_limit_snapshot_ts
-            < web_core._RATE_LIMIT_CACHE_TTL_SECONDS
+            web_core._last_rate_limit_snapshot is not None  # type: ignore[attr-defined]
+            and now - web_core._last_rate_limit_snapshot_ts  # type: ignore[attr-defined]
+            < web_core._RATE_LIMIT_CACHE_TTL_SECONDS  # type: ignore[attr-defined]
         ):
-            return dict(web_core._last_rate_limit_snapshot)
+            return dict(web_core._last_rate_limit_snapshot)  # type: ignore[attr-defined]
 
     db_paths = _find_rate_limit_db_paths_from_config(config)
     db_lookbacks = _find_rate_limit_db_lookback_seconds_from_config(config)
@@ -1340,7 +1340,7 @@ def _collect_rate_limit_stats(
     payload: Dict[str, Any] = {"databases": summaries}
     import foghorn.servers.webserver as web_core
 
-    with web_core._RATE_LIMIT_CACHE_LOCK:
-        web_core._last_rate_limit_snapshot = dict(payload)
-        web_core._last_rate_limit_snapshot_ts = time.time()
+    with web_core._RATE_LIMIT_CACHE_LOCK:  # type: ignore[attr-defined]
+        web_core._last_rate_limit_snapshot = dict(payload)  # type: ignore[attr-defined]
+        web_core._last_rate_limit_snapshot_ts = time.time()  # type: ignore[attr-defined]
     return payload

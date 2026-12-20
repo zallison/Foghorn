@@ -662,6 +662,6 @@ def get_admin_rate_limit_service(
         settings=settings,
         backend=_build_backend(settings=settings, plugins=plugins),
     )
-    state_obj._admin_rate_limit_service = service
-    state_obj._admin_rate_limit_service_signature = signature
+    setattr(state_obj, "_admin_rate_limit_service", service)
+    setattr(state_obj, "_admin_rate_limit_service_signature", signature)
     return service
