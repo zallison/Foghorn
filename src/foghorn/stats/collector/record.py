@@ -3,14 +3,24 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from ..domain import _base_domain, _is_subdomain, _normalize_domain
+from .init import _StatsCollectorState
 
 logger = logging.getLogger("foghorn.stats")
 
 
-class _StatsCollectorRecordUtils:
+class _StatsCollectorRecordUtils(_StatsCollectorState):
+    if TYPE_CHECKING:
+        # Provided by _StatsCollectorInitUtils.__init__ through
+        # multiple inheritance: the unique-key seen-sets this mixin
+        # reads on ``self``.
+        _store_clients_seen: set[str]
+        _store_subdomains_seen: set[str]
+        _store_domains_seen: set[str]
+        _store_qtype_qnames_seen: set[str]
+
     def _persist_increment_counts(
         self,
         *,
@@ -514,6 +524,8 @@ class _StatsCollectorRecordUtils:
         Notes:
             - This method does not modify in-memory counters.
             - JSON encoding is best-effort; invalid payloads are replaced with '{}'.
+            - client_host is stamped per row via the optional
+              client_host_provider; provider failures never block logging.
         """
         if self._store is None:
             return
@@ -537,6 +549,17 @@ class _StatsCollectorRecordUtils:
             )
         if not should_persist:
             return
+
+        client_host: Optional[str] = None
+        if self._client_host_provider is not None and self._resolve_client_hosts:
+            try:
+                host = self._client_host_provider(client_ip)
+            except Exception:  # pragma: no cover - plugin lookup failures
+                host = None
+            if host:
+                text = str(host).strip()
+                client_host = text or None
+
         try:
             payload = json.dumps(result or {}, separators=(",", ":"))
         except Exception:  # pragma: no cover
@@ -555,6 +578,7 @@ class _StatsCollectorRecordUtils:
                 first=first,
                 result_json=payload,
                 latency_ms=latency_ms,
+                client_host=client_host,
             )
         except Exception:  # pragma: no cover
             logger.debug(

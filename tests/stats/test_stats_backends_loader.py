@@ -88,6 +88,7 @@ class DummyBackend(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:  # type: ignore[override]
         self._bump("insert_query_log")
 
@@ -100,6 +101,8 @@ class DummyBackend(BaseStatsStore):
         status: Optional[str] = None,
         source: Optional[str] = None,
         ede_code: Optional[str] = None,
+        min_latency_ms: Optional[float] = None,
+        max_latency_ms: Optional[float] = None,
         start_ts: Optional[float] = None,
         end_ts: Optional[float] = None,
         page: int = 1,
@@ -775,3 +778,57 @@ def test_multi_stats_store_worker_isolates_backend_failures(monkeypatch) -> None
     # exception in the first backend.
     assert isinstance(created[1], DummyBackend)
     assert created[1].calls.get("insert_query_log", 0) == 1
+
+
+def test_resolve_backend_credential_fields_expands_secret_refs(monkeypatch) -> None:
+    """Brief: Secret refs on user/password expand before backend construction.
+
+    Inputs:
+      - monkeypatch fixture stubbing resolve_secret_string.
+
+    Outputs:
+      - None; asserts plain strings and {id,key} refs resolve, and
+        user_secret/password_secret aliases map when plain keys are absent.
+    """
+
+    from foghorn.plugins import querylog as qlb
+
+    def _fake_resolve(value, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            key = value.get("key")
+            return {"mysql-user": "foghorn", "mysql-password": "s3cret"}.get(str(key))
+        return None
+
+    monkeypatch.setattr(
+        "foghorn.plugins.secrets.resolve.resolve_secret_string",
+        _fake_resolve,
+    )
+
+    resolved = qlb._resolve_backend_credential_fields(
+        {
+            "host": "db.example",
+            "user": {"id": "json", "key": "mysql-user"},
+            "password": {"id": "json", "key": "mysql-password"},
+            "database": "foghorn_stats",
+        }
+    )
+    assert resolved["user"] == "foghorn"
+    assert resolved["password"] == "s3cret"
+    assert resolved["host"] == "db.example"
+
+    aliased = qlb._resolve_backend_credential_fields(
+        {
+            "user_secret": {"id": "json", "key": "mysql-user"},
+            "password_secret": {"id": "json", "key": "mysql-password"},
+        }
+    )
+    assert aliased["user"] == "foghorn"
+    assert aliased["password"] == "s3cret"
+
+    plain = qlb._resolve_backend_credential_fields(
+        {"user": "plain-user", "password": "plain-pw"}
+    )
+    assert plain["user"] == "plain-user"
+    assert plain["password"] == "plain-pw"

@@ -7,11 +7,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from ..domain import _is_subdomain, _normalize_domain
 from ..histogram import LatencyHistogram
 from ..snapshot import StatsSnapshot
+from .init import _StatsCollectorState
 
 logger = logging.getLogger("foghorn.stats")
 
 
-class _StatsCollectorSnapshotUtils:
+class _StatsCollectorSnapshotUtils(_StatsCollectorState):
     def snapshot(self, reset: bool = False) -> StatsSnapshot:
         """Create immutable snapshot of current statistics.
 
@@ -76,7 +77,7 @@ class _StatsCollectorSnapshotUtils:
                     pct = metrics.get("pct_full")
                     if pct is not None:
                         try:
-                            totals["logging_queue_pct"] = float(pct)
+                            totals["logging_queue_pct"] = float(pct)  # type: ignore[assignment]
                         except Exception:  # pragma: no cover
                             pass
 
@@ -88,9 +89,9 @@ class _StatsCollectorSnapshotUtils:
             for plugin, actions in self._plugin_decisions.items():
                 decisions[plugin] = dict(actions)
                 if plugin in self._allowed_by:
-                    decisions[plugin]["allowed_by"] = dict(self._allowed_by[plugin])
+                    decisions[plugin]["allowed_by"] = dict(self._allowed_by[plugin])  # type: ignore[assignment]
                 if plugin in self._blocked_by:
-                    decisions[plugin]["blocked_by"] = dict(self._blocked_by[plugin])
+                    decisions[plugin]["blocked_by"] = dict(self._blocked_by[plugin])  # type: ignore[assignment]
 
             # Deep copy upstream results
             upstreams: Dict[str, Dict[str, int]] = {}
@@ -209,7 +210,6 @@ class _StatsCollectorSnapshotUtils:
                     if not entries:
                         continue
 
-                    active_subdomain_ignores: Set[str]
                     if self._ignore_top_subdomains:
                         active_subdomain_ignores = self._ignore_top_subdomains
                     else:
@@ -249,7 +249,7 @@ class _StatsCollectorSnapshotUtils:
                     if not entries:
                         continue
 
-                    filtered_entries: List[Tuple[str, int]] = []
+                    filtered_entries = []
                     for domain, count in entries:
                         norm = _normalize_domain(str(domain))
                         if self.ignore_single_host and "." not in norm:
@@ -283,7 +283,7 @@ class _StatsCollectorSnapshotUtils:
                     if not entries:
                         continue
 
-                    filtered_entries: List[Tuple[str, int]] = []
+                    filtered_entries = []
                     for domain, count in entries:
                         norm = _normalize_domain(str(domain))
                         if not _is_subdomain(norm):

@@ -15,11 +15,30 @@ from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
+
 import foghorn.plugins.querylog.postgresql as pg_mod
 from foghorn.plugins.querylog.base import BaseStatsStore
-
+from foghorn.plugins.querylog.common import QueryLogSchemaError
 from foghorn.plugins.querylog.postgresql import PostgresStatsStore
 from foghorn.utils import dns_names
+
+# Current query_log columns reported by the fake information_schema lookup;
+# mirrors CREATE TABLE query_log in foghorn.plugins.querylog.postgresql.
+_QUERY_LOG_COLUMNS: Tuple[str, ...] = (
+    "id",
+    "ts",
+    "client_ip",
+    "name",
+    "qtype",
+    "upstream_id",
+    "rcode",
+    "status",
+    "error",
+    "first",
+    "result_json",
+    "latency_ms",
+    "server_id",
+)
 
 
 class _FakeCursor:
@@ -64,6 +83,14 @@ class _FakeCursor:
 
         # Schema creation and index DDL are no-ops for the fake backend.
         if s.startswith("create table") or s.startswith("create index"):
+            return
+
+        # Live schema detection for the backend's fail-closed column check:
+        # the fake database is fresh, so every current column is present;
+        # tests override _FakeConn.query_log_columns to simulate a stale
+        # pre-migration table.
+        if "information_schema.columns" in s:
+            self._rows = [(col,) for col in self._conn.query_log_columns]
             return
 
         # Counts table operations.
@@ -164,6 +191,10 @@ class _FakeConn:
       - Connection with cursor(), commit(), and close() methods.
     """
 
+    # Columns the fake information_schema lookup reports for query_log;
+    # monkeypatch per-test to simulate a stale, pre-migration schema.
+    query_log_columns: Tuple[str, ...] = _QUERY_LOG_COLUMNS
+
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = dict(kwargs)
         self.closed = False
@@ -171,7 +202,7 @@ class _FakeConn:
         self.counts: Dict[tuple[str, str], int] = {}
         self.query_log_rows: int = 0
         self.select_rows: List[Tuple[Any, ...]] | None = None
-        self.aggregate_rows_nogroup: List[Tuple[int, int]] | None = None
+        self.aggregate_rows_nogroup: List[Tuple[Any, ...]] | None = None
         self.aggregate_rows_group: List[Tuple[int, Optional[str], int]] | None = None
         self.rebuild_rows: List[Tuple[Any, ...]] | None = None
         self.executed: List[Tuple[str, Tuple[Any, ...]]] = []
@@ -298,6 +329,32 @@ def test_constructor_defaults_to_async_logging(
         connect_kwargs={"sslmode": "require"},
     )
     assert backend._async_logging is True
+
+
+def test_stale_schema_fails_closed_naming_missing_column(
+    fake_postgres_driver, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Brief: A pre-schema database fails closed instead of auto-ALTERing.
+
+    Inputs:
+      - fake_postgres_driver: fixture installing fake driver.
+      - monkeypatch: pytest monkeypatch fixture.
+
+    Outputs:
+      - None; asserts QueryLogSchemaError names the missing column and the
+        offline migration script when the live schema predates the upgrade.
+    """
+
+    stale = tuple(col for col in _QUERY_LOG_COLUMNS if col != "server_id")
+    monkeypatch.setattr(_FakeConn, "query_log_columns", stale)
+
+    with pytest.raises(QueryLogSchemaError) as excinfo:
+        _make_backend(fake_postgres_driver)
+
+    message = str(excinfo.value)
+    assert "server_id" in message
+    assert "postgres" in message
+    assert "migrate_query_log_postgresql.py" in message
 
 
 def test_retention_default_prune_cadence_is_consistent(
@@ -439,6 +496,7 @@ def test_query_log_presence_and_selection(fake_postgres_driver) -> None:  # type
             "1.2.3.4",
             '{"dnssec_status": "dnssec_secure"}',
             12.5,
+            None,
         ),
         # Non-dict JSON value.
         (
@@ -454,6 +512,7 @@ def test_query_log_presence_and_selection(fake_postgres_driver) -> None:  # type
             None,
             "[1, 2, 3]",
             None,
+            None,
         ),
         # Invalid JSON -> empty result dict.
         (
@@ -468,6 +527,7 @@ def test_query_log_presence_and_selection(fake_postgres_driver) -> None:  # type
             None,
             None,
             "not-json",
+            None,
             None,
         ),
     ]
@@ -515,8 +575,8 @@ def test_aggregate_query_log_counts_early_and_dense(fake_postgres_driver) -> Non
     # Non-grouped path with precomputed bucket rows.
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
     conn.aggregate_rows_nogroup = [
-        (0, 2, 15.0, 40.0),  # bucket 0: count 2, avg 15 ms, max 40 ms
-        (2, 1, None, None),  # bucket 2: count 1, no latency recorded
+        (0, 2, 15.0, 40.0, 12.0, 30.0, 40.0),  # count 2, avg/max + percentiles
+        (2, 1, None, None, None, None, None),  # bucket 2: count 1, no latency recorded
     ]
 
     res = backend.aggregate_query_log_counts(
@@ -531,6 +591,13 @@ def test_aggregate_query_log_counts_early_and_dense(fake_postgres_driver) -> Non
     assert counts[0] == 2
     assert counts[1] == 0
     assert counts[2] == 1
+    p50 = {i["bucket"]: i["p50_ms"] for i in items}
+    p99 = {i["bucket"]: i["p99_ms"] for i in items}
+    assert p50[0] == 12.0
+    assert p99[0] == 40.0
+    assert p50[1] is None
+    assert p50[2] is None
+    assert p99[2] is None
 
 
 def test_aggregate_query_log_counts_group_by(fake_postgres_driver) -> None:  # type: ignore[no-untyped-def]
@@ -1101,6 +1168,7 @@ def test_select_query_log_filters_are_normalized(
             None,
             "{}",
             3.0,
+            None,
         )
     ]
     conn.executed.clear()
@@ -1128,7 +1196,10 @@ def test_select_query_log_filters_are_normalized(
     assert "name = %s" in count_sql
     assert "rcode = %s" in count_sql
     assert "LOWER(COALESCE(status, '')) = %s" in count_sql
-    assert "LOWER(result_json) LIKE %s OR LOWER(result_json) LIKE %s" in count_sql
+    assert (
+        "LOWER(result_json) LIKE %s ESCAPE '\\' OR LOWER(result_json) LIKE %s ESCAPE '\\'"
+        in count_sql
+    )
     assert "ts >= %s" in count_sql
     assert "ts < %s" in count_sql
     assert count_params == (
@@ -1158,7 +1229,7 @@ def test_aggregate_query_log_counts_applies_filters_with_invalid_group_by(
 
     backend = _make_backend(fake_postgres_driver)
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
-    conn.aggregate_rows_nogroup = [(0, 4, None, None)]
+    conn.aggregate_rows_nogroup = [(0, 4, None, None, None, None, None)]
     conn.executed.clear()
 
     result = backend.aggregate_query_log_counts(
@@ -1205,7 +1276,10 @@ def test_aggregate_query_log_counts_skips_bad_rows_non_grouped(
 
     backend = _make_backend(fake_postgres_driver)
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
-    conn.aggregate_rows_nogroup = [("bad", 1, None, None), (1, "2", None, None)]
+    conn.aggregate_rows_nogroup = [
+        ("bad", 1, None, None, None, None, None),
+        (1, "2", None, None, None, None, None),
+    ]
 
     result = backend.aggregate_query_log_counts(
         start_ts=0.0,
@@ -1265,7 +1339,7 @@ def test_aggregate_query_log_counts_handles_bucket_limit_rejection(
 
     backend = _make_backend(fake_postgres_driver)
     conn: _FakeConn = backend._conn  # type: ignore[assignment]
-    conn.aggregate_rows_nogroup = [(0, 1, None, None)]
+    conn.aggregate_rows_nogroup = [(0, 1, None, None, None, None, None)]
 
     def _raise_value_error(*_args: Any, **_kwargs: Any) -> int:
         raise ValueError("too many buckets")

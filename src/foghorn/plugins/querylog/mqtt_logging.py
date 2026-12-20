@@ -232,6 +232,7 @@ class MqttLogging(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:  # type: ignore[override]
         """Dispatch a DNS query-log entry synchronously or via async worker.
 
@@ -247,6 +248,9 @@ class MqttLogging(BaseStatsStore):
             first: Optional first answer value.
             result_json: JSON-encoded result payload from the resolver.
             latency_ms: Optional end-to-end latency in milliseconds.
+            client_host: Optional hostname hint for client_ip (accepted for
+            signature parity; not persisted by this backend).
+
 
         Outputs:
             None; publishes immediately when async_logging is False, otherwise
@@ -266,6 +270,7 @@ class MqttLogging(BaseStatsStore):
                 first,
                 result_json,
                 latency_ms,
+                client_host,
             )
         else:
             self._insert_query_log(
@@ -280,6 +285,7 @@ class MqttLogging(BaseStatsStore):
                 first,
                 result_json,
                 latency_ms,
+                client_host,
             )
 
     def _insert_query_log(
@@ -295,6 +301,7 @@ class MqttLogging(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:  # type: ignore[override]
         """Publish a DNS query-log entry as a JSON message to MQTT.
 
@@ -311,6 +318,9 @@ class MqttLogging(BaseStatsStore):
             result_json: JSON-encoded result payload from the resolver.
             latency_ms: Optional end-to-end latency in milliseconds; omitted
                 from the message when None.
+            client_host: Optional hostname hint for client_ip (accepted for
+            signature parity; not persisted by this backend).
+
 
         Outputs:
             None; best-effort publish to the configured MQTT topic.

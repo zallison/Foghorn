@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..domain import _base_domain, _is_subdomain, _normalize_domain
 
@@ -10,6 +10,19 @@ logger = logging.getLogger("foghorn.stats")
 
 
 class _RebuildUtils:
+    if TYPE_CHECKING:
+        # Provided by _StatsSQLiteStoreCore through multiple inheritance:
+        # the SQLite connection, the batching lock, and the counter
+        # helpers this mixin calls on ``self``.
+        _conn: Any
+        _lock: Any
+        _batch_writes: bool
+
+        def _flush_locked(self) -> None: ...
+        def increment_count(self, scope: str, key: str, delta: int = 1) -> None: ...
+        def has_counts(self) -> bool: ...
+        def has_query_log(self) -> bool: ...
+
     def rebuild_counts_from_query_log(
         self, logger_obj: Optional[logging.Logger] = None
     ) -> None:
@@ -55,12 +68,10 @@ class _RebuildUtils:
         # Snapshot existing counts so a mid-rebuild failure can restore them
         # instead of leaving operators with an empty/partial counts table.
         try:
-            with self._conn:  # type: ignore[attr-defined]
-                self._conn.execute("DROP TABLE IF EXISTS counts_backup")  # type: ignore[attr-defined]
-                self._conn.execute(
-                    "CREATE TABLE counts_backup AS SELECT * FROM counts"
-                )  # type: ignore[attr-defined]
-                self._conn.execute("DELETE FROM counts")  # type: ignore[attr-defined]
+            with self._conn:
+                self._conn.execute("DROP TABLE IF EXISTS counts_backup")
+                self._conn.execute("CREATE TABLE counts_backup AS SELECT * FROM counts")
+                self._conn.execute("DELETE FROM counts")
         except Exception as exc:  # pragma: no cover
             log.error(
                 "Failed to clear counts table before rebuild: %s", exc, exc_info=True
@@ -69,7 +80,7 @@ class _RebuildUtils:
 
         rebuild_ok = False
         try:
-            cur = self._conn.cursor()  # type: ignore[attr-defined]
+            cur = self._conn.cursor()
             cur.execute(
                 "SELECT client_ip, name, qtype, upstream_id, rcode, status, error, result_json FROM query_log"
             )
@@ -234,20 +245,20 @@ class _RebuildUtils:
         finally:
             if rebuild_ok:
                 try:
-                    with self._conn:  # type: ignore[attr-defined]
-                        self._conn.execute("DROP TABLE IF EXISTS counts_backup")  # type: ignore[attr-defined]
+                    with self._conn:
+                        self._conn.execute("DROP TABLE IF EXISTS counts_backup")
                 except Exception:  # pragma: no cover - cleanup best-effort
                     pass
             else:
                 # Restore pre-rebuild counts so a failed rebuild is not destructive.
                 try:
-                    with self._conn:  # type: ignore[attr-defined]
-                        self._conn.execute("DELETE FROM counts")  # type: ignore[attr-defined]
+                    with self._conn:
+                        self._conn.execute("DELETE FROM counts")
                         self._conn.execute(
                             "INSERT INTO counts (scope, key, value) "
                             "SELECT scope, key, value FROM counts_backup"
-                        )  # type: ignore[attr-defined]
-                        self._conn.execute("DROP TABLE IF EXISTS counts_backup")  # type: ignore[attr-defined]
+                        )
+                        self._conn.execute("DROP TABLE IF EXISTS counts_backup")
                     log.error(
                         "Restored previous counts after failed rebuild from query_log"
                     )

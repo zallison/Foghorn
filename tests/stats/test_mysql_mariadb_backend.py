@@ -10,20 +10,43 @@ Outputs:
 
 from __future__ import annotations
 
+import logging
 import sys
 import types
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
+
 from foghorn.plugins.db_drivers import (
     import_mysql_driver,
     mysql_driver_order_from_config,
     normalize_mysql_driver_fallbacks,
     normalize_mysql_driver_name,
 )
-
 from foghorn.plugins.querylog.base import BaseStatsStore
-from foghorn.plugins.querylog.mysql_mariadb import MySqlStatsStore
+from foghorn.plugins.querylog.common import QueryLogSchemaError
+from foghorn.plugins.querylog.mysql_mariadb import (
+    MySqlStatsStore,
+    _retry_log_level,
+)
+
+# Current query_log columns reported by the fake information_schema lookup;
+# mirrors CREATE TABLE query_log in foghorn.plugins.querylog.mysql_mariadb.
+_QUERY_LOG_COLUMNS: Tuple[str, ...] = (
+    "id",
+    "ts",
+    "client_ip",
+    "name",
+    "qtype",
+    "upstream_id",
+    "rcode",
+    "status",
+    "error",
+    "first",
+    "result_json",
+    "latency_ms",
+    "server_id",
+)
 
 
 class _FakeCursor:
@@ -40,6 +63,7 @@ class _FakeCursor:
         self._conn = conn
         self._rows: List[Tuple[Any, ...]] = []
         self._idx = 0
+        self._gen = 0
 
     def execute(
         self, sql: str, params: Tuple[Any, ...] | List[Any] | None = None
@@ -58,12 +82,26 @@ class _FakeCursor:
         else:
             params = list(params)
 
+        # Bump the generation so any in-flight iteration on this cursor
+        # stops, mirroring the real mariadb/mysql drivers (re-executing
+        # replaces the result set of a cursor being iterated).
+        self._gen += 1
         self._rows = []
         self._idx = 0
-        s = sql.strip().lower()
+        # Backtick-quoted identifiers (e.g. `key`, reserved in MySQL/MariaDB)
+        # must not defeat the prefix matchers below.
+        s = sql.strip().lower().replace("`", "")
 
         # Schema creation is a no-op for the fake backend.
         if s.startswith("create table"):
+            return
+
+        # Live schema detection for the backend's fail-closed column check:
+        # the fake database is fresh, so every current column is present;
+        # tests override _FakeConn.query_log_columns to simulate a stale
+        # pre-migration table.
+        if "information_schema.columns" in s:
+            self._rows = [(col,) for col in self._conn.query_log_columns]
             return
 
         # Counts table operations.
@@ -115,6 +153,11 @@ class _FakeCursor:
             self._rows = list(self._conn.aggregate_rows_nogroup or [])
             return
 
+        # Latency sample fetch for per-bucket percentiles (dense path).
+        if "latency_ms is not null" in s:
+            self._rows = list(self._conn.latency_sample_rows or [])
+            return
+
         # Aggregate query-log buckets with group_by.
         if "group by bucket, group_value order by bucket" in s:
             self._rows = list(self._conn.aggregate_rows_group or [])
@@ -143,9 +186,20 @@ class _FakeCursor:
         return row
 
     def __iter__(self):  # noqa: D401
-        """Iterate over buffered rows for ``for row in cursor`` usages."""
+        """Iterate buffered rows with real-driver invalidation semantics.
 
-        return iter(self._rows)
+        Unlike a snapshot iterator, this reads the live buffer and stops
+        when ``execute()`` is called again on the same cursor mid-iteration,
+        exactly like the mariadb/mysql drivers. A snapshot iterator hides
+        cursor-reuse bugs (e.g. re-executing while dense aggregate rows are
+        still being consumed silently truncated later buckets).
+        """
+
+        gen = self._gen
+        while self._gen == gen and self._idx < len(self._rows):
+            row = self._rows[self._idx]
+            self._idx += 1
+            yield row
 
 
 class _FakeConn:
@@ -158,6 +212,10 @@ class _FakeConn:
       - Connection with cursor(), commit(), and close() methods.
     """
 
+    # Columns the fake information_schema lookup reports for query_log;
+    # monkeypatch per-test to simulate a stale, pre-migration schema.
+    query_log_columns: Tuple[str, ...] = _QUERY_LOG_COLUMNS
+
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = dict(kwargs)
         self.closed = False
@@ -165,8 +223,9 @@ class _FakeConn:
         self.counts: Dict[tuple[str, str], int] = {}
         self.query_log_rows: int = 0
         self.select_rows: List[Tuple[Any, ...]] | None = None
-        self.aggregate_rows_nogroup: List[Tuple[int, int]] | None = None
+        self.aggregate_rows_nogroup: List[Tuple[Any, ...]] | None = None
         self.aggregate_rows_group: List[Tuple[int, Optional[str], int]] | None = None
+        self.latency_sample_rows: List[Tuple[Any, ...]] | None = None
         self.rebuild_rows: List[Tuple[Any, ...]] | None = None
 
     def cursor(self) -> _FakeCursor:
@@ -191,6 +250,17 @@ class _FakeConn:
         """
         self.commit_calls += 1
         return None
+
+    def rollback(self) -> None:
+        """Brief: Count rollbacks made by the backend.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - None.
+        """
+        self.rollback_calls = int(getattr(self, "rollback_calls", 0)) + 1
 
     def close(self) -> None:
         """Brief: Mark the connection as closed.
@@ -333,6 +403,32 @@ def test_constructor_defaults_to_async_logging(fake_mysql_driver) -> None:  # ty
         connect_kwargs={"ssl": True},
     )
     assert backend._async_logging is True
+
+
+def test_stale_schema_fails_closed_naming_missing_column(
+    fake_mysql_driver, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Brief: A pre-schema database fails closed instead of auto-ALTERing.
+
+    Inputs:
+      - fake_mysql_driver: fixture installing fake driver.
+      - monkeypatch: pytest monkeypatch fixture.
+
+    Outputs:
+      - None; asserts QueryLogSchemaError names the missing column and the
+        offline migration script when the live schema predates the upgrade.
+    """
+
+    stale = tuple(col for col in _QUERY_LOG_COLUMNS if col != "server_id")
+    monkeypatch.setattr(_FakeConn, "query_log_columns", stale)
+
+    with pytest.raises(QueryLogSchemaError) as excinfo:
+        _make_backend()
+
+    message = str(excinfo.value)
+    assert "server_id" in message
+    assert "mysql" in message
+    assert "migrate_query_log_mysql.py" in message
 
 
 def test_retention_default_prune_cadence_is_consistent(
@@ -597,6 +693,7 @@ def test_query_log_presence_and_selection(fake_mysql_driver) -> None:  # type: i
             "1.2.3.4",
             '{"dnssec_status": "dnssec_secure"}',
             12.5,
+            "srv-a",
         ),
         # Non-dict JSON value.
         (
@@ -611,6 +708,7 @@ def test_query_log_presence_and_selection(fake_mysql_driver) -> None:  # type: i
             None,
             None,
             "[1, 2, 3]",
+            None,
             None,
         ),
         # Invalid JSON -> empty result dict.
@@ -627,6 +725,7 @@ def test_query_log_presence_and_selection(fake_mysql_driver) -> None:  # type: i
             None,
             "not-json",
             None,
+            None,
         ),
     ]
 
@@ -640,6 +739,7 @@ def test_query_log_presence_and_selection(fake_mysql_driver) -> None:  # type: i
     first = res["items"][0]
     assert first["id"] == 1
     assert first["result"]["dnssec_status"] == "dnssec_secure"
+    assert first["server_id"] == "srv-a"
 
     second = res["items"][1]
     assert second["id"] == 2
@@ -694,6 +794,145 @@ def test_aggregate_query_log_counts_early_and_dense(fake_mysql_driver) -> None: 
     assert mx[0] == 40.0
     assert avg[1] is None
     assert avg[2] is None
+
+
+def test_aggregate_query_log_counts_percentiles(fake_mysql_driver) -> None:  # type: ignore[no-untyped-def]
+    """Brief: dense buckets carry nearest-rank percentiles from fetched samples.
+
+    Inputs:
+      - fake_mysql_driver: fixture installing fake driver.
+
+    Outputs:
+      - None; asserts p50/p90/p99 computed from raw latency samples.
+    """
+    backend = _make_backend()
+    conn: _FakeConn = backend._conn  # type: ignore[assignment]
+    conn.aggregate_rows_nogroup = [(0, 5, 30.0, 50.0)]
+    # Five samples 10..50 ms: nearest ranks are 3rd (p50), 5th (p90), 5th (p99).
+    conn.latency_sample_rows = [
+        (0, 10.0),
+        (0, 20.0),
+        (0, 30.0),
+        (0, 40.0),
+        (0, 50.0),
+    ]
+
+    res = backend.aggregate_query_log_counts(
+        start_ts=0.0, end_ts=10.0, interval_seconds=10
+    )
+    item = res["items"][0]
+    assert item["p50_ms"] == 30.0
+    assert item["p90_ms"] == 50.0
+    assert item["p99_ms"] == 50.0
+
+
+def test_aggregate_query_log_counts_dense_buckets_not_truncated(
+    fake_mysql_driver,
+) -> None:  # type: ignore[no-untyped-def]
+    """Brief: Every dense bucket keeps its count and percentiles together.
+
+    Regression test for the admin "Query throughput" chart reading zero:
+    the percentile sample fetch re-executed on the same cursor while the
+    dense-bucket rows were still being iterated, which silently truncated
+    every bucket after the first to zero. The faithful fake cursor stops an
+    in-flight iteration when execute() is called again, like the real
+    mariadb/mysql drivers, so this fails against the truncated behavior.
+
+    Inputs:
+      - fake_mysql_driver: fixture installing fake driver.
+
+    Outputs:
+      - None; asserts all dense buckets survive with counts and percentiles.
+    """
+    backend = _make_backend()
+    conn: _FakeConn = backend._conn  # type: ignore[assignment]
+
+    # Four 30-minute buckets inside a 24h window (bucket 44..47 of 48),
+    # mirroring a busy live store where the chart used to show only the
+    # oldest bucket and zero everywhere else.
+    conn.aggregate_rows_nogroup = [
+        (44, 326, 30.0, 362.0),
+        (45, 1457, 35.0, 867.0),
+        (46, 628, 15.0, 154.0),
+        (47, 1638, 14.0, 296.0),
+    ]
+    # Three ascending samples per bucket: nearest ranks are 2nd (p50),
+    # 3rd (p90) and 3rd (p99).
+    conn.latency_sample_rows = [
+        (44, 10.0),
+        (44, 20.0),
+        (44, 30.0),
+        (45, 11.0),
+        (45, 22.0),
+        (45, 33.0),
+        (46, 12.0),
+        (46, 24.0),
+        (46, 36.0),
+        (47, 13.0),
+        (47, 26.0),
+        (47, 39.0),
+    ]
+
+    start = 44 * 1800
+    end = start + 48 * 1800
+    res = backend.aggregate_query_log_counts(
+        start_ts=start, end_ts=end, interval_seconds=1800
+    )
+    items = res["items"]
+    assert len(items) == 48
+
+    by_bucket = {i["bucket"]: i for i in items}
+    for b, count in ((44, 326), (45, 1457), (46, 628), (47, 1638)):
+        item = by_bucket[b]
+        assert item["count"] == count, f"bucket {b} truncated"
+        assert item["p50_ms"] is not None
+        assert item["p90_ms"] is not None
+        assert item["p99_ms"] is not None
+
+    # Exact nearest-rank values for the first two buckets.
+    assert by_bucket[44]["p50_ms"] == 20.0
+    assert by_bucket[44]["p90_ms"] == 30.0
+    assert by_bucket[45]["p50_ms"] == 22.0
+    assert by_bucket[45]["p90_ms"] == 33.0
+    assert by_bucket[45]["avg_latency_ms"] == 35.0
+    assert by_bucket[45]["max_latency_ms"] == 867.0
+
+    # Buckets without rows stay zero-filled.
+    assert by_bucket[0]["count"] == 0
+    assert by_bucket[20]["count"] == 0
+
+
+def test_aggregate_query_log_counts_percentiles_omitted_past_cap(
+    fake_mysql_driver, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Brief: percentiles are omitted when the sample fetch exceeds the cap.
+
+    Inputs:
+      - fake_mysql_driver: fixture installing fake driver.
+      - monkeypatch: pytest monkeypatch fixture.
+
+    Outputs:
+      - None; asserts percentile fields stay None past the sample cap while
+        avg/max still come from the dense SQL.
+    """
+    import foghorn.plugins.querylog.mysql_mariadb as mysql_mod
+
+    monkeypatch.setattr(mysql_mod, "MAX_QUERY_LOG_LATENCY_SAMPLES", 3)
+    backend = _make_backend()
+    conn: _FakeConn = backend._conn  # type: ignore[assignment]
+    conn.aggregate_rows_nogroup = [(0, 2, 10.0, 20.0)]
+    # Cap + 1 rows fetched -> truncation detected -> percentiles omitted.
+    conn.latency_sample_rows = [(0, float(i)) for i in range(4)]
+
+    res = backend.aggregate_query_log_counts(
+        start_ts=0.0, end_ts=10.0, interval_seconds=10
+    )
+    item = res["items"][0]
+    assert item["p50_ms"] is None
+    assert item["p90_ms"] is None
+    assert item["p99_ms"] is None
+    assert item["avg_latency_ms"] == 10.0
+    assert item["max_latency_ms"] == 20.0
 
 
 def test_aggregate_query_log_counts_group_by(fake_mysql_driver) -> None:  # type: ignore[no-untyped-def]
@@ -835,6 +1074,146 @@ def test_batch_writes_flush_on_read_paths(fake_mysql_driver) -> None:  # type: i
     exported = backend.export_counts()
     assert conn.commit_calls == (baseline_commits + 1)
     assert exported["totals"]["batched"] == 1
+
+
+def test_batch_flush_retries_record_changed_error(
+    fake_mysql_driver, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Brief: Batched flush retries MariaDB error 1020 then succeeds.
+
+    Inputs:
+      - fake_mysql_driver: fixture installing fake driver.
+      - monkeypatch: pytest monkeypatch fixture.
+
+    Outputs:
+      - None; asserts pending ops flush after a retriable conflict.
+    """
+
+    backend = _make_backend(
+        batch_writes=True,
+        batch_max_size=100,
+        batch_time_sec=9999.0,
+    )
+    conn: _FakeConn = backend._conn  # type: ignore[assignment]
+    backend.increment_count("totals", "queries", 1)
+    assert len(backend._pending_ops) == 1
+
+    real_cursor = conn.cursor
+    attempts = {"n": 0}
+
+    class _ConflictCursor:
+        def execute(self, sql: str, params: Any = None) -> None:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                err = Exception(
+                    "Record has changed since last read in table 'counts'; "
+                    "try restarting transaction"
+                )
+                err.errno = 1020  # type: ignore[attr-defined]
+                raise err
+            return real_cursor().execute(sql, params)
+
+    monkeypatch.setattr(conn, "cursor", lambda: _ConflictCursor())
+    monkeypatch.setattr(
+        "foghorn.plugins.querylog.mysql_mariadb.time.sleep", lambda _s: None
+    )
+
+    backend._flush_pending_writes()
+    assert backend._pending_ops == []
+    assert attempts["n"] >= 2
+    assert conn.counts[("totals", "queries")] == 1
+    assert int(getattr(conn, "rollback_calls", 0)) >= 1
+
+
+@pytest.mark.parametrize(
+    ("attempt", "max_attempts", "expected"),
+    [
+        (1, 5, logging.DEBUG),
+        (2, 5, logging.INFO),
+        (3, 5, logging.WARNING),
+        (4, 5, logging.WARNING),
+        (5, 5, logging.ERROR),
+        (1, 1, logging.ERROR),
+        (7, 5, logging.ERROR),
+    ],
+)
+def test_retry_log_level_mapping(
+    attempt: int, max_attempts: int, expected: int
+) -> None:
+    """Brief: Retry attempt numbers map to escalating conflict log levels.
+
+    Inputs:
+      - attempt/max_attempts: parametrized 1-based attempt and total attempts.
+      - expected: the logging level constant the helper must return.
+
+    Outputs:
+      - None; asserts the boundary mapping (first, second, middle, final,
+        single-attempt and out-of-range cases).
+    """
+
+    assert _retry_log_level(attempt, max_attempts) == expected
+
+
+def test_batch_flush_conflict_log_escalates(
+    fake_mysql_driver, caplog, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Brief: Batched flush conflict logs escalate across retry attempts.
+
+    Inputs:
+      - fake_mysql_driver: fixture installing fake driver.
+      - caplog: pytest caplog fixture.
+      - monkeypatch: pytest monkeypatch fixture.
+
+    Outputs:
+      - None; asserts the conflict message is logged at DEBUG, INFO,
+        WARNING, WARNING then ERROR across the five retry attempts, and
+        that a failed flush leaves the batch queued.
+    """
+
+    backend = _make_backend(
+        batch_writes=True,
+        batch_max_size=100,
+        batch_time_sec=9999.0,
+    )
+    conn: _FakeConn = backend._conn  # type: ignore[assignment]
+    backend.increment_count("totals", "queries", 1)
+    assert len(backend._pending_ops) == 1
+
+    attempts = {"n": 0}
+
+    class _DeadlockCursor:
+        def execute(self, sql: str, params: Any = None) -> None:
+            attempts["n"] += 1
+            err = Exception(
+                "Deadlock found when trying to get lock; try restarting transaction"
+            )
+            err.errno = 1213  # type: ignore[attr-defined]
+            raise err
+
+    monkeypatch.setattr(conn, "cursor", lambda: _DeadlockCursor())
+    monkeypatch.setattr(
+        "foghorn.plugins.querylog.mysql_mariadb.time.sleep", lambda _s: None
+    )
+
+    caplog.set_level(logging.DEBUG, logger="foghorn.plugins.querylog.mysql_mariadb")
+
+    backend._flush_pending_writes()
+
+    levels = [
+        record.levelno
+        for record in caplog.records
+        if "batched flush conflict" in record.getMessage()
+    ]
+    assert levels == [
+        logging.DEBUG,
+        logging.INFO,
+        logging.WARNING,
+        logging.WARNING,
+        logging.ERROR,
+    ]
+    assert attempts["n"] == 5
+    # A failed flush leaves the batch queued for the next trigger.
+    assert len(backend._pending_ops) == 1
 
 
 def test_batch_writes_defer_retention_until_flush(

@@ -5,7 +5,7 @@ import logging
 import math
 import threading
 from collections import defaultdict
-from typing import Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 from foghorn.plugins.querylog import BaseStatsStore
 from foghorn.utils.register_caches import registered_lru_cache
@@ -43,7 +43,131 @@ def _parse_client_ip_for_ignore(
     return parsed
 
 
-class _StatsCollectorInitUtils:
+class _StatsCollectorState:
+    """Shared instance-state declarations for the StatsCollector mixins.
+
+    StatsCollector is composed from several single-purpose mixins that all
+    operate on the same instance attributes and ``_locked`` helper methods.
+    This base declares that shared state so every mixin type-checks
+    independently. Concrete values are assigned in
+    ``_StatsCollectorInitUtils.__init__``; the helper-method stubs below exist
+    only so sibling mixins can reference them under type checking (the real
+    implementations live in ``_StatsCollectorInitUtils``).
+    """
+
+    # Configuration flags and limits.
+    track_uniques: bool
+    include_qtype_breakdown: bool
+    include_top_clients: bool
+    include_top_domains: bool
+    top_n: int
+    track_latency: bool
+    ignore_single_host: bool
+    include_ignored_in_stats: bool
+    logging_only: bool
+    query_log_only: bool
+    max_unique_clients: int
+    max_unique_domains: int
+    max_store_clients: int
+    max_store_domains: int
+    max_store_subdomains: int
+    max_store_qtype_qnames: int
+    _client_host_provider: Optional[Callable[[str], Optional[str]]]
+    _resolve_client_hosts: bool
+
+    # Single lock guarding all mutable state.
+    _lock: threading.RLock
+
+    # Optional persistent stats/query-log store.
+    _store: Optional[BaseStatsStore]
+
+    # Core counters.
+    _totals: Dict[str, int]
+    _rcodes: Dict[str, int]
+    _qtypes: Dict[str, int]
+
+    # Nested per-plugin / per-reason / per-upstream counters.
+    _plugin_decisions: Dict[str, Dict[str, int]]
+    _allowed_by: Dict[str, Dict[str, int]]
+    _blocked_by: Dict[str, Dict[str, int]]
+    _upstreams: Dict[str, Dict[str, int]]
+    _upstream_rcodes: Dict[str, Dict[str, int]]
+    _upstream_qtypes: Dict[str, Dict[str, int]]
+
+    # Unique client/domain tracking.
+    _unique_clients: Optional[Set[str]]
+    _unique_domains: Optional[Set[str]]
+    _unique_clients_dropped: int
+    _unique_domains_dropped: int
+    _unique_clients_limit_warned: bool
+    _unique_domains_limit_warned: bool
+
+    # Top-K trackers.
+    _top_capacity: int
+    _top_clients: Optional[TopK]
+    _top_subdomains: Optional[TopK]
+    _top_domains: Optional[TopK]
+    _top_qtype_qnames: Dict[str, TopK]
+    _top_cache_hit_domains: Optional[TopK]
+    _top_cache_miss_domains: Optional[TopK]
+    _top_cache_hit_subdomains: Optional[TopK]
+    _top_cache_miss_subdomains: Optional[TopK]
+    _top_rcode_domains: Dict[str, TopK]
+    _top_rcode_subdomains: Dict[str, TopK]
+
+    # Latency histograms.
+    _latency: Optional[LatencyHistogram]
+    _latency_recent: Optional[LatencyHistogram]
+
+    # Ignore filters.
+    _ignore_top_client_networks: List[ipaddress._BaseNetwork]
+    _ignore_top_domains: Set[str]
+    _ignore_top_subdomains: Set[str]
+    _ignore_domains_as_suffix: bool
+    _ignore_subdomains_as_suffix: bool
+
+    # Cross-mixin helper methods. Implementations live in
+    # _StatsCollectorInitUtils; the stubs only make sibling mixins type-check.
+    def _allow_store_key_locked(  # type: ignore[empty-body]
+        self,
+        *,
+        scope: str,
+        key: str,
+        seen: set[str],
+        limit: int,
+        dropped_attr: str,
+        warned_attr: str,
+        label: str,
+    ) -> bool: ...
+
+    def _track_unique_client_locked(self, client_ip: str) -> None: ...
+
+    def _track_unique_domain_locked(self, domain: str) -> None: ...
+
+    def _base_domain_is_ignored_locked(self, base_domain: str) -> bool: ...  # type: ignore[empty-body]
+
+    def _qname_is_ignored_locked(self, qname: str) -> bool: ...  # type: ignore[empty-body]
+
+    def _should_ignore_query_locked(  # type: ignore[empty-body]
+        self, client_ip: str, domain: str, base: str
+    ) -> bool: ...
+
+    def _should_persist_query_log_row_locked(  # type: ignore[empty-body]
+        self,
+        *,
+        ts: float,
+        client_ip: str,
+        qname: str,
+        qtype: str,
+        upstream_id: Optional[str],
+        rcode: Optional[str],
+        status: Optional[str],
+        error: Optional[str],
+        first: Optional[str],
+    ) -> bool: ...
+
+
+class _StatsCollectorInitUtils(_StatsCollectorState):
     def __init__(
         self,
         track_uniques: bool = True,
@@ -71,6 +195,8 @@ class _StatsCollectorInitUtils:
         max_store_domains: int = DEFAULT_MAX_UNIQUE_DOMAINS,
         max_store_subdomains: int = DEFAULT_MAX_UNIQUE_DOMAINS,
         max_store_qtype_qnames: int = DEFAULT_MAX_UNIQUE_DOMAINS,
+        client_host_provider: Optional[Callable[[str], Optional[str]]] = None,
+        resolve_client_hosts: bool = True,
     ) -> None:
         """Initialize statistics collector with configuration flags.
 
@@ -122,6 +248,10 @@ class _StatsCollectorInitUtils:
                 the persistent store (0 disables the cap).
             max_store_qtype_qnames: Maximum distinct qtype|qname keys mirrored
                 into the persistent store (0 disables the cap).
+            client_host_provider: Optional callable mapping a client IP to a
+                hostname hint for query-log stamping. None disables stamping.
+            resolve_client_hosts: When False, skip client-host stamping even
+                when a provider is attached.
 
         Outputs:
             None
@@ -163,6 +293,8 @@ class _StatsCollectorInitUtils:
         )
         self._query_log_recent_seen: Dict[str, float] = {}
         self._query_log_dedupe_seen = 0
+        self._client_host_provider = client_host_provider
+        self._resolve_client_hosts = bool(resolve_client_hosts)
         try:
             parsed_max_unique_clients = int(max_unique_clients)
         except (TypeError, ValueError):
@@ -651,7 +783,7 @@ class _StatsCollectorInitUtils:
         """
 
         try:
-            value = int(raw)  # type: ignore[arg-type]
+            value = int(raw)  # type: ignore[call-overload]
         except Exception:
             return 50000
         if value <= 0:

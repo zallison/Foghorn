@@ -7,7 +7,18 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from foghorn.plugins.querylog.common import (
+    SQLITE_QUERY_LOG_MIGRATION_SCRIPT,
+    ensure_query_log_columns,
+)
+
 logger = logging.getLogger("foghorn.stats")
+
+# Columns the legacy query_log schema requires beyond the pre-latency
+# baseline. Existing databases missing them fail closed at startup until the
+# offline migration script runs; fresh installs create the full schema and
+# are unaffected.
+QUERY_LOG_REQUIRED_COLUMNS: tuple[str, ...] = ("latency_ms",)
 
 
 class _StatsSQLiteStoreCore:
@@ -54,11 +65,20 @@ class _StatsSQLiteStoreCore:
     def _init_connection(self) -> sqlite3.Connection:
         """Create SQLite connection and ensure schema exists.
 
+        Fresh databases get the full current schema. An existing query_log
+        table missing required columns raises QueryLogSchemaError naming them
+        and pointing at the offline migration script; the connection is never
+        auto-ALTERed.
+
         Inputs:
             None
 
         Outputs:
             sqlite3.Connection instance with schema initialized.
+
+        Raises:
+            QueryLogSchemaError: When an existing database predates the
+                current query_log schema.
         """
         dir_path = os.path.dirname(self._db_path)
         if dir_path:
@@ -108,14 +128,21 @@ class _StatsSQLiteStoreCore:
             )
             """
         )
-        # Migration: databases created before latency_ms existed gain the
-        # column in place; existing rows keep NULL (no timing recorded).
+        # Fail closed on databases that predate the current query_log schema:
+        # missing columns mean the offline migration script must add them
+        # before this store can start. Fresh installs take the CREATE TABLE
+        # above (full schema) and are unaffected; a failed init never alters
+        # the database.
         cols = {
             str(row[1])
             for row in conn.execute("PRAGMA table_info(query_log)").fetchall()
         }
-        if "latency_ms" not in cols:
-            conn.execute("ALTER TABLE query_log ADD COLUMN latency_ms REAL")
+        ensure_query_log_columns(
+            backend="legacy sqlite",
+            required=QUERY_LOG_REQUIRED_COLUMNS,
+            present=cols,
+            migration_script=SQLITE_QUERY_LOG_MIGRATION_SCRIPT,
+        )
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_query_log_ts
@@ -300,6 +327,7 @@ class _StatsSQLiteStoreCore:
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Append a DNS query entry to the query_log table.
 
@@ -308,7 +336,7 @@ class _StatsSQLiteStoreCore:
             client_ip: Client IP address.
             name: Normalized query name.
             qtype: Query type string (e.g., 'A').
-            upstream_id: Optional upstream identifier (e.g., '8.8.8.8:53').
+            upstream_id: Optional upstream identifier (e.g., 'host:53').
             rcode: Optional DNS response code ('NOERROR', 'NXDOMAIN', etc.).
             status: Optional high-level status ('ok', 'timeout', 'cache_hit', ...).
             error: Optional error message summary.
@@ -316,10 +344,18 @@ class _StatsSQLiteStoreCore:
             result_json: Structured result payload as JSON text.
             latency_ms: Optional end-to-end latency in milliseconds (NULL when
                 the caller has no timing).
+            client_host: Optional hostname hint for client_ip. Accepted for
+                StatsCollector signature parity; the legacy store does not
+                persist this column (use the plugin sqlite backend when the
+                column is required).
 
         Outputs:
             None
         """
+        # client_host is intentionally unused: keep signature parity with
+        # BaseStatsStore / StatsCollector without requiring a schema bump on
+        # the legacy path.
+        _ = client_host
         try:
             sql = (
                 "INSERT INTO query_log (ts, client_ip, name, qtype, upstream_id, rcode, "

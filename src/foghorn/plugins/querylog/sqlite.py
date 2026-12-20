@@ -26,7 +26,16 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from foghorn.plugins.querylog.base import BaseStatsStore
+from foghorn.plugins.querylog.base import (
+    BaseStatsStore,
+    QueryLogAggregateResult,
+    QueryLogSelectResult,
+)
+from foghorn.plugins.querylog.common import (
+    BLOCKED_QUERY_STATUSES,
+    SQLITE_QUERY_LOG_MIGRATION_SCRIPT,
+    ensure_query_log_columns,
+)
 from foghorn.plugins.querylog.common import normalize_domain as _normalize_domain
 from foghorn.plugins.sql_safety import resolve_query_log_group_column
 from foghorn.security_limits import (
@@ -35,6 +44,28 @@ from foghorn.security_limits import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Columns the current query_log schema requires beyond the pre-upgrade
+# baseline. Existing databases missing any of them fail closed at startup
+# until the offline migration script runs; fresh installs create the full
+# schema and are unaffected.
+QUERY_LOG_REQUIRED_COLUMNS: tuple[str, ...] = (
+    "latency_ms",
+    "client_host",
+    "server_id",
+)
+
+
+def _like_escape(value: str) -> str:
+    """Brief: Escape LIKE metacharacters in an operator-supplied pattern fragment.
+
+    Inputs:
+      - value: Raw string fragment to embed in a SQL LIKE pattern.
+
+    Outputs:
+      - str: value with \\ , % , and _ escaped for use with ESCAPE '\\'.
+    """
+    return str(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class SqliteStatsStore(BaseStatsStore):
@@ -74,6 +105,7 @@ class SqliteStatsStore(BaseStatsStore):
         retention_vacuum_on_prune: bool = False,
         retention_vacuum_interval_seconds: Optional[float] = None,
         sqlite_auto_vacuum: Optional[str] = None,
+        server_id: Optional[str] = None,
         **_: Any,
     ) -> None:
         """Initialize SQLite backend and ensure schema exists.
@@ -83,6 +115,8 @@ class SqliteStatsStore(BaseStatsStore):
             batch_writes: If True, queue writes and flush periodically.
             batch_time_sec: Max age of a batch before flush when batching.
             batch_max_size: Max queued operations before forced flush.
+            server_id: Stable identifier of the answering Foghorn instance,
+                stamped on every query-log row (defaults to the host name).
 
         Outputs:
             None.
@@ -92,6 +126,7 @@ class SqliteStatsStore(BaseStatsStore):
         self._sqlite_auto_vacuum = self._normalize_sqlite_auto_vacuum(
             sqlite_auto_vacuum
         )
+        self._server_id = BaseStatsStore._resolve_server_id(server_id)
         self._conn = self._init_connection()
 
         # Logging/queuing behaviour
@@ -180,7 +215,7 @@ class SqliteStatsStore(BaseStatsStore):
             return mapping.get(text)
 
         try:
-            value = int(raw)  # type: ignore[arg-type]
+            value = int(raw)  # type: ignore[call-overload]
         except Exception:
             return None
 
@@ -191,11 +226,20 @@ class SqliteStatsStore(BaseStatsStore):
     def _init_connection(self) -> sqlite3.Connection:
         """Create SQLite connection and ensure schema exists.
 
+        Fresh databases get the full current schema. An existing query_log
+        table missing required columns raises QueryLogSchemaError naming them
+        and pointing at the offline migration script; the connection is never
+        auto-ALTERed.
+
         Inputs:
             None; uses self._db_path.
 
         Outputs:
             sqlite3.Connection: Open connection with schema ensured.
+
+        Raises:
+            QueryLogSchemaError: When an existing database predates the
+                current query_log schema.
         """
 
         dir_path = os.path.dirname(self._db_path)
@@ -270,18 +314,27 @@ class SqliteStatsStore(BaseStatsStore):
                 error        TEXT,
                 first        TEXT,
                 result_json  TEXT NOT NULL,
-                latency_ms   REAL
+                latency_ms   REAL,
+                client_host  TEXT,
+                server_id    TEXT
             )
             """
         )
-        # Migration: databases created before latency_ms existed gain the
-        # column in place; existing rows keep NULL (no timing recorded).
+        # Fail closed on databases that predate the current query_log schema:
+        # missing columns mean the offline migration script must add them
+        # before this backend can start. Fresh installs take the CREATE TABLE
+        # above (full schema) and are unaffected; a failed init never alters
+        # the database.
         cols = {
             str(row[1])
             for row in conn.execute("PRAGMA table_info(query_log)").fetchall()
         }
-        if "latency_ms" not in cols:
-            conn.execute("ALTER TABLE query_log ADD COLUMN latency_ms REAL")
+        ensure_query_log_columns(
+            backend="sqlite",
+            required=QUERY_LOG_REQUIRED_COLUMNS,
+            present=cols,
+            migration_script=SQLITE_QUERY_LOG_MIGRATION_SCRIPT,
+        )
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_query_log_ts
@@ -438,6 +491,7 @@ class SqliteStatsStore(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Brief: Append one DNS query-log row and apply retention policy checks.
 
@@ -454,6 +508,8 @@ class SqliteStatsStore(BaseStatsStore):
             result_json: JSON payload string persisted with the row.
             latency_ms: Optional end-to-end latency in milliseconds (NULL when
                 the caller has no timing).
+            client_host: Optional hostname hint for client_ip (NULL when no
+            plugin inventory knows one).
 
         Outputs:
             None.
@@ -462,8 +518,8 @@ class SqliteStatsStore(BaseStatsStore):
         try:
             sql = (
                 "INSERT INTO query_log (ts, client_ip, name, qtype, upstream_id, rcode, "
-                "status, error, first, result_json, latency_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                "status, error, first, result_json, latency_ms, client_host, server_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             params: Tuple[Any, ...] = (
                 float(ts),
@@ -477,6 +533,8 @@ class SqliteStatsStore(BaseStatsStore):
                 first,
                 result_json,
                 float(latency_ms) if latency_ms is not None else None,
+                client_host if client_host else None,
+                self._server_id,
             )
             self._execute(sql, params)
             self._apply_query_log_retention()
@@ -675,11 +733,13 @@ class SqliteStatsStore(BaseStatsStore):
         status: Optional[str] = None,
         source: Optional[str] = None,
         ede_code: Optional[str] = None,
+        min_latency_ms: Optional[float] = None,
+        max_latency_ms: Optional[float] = None,
         start_ts: Optional[float] = None,
         end_ts: Optional[float] = None,
         page: int = 1,
         page_size: int = 100,
-    ) -> Dict[str, Any]:
+    ) -> QueryLogSelectResult:
         """Brief: Query raw query-log rows with filters and paginated ordering.
 
         Inputs:
@@ -690,6 +750,11 @@ class SqliteStatsStore(BaseStatsStore):
             status: Optional normalized status filter.
             source: Optional source filter matched from result_json text.
             ede_code: Optional EDE code filter from result_json.
+            min_latency_ms: Optional inclusive lower bound for per-query
+                latency (milliseconds); rows without recorded latency (NULL)
+                never match when a bound is set.
+            max_latency_ms: Optional inclusive upper bound for per-query
+                latency (milliseconds); same NULL semantics as min_latency_ms.
             start_ts: Optional inclusive lower timestamp bound.
             end_ts: Optional exclusive upper timestamp bound.
             page: 1-based page number.
@@ -707,6 +772,8 @@ class SqliteStatsStore(BaseStatsStore):
             status=status,
             source=source,
             ede_code=ede_code,
+            min_latency_ms=min_latency_ms,
+            max_latency_ms=max_latency_ms,
             start_ts=start_ts,
             end_ts=end_ts,
             page=page,
@@ -724,6 +791,8 @@ class SqliteStatsStore(BaseStatsStore):
         qname_s = normalized_args["qname"]
         start_ts_f = normalized_args["start_ts"]
         end_ts_f = normalized_args["end_ts"]
+        min_latency_f = normalized_args["min_latency_ms"]
+        max_latency_f = normalized_args["max_latency_ms"]
         ede_code_i = normalized_args["ede_code"]
         ede_code_invalid = bool(normalized_args["ede_code_invalid"])
         has_ede_code_filter = bool(normalized_args["has_ede_code_filter"])
@@ -748,9 +817,13 @@ class SqliteStatsStore(BaseStatsStore):
             where.append("LOWER(COALESCE(status, '')) = ?")
             params.append(status_s)
         if source_s:
-            where.append("(LOWER(result_json) LIKE ? OR LOWER(result_json) LIKE ?)")
-            params.append(f'%"source":"{source_s}"%')
-            params.append(f'%"source": "{source_s}"%')
+            src_esc = _like_escape(source_s)
+            where.append(
+                "(LOWER(result_json) LIKE ? ESCAPE '\\' OR "
+                "LOWER(result_json) LIKE ? ESCAPE '\\')"
+            )
+            params.append(f'%"source":"{src_esc}"%')
+            params.append(f'%"source": "{src_esc}"%')
         if has_ede_code_filter:
             if ede_code_invalid:
                 where.append("1 = 0")
@@ -772,6 +845,14 @@ class SqliteStatsStore(BaseStatsStore):
                 params.append(f'%"ede_code": {ede_code_txt}' + "}%")
                 params.append(f'%"ede_code":"{ede_code_txt}"%')
                 params.append(f'%"ede_code": "{ede_code_txt}"%')
+        if min_latency_f is not None:
+            # Rows without recorded latency (NULL) never match a bound: SQL
+            # comparisons against NULL are never true.
+            where.append("latency_ms >= ?")
+            params.append(min_latency_f)
+        if max_latency_f is not None:
+            where.append("latency_ms <= ?")
+            params.append(max_latency_f)
         if start_ts_f is not None:
             where.append("ts >= ?")
             params.append(start_ts_f)
@@ -806,7 +887,7 @@ class SqliteStatsStore(BaseStatsStore):
         items: List[Dict[str, Any]] = []
         try:
             sql = (
-                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, error, first, result_json, latency_ms "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, error, first, result_json, latency_ms, client_host, server_id "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
                 f"FROM query_log{where_sql} "
                 "ORDER BY ts DESC, id DESC "
                 "LIMIT ? OFFSET ?"  # noqa: S608 - where_sql contains only fixed allowlisted clauses
@@ -827,6 +908,8 @@ class SqliteStatsStore(BaseStatsStore):
                 first_row,
                 result_json,
                 latency_ms_row,
+                client_host_row,
+                server_id_row,
             ) in cur2:
                 try:
                     result_obj = json.loads(result_json or "{}")
@@ -854,6 +937,14 @@ class SqliteStatsStore(BaseStatsStore):
                             round(float(latency_ms_row), 3)
                             if latency_ms_row is not None
                             else None
+                        ),
+                        "client_host": (
+                            str(client_host_row)
+                            if client_host_row is not None
+                            else None
+                        ),
+                        "server_id": (
+                            str(server_id_row) if server_id_row is not None else None
                         ),
                     }
                 )
@@ -888,7 +979,7 @@ class SqliteStatsStore(BaseStatsStore):
         qname: Optional[str] = None,
         rcode: Optional[str] = None,
         group_by: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> QueryLogAggregateResult:
         """Brief: Aggregate query-log counts into fixed-width time buckets.
 
         Inputs:
@@ -903,6 +994,9 @@ class SqliteStatsStore(BaseStatsStore):
 
         Outputs:
             Dict[str, Any]: Bucketed counts (dense single-series or sparse grouped).
+                Dense items carry avg/max latency plus nearest-rank p50/p90/p99
+                percentiles (p50_ms/p90_ms/p99_ms) when latency samples exist;
+                all are None for buckets without samples.
         """
 
         try:
@@ -960,8 +1054,12 @@ class SqliteStatsStore(BaseStatsStore):
 
         rows: List[Tuple[int, Optional[str], int]] = []
         # Dense (single-series) rows carry per-bucket latency summaries:
-        # (bucket, count, avg_latency_ms, max_latency_ms).
+        # (bucket, count, avg_latency_ms, max_latency_ms). Percentiles are
+        # computed by a separate window-function query into pct_by_bucket.
         lat_rows: List[Tuple[int, int, Optional[float], Optional[float]]] = []
+        pct_by_bucket: Dict[
+            int, Tuple[Optional[float], Optional[float], Optional[float]]
+        ] = {}
         try:
             if group_col:
                 sql = (
@@ -1034,6 +1132,47 @@ class SqliteStatsStore(BaseStatsStore):
                     except (TypeError, ValueError):
                         max_f = None
                     lat_rows.append((b_i, c_i, avg_f, max_f))
+
+                # Per-bucket percentiles: SQLite has no percentile aggregate, so
+                # rank each bucket's samples with window functions and take the
+                # nearest-rank value (rank ceil(p * n)) server-side. NULL-latency
+                # rows never participate; buckets without samples stay absent.
+                try:
+                    pct_sql = (
+                        "SELECT bucket, "
+                        "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                        "MIN(CASE WHEN rn * 10 >= n * 9 THEN latency_ms END) AS p90_ms, "  # noqa: S608
+                        "MIN(CASE WHEN rn * 100 >= n * 99 THEN latency_ms END) AS p99_ms "  # noqa: S608
+                        "FROM ("
+                        "SELECT b.bucket AS bucket, b.latency_ms AS latency_ms, "
+                        "ROW_NUMBER() OVER (PARTITION BY b.bucket ORDER BY b.latency_ms) AS rn, "
+                        "COUNT(*) OVER (PARTITION BY b.bucket) AS n "
+                        "FROM ("
+                        "SELECT CAST(((ts - ?) / ?) AS INTEGER) AS bucket, latency_ms "
+                        f"FROM query_log{where_sql} AND latency_ms IS NOT NULL"  # noqa: S608
+                        ") AS b"
+                        ") "
+                        "GROUP BY bucket"
+                    )
+                    pct_cur = self._conn.execute(
+                        pct_sql,
+                        tuple([start_f, interval_i] + params),
+                    )
+                    for b_i, p50, p90, p99 in pct_cur:
+                        try:
+                            b_key = int(b_i)
+                            p50_f = float(p50) if p50 is not None else None
+                            p90_f = float(p90) if p90 is not None else None
+                            p99_f = float(p99) if p99 is not None else None
+                        except (TypeError, ValueError):
+                            continue
+                        pct_by_bucket[b_key] = (p50_f, p90_f, p99_f)
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.warning(
+                        "SqliteStatsStore aggregate_query_log_counts percentile query failed: %s",
+                        exc,
+                    )
+                    pct_by_bucket = {}
         except Exception as exc:  # pragma: no cover - defensive
             logger.error(
                 "SqliteStatsStore aggregate_query_log_counts error: %s",
@@ -1066,6 +1205,7 @@ class SqliteStatsStore(BaseStatsStore):
                 b_start = start_f + (b * interval_i)
                 b_end = min(end_f, b_start + interval_i)
                 count, avg_ms, max_ms = by_bucket.get(b, (0, None, None))
+                p50, p90, p99 = pct_by_bucket.get(b, (None, None, None))
                 items.append(
                     {
                         "bucket": b,
@@ -1078,6 +1218,9 @@ class SqliteStatsStore(BaseStatsStore):
                         "max_latency_ms": (
                             round(max_ms, 3) if max_ms is not None else None
                         ),
+                        "p50_ms": (round(p50, 3) if p50 is not None else None),
+                        "p90_ms": (round(p90, 3) if p90 is not None else None),
+                        "p99_ms": (round(p99, 3) if p99 is not None else None),
                     }
                 )
             return {
@@ -1109,6 +1252,260 @@ class SqliteStatsStore(BaseStatsStore):
             "interval_seconds": interval_i,
             "items": items2,
         }
+
+    # ------------------------------------------------------------------
+    # Plugin activity
+    # ------------------------------------------------------------------
+    def plugin_query_activity(
+        self,
+        plugin_name: str,
+        start_ts: float,
+        end_ts: float,
+        bucket_seconds: int,
+        top_n: int = 10,
+    ) -> Dict[str, Any]:
+        """Brief: Per-plugin block activity from the raw query log.
+
+        Inputs:
+            plugin_name: Plugin name/label that result_json rows are
+                attributed to (matched case-insensitively against the
+                "source"/"plugin" keys of result_json).
+            start_ts: Inclusive window start (Unix seconds).
+            end_ts: Exclusive window end (Unix seconds).
+            bucket_seconds: Bucket width in seconds (must be > 0).
+            top_n: How many top blocked names to return (clamped 1-50).
+
+        Outputs:
+            Dict with keys window, blocks {window, all_time}, queries
+            {window}, series (dense buckets across the window, each
+            {t, blocks, queries}) and top_domains [{name, count}]. Same
+            shape as the MySQL/MariaDB backend implementation.
+
+        Notes:
+            Attribution mirrors the resolve-pipeline telemetry: a row counts
+            toward the plugin when result_json carries "source" or "plugin"
+            equal to the plugin name. Rows without result_json never match.
+        """
+        empty: Dict[str, Any] = {
+            "window": {
+                "start_ts": float(start_ts) if start_ts is not None else 0.0,
+                "end_ts": float(end_ts) if end_ts is not None else 0.0,
+                "bucket_seconds": (
+                    int(bucket_seconds) if bucket_seconds is not None else 0
+                ),
+            },
+            "blocks": {"window": 0, "all_time": 0},
+            "queries": {"window": 0},
+            "series": [],
+            "top_domains": [],
+        }
+        try:
+            start_f = float(start_ts)
+            end_f = float(end_ts)
+            bs_i = int(bucket_seconds)
+            top_i = max(1, min(int(top_n), 50))
+        except (TypeError, ValueError):
+            return empty
+        if bs_i <= 0 or end_f <= start_f:
+            return empty
+
+        name_s = str(plugin_name).strip().lower()
+        if not name_s:
+            return empty
+        name_esc = _like_escape(name_s)
+        attrib = (
+            "("
+            "LOWER(result_json) LIKE ? ESCAPE '\\' OR "
+            "LOWER(result_json) LIKE ? ESCAPE '\\' OR "
+            "LOWER(result_json) LIKE ? ESCAPE '\\' OR "
+            "LOWER(result_json) LIKE ? ESCAPE '\\'"
+            ")"
+        )
+        attrib_params: List[Any] = [
+            f'%"source":"{name_esc}"%',
+            f'%"source": "{name_esc}"%',
+            f'%"plugin":"{name_esc}"%',
+            f'%"plugin": "{name_esc}"%',
+        ]
+
+        try:
+            # Reads should include any queued batched ops.
+            self._flush_pending_writes_if_needed()
+
+            def _bucket_counts(sql: str, params: List[Any]) -> Dict[int, int]:
+                cur = self._conn.execute(sql, params)
+                out: Dict[int, int] = {}
+                for bucket_i, n in cur.fetchall():
+                    out[int(bucket_i)] = int(n)
+                return out
+
+            blk_rows = _bucket_counts(
+                "SELECT CAST(ts / ? AS INTEGER), COUNT(*) FROM query_log "
+                "WHERE ts >= ? AND ts < ? AND " + attrib + " GROUP BY 1",
+                [bs_i, start_f, end_f] + attrib_params,
+            )
+            qry_rows = _bucket_counts(
+                "SELECT CAST(ts / ? AS INTEGER), COUNT(*) FROM query_log "
+                "WHERE ts >= ? AND ts < ? GROUP BY 1",
+                [bs_i, start_f, end_f],
+            )
+
+            cur = self._conn.execute(
+                "SELECT name, COUNT(*) FROM query_log "
+                "WHERE ts >= ? AND ts < ? AND " + attrib + " "
+                "GROUP BY name ORDER BY 2 DESC, name ASC LIMIT ?",
+                [start_f, end_f] + attrib_params + [top_i],
+            )
+            top_domains = [
+                {"name": str(r[0]), "count": int(r[1])} for r in cur.fetchall()
+            ]
+
+            cur = self._conn.execute(
+                "SELECT COUNT(*) FROM query_log WHERE " + attrib, attrib_params
+            )
+            row = cur.fetchone()
+            all_time = int(row[0]) if row else 0
+
+            k_start = int(start_f // bs_i)
+            k_end = int(end_f // bs_i)
+            # The end bound is exclusive: drop the bucket that starts at
+            # (or beyond) end_ts. Integer comparison avoids float epsilon
+            # issues at large timestamps.
+            if k_end * bs_i >= end_f:
+                k_end -= 1
+            if k_end < k_start:
+                k_end = k_start
+            series: List[Dict[str, Any]] = []
+            blocks_window = 0
+            queries_window = 0
+            for k in range(k_start, k_end + 1):
+                b = int(blk_rows.get(k, 0))
+                q = int(qry_rows.get(k, 0))
+                blocks_window += b
+                queries_window += q
+                series.append({"t": k * bs_i, "blocks": b, "queries": q})
+
+            return {
+                "window": {
+                    "start_ts": start_f,
+                    "end_ts": end_f,
+                    "bucket_seconds": bs_i,
+                },
+                "blocks": {"window": blocks_window, "all_time": all_time},
+                "queries": {"window": queries_window},
+                "series": series,
+                "top_domains": top_domains,
+            }
+        except Exception as exc:
+            logger.warning("plugin_query_activity failed: %s", exc, exc_info=True)
+            return empty
+
+    def top_blocked_query_log(
+        self,
+        start_ts: Optional[float] = None,
+        end_ts: Optional[float] = None,
+        limit: int = 25,
+    ) -> Dict[str, Any]:
+        """Brief: Top blocked names from the raw query log.
+
+        Inputs:
+            start_ts: Optional inclusive window start (Unix seconds).
+            end_ts: Optional exclusive window end (Unix seconds).
+            limit: How many names to return (clamped 1-100).
+
+        Outputs:
+            Dict with key items: {name, count} pairs for names whose logged
+            rows carry a blocked status (BLOCKED_QUERY_STATUSES), ordered by
+            count descending then name ascending.
+        """
+        try:
+            limit_i = max(1, min(int(limit), 100))
+        except (TypeError, ValueError):
+            limit_i = 25
+        placeholders = ", ".join(["?"] * len(BLOCKED_QUERY_STATUSES))
+        where = [f"LOWER(COALESCE(status, '')) IN ({placeholders})"]
+        params: List[Any] = list(BLOCKED_QUERY_STATUSES)
+        if start_ts is not None:
+            where.append("ts >= ?")
+            params.append(float(start_ts))
+        if end_ts is not None:
+            where.append("ts < ?")
+            params.append(float(end_ts))
+        try:
+            # Reads should include any queued batched ops.
+            self._flush_pending_writes_if_needed()
+            cur = self._conn.execute(
+                "SELECT name, COUNT(*) FROM query_log WHERE "
+                + " AND ".join(where)
+                + " "
+                "GROUP BY name ORDER BY 2 DESC, name ASC LIMIT ?",
+                params + [limit_i],
+            )
+            items = [{"name": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
+        except Exception as exc:
+            logger.warning("top_blocked_query_log failed: %s", exc, exc_info=True)
+            return {"items": []}
+        return {"items": items}
+
+    def top_slow_query_log(
+        self,
+        start_ts: Optional[float] = None,
+        end_ts: Optional[float] = None,
+        limit: int = 25,
+    ) -> Dict[str, Any]:
+        """Brief: Slowest recorded queries from the raw query log.
+
+        Inputs:
+            start_ts: Optional inclusive window start (Unix seconds).
+            end_ts: Optional exclusive window end (Unix seconds).
+            limit: How many rows to return (clamped 1-100).
+
+        Outputs:
+            Dict with key items: row dicts ({ts, name, qtype, client_ip,
+            rcode, status, server_id, latency_ms}) ordered by latency_ms
+            descending then ts descending. Rows without recorded latency are
+            never included.
+        """
+        try:
+            limit_i = max(1, min(int(limit), 100))
+        except (TypeError, ValueError):
+            limit_i = 25
+        where = ["latency_ms IS NOT NULL"]
+        params: List[Any] = []
+        if start_ts is not None:
+            where.append("ts >= ?")
+            params.append(float(start_ts))
+        if end_ts is not None:
+            where.append("ts < ?")
+            params.append(float(end_ts))
+        try:
+            # Reads should include any queued batched ops.
+            self._flush_pending_writes_if_needed()
+            cur = self._conn.execute(
+                "SELECT ts, name, qtype, client_ip, rcode, status, "
+                "server_id, latency_ms FROM query_log WHERE "
+                + " AND ".join(where)
+                + " "
+                "ORDER BY latency_ms DESC, ts DESC LIMIT ?",
+                params + [limit_i],
+            )
+            items = [
+                {
+                    "ts": float(r[0]) if r[0] is not None else 0.0,
+                    "name": str(r[1] or ""),
+                    "qtype": str(r[2] or ""),
+                    "client_ip": str(r[3] or ""),
+                    "rcode": str(r[4] or ""),
+                    "status": str(r[5] or ""),
+                    "server_id": r[6],
+                    "latency_ms": float(r[7]) if r[7] is not None else None,
+                }
+                for r in cur.fetchall()
+            ]
+        except Exception as exc:
+            logger.warning("top_slow_query_log failed: %s", exc, exc_info=True)
+            return {"items": []}
+        return {"items": items}
 
     # ------------------------------------------------------------------
     # Rebuild and inspection helpers

@@ -5,11 +5,12 @@ from collections import defaultdict
 from typing import Dict
 
 from ..topk import TOPK_CAPACITY_FACTOR, TopK
+from .init import _StatsCollectorState
 
 logger = logging.getLogger("foghorn.stats")
 
 
-class _StatsCollectorWarmLoadUtils:
+class _StatsCollectorWarmLoadUtils(_StatsCollectorState):
     def load_from_snapshot(self, snapshot) -> None:
         """Initialize in-memory counters from a prior snapshot.
 

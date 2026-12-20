@@ -33,7 +33,7 @@ from foghorn.security_limits import (
     enforce_query_log_aggregate_bucket_limit,
 )
 
-from .base import BaseStatsStore
+from .base import BaseStatsStore, QueryLogAggregateResult, QueryLogSelectResult
 from .common import normalize_domain as _normalize_domain
 
 logger = logging.getLogger(__name__)
@@ -451,6 +451,7 @@ class MongoStatsStore(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Append a DNS query entry to the query_log collection.
 
@@ -467,6 +468,9 @@ class MongoStatsStore(BaseStatsStore):
             result_json: JSON-encoded result payload.
             latency_ms: Optional end-to-end latency in milliseconds (stored
                 as null when the caller has no timing).
+            client_host: Optional hostname hint for client_ip (accepted for
+            signature parity; not persisted by this backend).
+
 
         Outputs:
             None.
@@ -771,7 +775,7 @@ class MongoStatsStore(BaseStatsStore):
             "filters": normalized,
         }
 
-    def select_query_log(
+    def select_query_log(  # type: ignore[override]
         self,
         client_ip: Optional[str] = None,
         qtype: Optional[str] = None,
@@ -784,7 +788,7 @@ class MongoStatsStore(BaseStatsStore):
         end_ts: Optional[float] = None,
         page: int = 1,
         page_size: int = 100,
-    ) -> Dict[str, Any]:
+    ) -> QueryLogSelectResult:
         """Select query_log documents with basic filtering and pagination.
 
         Inputs:
@@ -1004,7 +1008,7 @@ class MongoStatsStore(BaseStatsStore):
         qname: Optional[str] = None,
         rcode: Optional[str] = None,
         group_by: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> QueryLogAggregateResult:
         """Aggregate query_log counts into fixed time buckets.
 
         Inputs:

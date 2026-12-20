@@ -5,11 +5,12 @@ from typing import Optional
 
 from ..domain import _base_domain, _normalize_domain
 from ..topk import TOPK_CAPACITY_FACTOR, TopK
+from .init import _StatsCollectorState
 
 logger = logging.getLogger("foghorn.stats")
 
 
-class _StatsCollectorPluginUpstreamUtils:
+class _StatsCollectorPluginUpstreamUtils(_StatsCollectorState):
     def record_plugin_decision(
         self,
         plugin_name: str,

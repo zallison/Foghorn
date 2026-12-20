@@ -18,7 +18,26 @@ from typing import Any
 
 import pytest
 
+from foghorn.plugins.querylog.common import QueryLogSchemaError
 from foghorn.plugins.querylog.mysql_mariadb import MySqlStatsStore
+
+# Current query_log columns reported by the fake information_schema lookup;
+# mirrors CREATE TABLE query_log in foghorn.plugins.querylog.mysql_mariadb.
+_QUERY_LOG_COLUMNS: tuple[str, ...] = (
+    "id",
+    "ts",
+    "client_ip",
+    "name",
+    "qtype",
+    "upstream_id",
+    "rcode",
+    "status",
+    "error",
+    "first",
+    "result_json",
+    "latency_ms",
+    "server_id",
+)
 
 
 class _GapCursor:
@@ -58,10 +77,20 @@ class _GapCursor:
         self._rows = []
         self._idx = 0
         self.rowcount = 0
-        s = " ".join(sql.split()).lower()
+        # Backtick-quoted identifiers (e.g. `key`, reserved in MySQL/MariaDB)
+        # must not defeat the prefix matchers below.
+        s = " ".join(sql.split()).lower().replace("`", "")
         self._conn.executed.append((s, tuple(params)))
 
         if s.startswith("create table"):
+            return
+
+        # Live schema detection for the backend's fail-closed column check:
+        # the fake database is fresh, so every current column is present;
+        # tests override _GapConn.query_log_columns to simulate a stale
+        # pre-migration table.
+        if "information_schema.columns" in s:
+            self._rows = [(col,) for col in self._conn.query_log_columns]
             return
 
         if s.startswith("insert into counts"):
@@ -159,6 +188,10 @@ class _GapConn:
       - Connection with cursor(), commit(), close() and result scripting.
     """
 
+    # Columns the fake information_schema lookup reports for query_log;
+    # monkeypatch per-test to simulate a stale, pre-migration schema.
+    query_log_columns: tuple[str, ...] = _QUERY_LOG_COLUMNS
+
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = dict(kwargs)
         self.closed = False
@@ -187,6 +220,18 @@ class _GapConn:
         """
 
         return _GapCursor(self)
+
+    def rollback(self) -> None:
+        """Brief: Count rollbacks made by the backend.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - None.
+        """
+
+        self.rollback_calls = int(getattr(self, "rollback_calls", 0)) + 1
 
     def commit(self) -> None:
         """Brief: Count commits made by the backend.
@@ -296,6 +341,31 @@ def test_constructor_max_logging_queue_fallback(gap_mysql_driver) -> None:  # ty
 
     plugin = _make_backend(max_logging_queue="not-an-int")
     assert plugin._max_logging_queue == 16384
+
+
+def test_stale_schema_fails_closed(
+    gap_mysql_driver, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Brief: A pre-schema database fails closed instead of auto-ALTERing.
+
+    Inputs:
+      - gap_mysql_driver: fake driver fixture.
+      - monkeypatch: pytest monkeypatch fixture.
+
+    Outputs:
+      - None; asserts QueryLogSchemaError names latency_ms and the offline
+        migration script when the live schema predates the upgrade.
+    """
+
+    stale = tuple(col for col in _QUERY_LOG_COLUMNS if col != "latency_ms")
+    monkeypatch.setattr(_GapConn, "query_log_columns", stale)
+
+    with pytest.raises(QueryLogSchemaError) as excinfo:
+        _make_backend()
+
+    message = str(excinfo.value)
+    assert "latency_ms" in message
+    assert "migrate_query_log_mysql.py" in message
 
 
 def test_batch_flush_branches(gap_mysql_driver) -> None:  # type: ignore[no-untyped-def]
@@ -596,6 +666,7 @@ def test_select_query_log_all_filters(gap_mysql_driver) -> None:  # type: ignore
             "1.2.3.4",
             '{"source": "cache", "ede_code": 3}',
             7.25,
+            None,
         )
     ]
 

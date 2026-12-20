@@ -196,6 +196,7 @@ class _RuntimeStore(BaseStatsStore):
         first: str | None,
         result_json: str,
         latency_ms: float | None = None,
+        client_host: str | None = None,
     ) -> None:
         """Brief: Record sync fallback insert_query_log operations.
 
@@ -219,6 +220,7 @@ class _RuntimeStore(BaseStatsStore):
                 first,
                 result_json,
                 latency_ms,
+                client_host,
             )
         )
 
@@ -709,7 +711,7 @@ def test_insert_query_log_queue_drop_and_sync_fallback_paths() -> None:
     fallback_store = _RuntimeStore()
     fallback_store._ensure_worker = lambda: None  # type: ignore[assignment]
     fallback_store.insert_query_log(*args)
-    assert fallback_store.insert_calls == [args + (None,)]
+    assert fallback_store.insert_calls == [args + (None, None)]
 
 
 def test_insert_query_log_sheds_refused_rows_when_queue_near_full() -> None:

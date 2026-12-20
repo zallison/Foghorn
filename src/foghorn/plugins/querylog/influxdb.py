@@ -209,7 +209,9 @@ class InfluxLogging(BaseStatsStore):
         self._headers = headers
 
         try:
-            self._session = requests.Session(**(session_kwargs or {}))
+            self._session: requests.Session | None = requests.Session(
+                **(session_kwargs or {})
+            )
         except Exception:
             logger.exception("Failed to initialize InfluxLogging HTTP session")
             self._session = None
@@ -407,6 +409,7 @@ class InfluxLogging(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:  # type: ignore[override]
         """Enqueue or synchronously write a DNS query-log entry.
 
@@ -422,6 +425,9 @@ class InfluxLogging(BaseStatsStore):
             first: Optional first answer value.
             result_json: JSON-encoded result payload from the resolver.
             latency_ms: Optional end-to-end latency in milliseconds.
+            client_host: Optional hostname hint for client_ip (accepted for
+            signature parity; not persisted by this backend).
+
 
         Outputs:
             None; writes immediately when async_logging is False, otherwise
@@ -441,6 +447,7 @@ class InfluxLogging(BaseStatsStore):
                 first,
                 result_json,
                 latency_ms,
+                client_host,
             )
         else:
             self._insert_query_log(
@@ -455,6 +462,7 @@ class InfluxLogging(BaseStatsStore):
                 first,
                 result_json,
                 latency_ms,
+                client_host,
             )
 
     def _insert_query_log(
@@ -470,6 +478,7 @@ class InfluxLogging(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:  # type: ignore[override]
         """Write a DNS query-log entry to InfluxDB using line protocol.
 
@@ -486,6 +495,9 @@ class InfluxLogging(BaseStatsStore):
             result_json: JSON-encoded result payload from the resolver.
             latency_ms: Optional end-to-end latency in milliseconds; omitted
                 from the measurement when None.
+            client_host: Optional hostname hint for client_ip (accepted for
+            signature parity; not persisted by this backend).
+
 
         Outputs:
             None; best-effort HTTP write to the configured InfluxDB endpoint.

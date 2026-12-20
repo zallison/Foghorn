@@ -32,19 +32,110 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from foghorn.plugins.db_drivers import (
     import_mysql_driver,
 )
+from foghorn.plugins.querylog.common import (
+    BLOCKED_QUERY_STATUSES,
+    ensure_query_log_columns,
+)
 from foghorn.plugins.sql_safety import (
     resolve_query_log_group_column,
     validate_sql_placeholder,
 )
 from foghorn.security_limits import (
     MAX_QUERY_LOG_AGG_GROUPED_RESULTS,
+    MAX_QUERY_LOG_LATENCY_SAMPLES,
     enforce_query_log_aggregate_bucket_limit,
 )
 from foghorn.utils import dns_names
 
-from .base import BaseStatsStore
+from .base import BaseStatsStore, QueryLogAggregateResult, QueryLogSelectResult
 
 logger = logging.getLogger(__name__)
+
+# MariaDB/MySQL errors that mean "retry the transaction": concurrent row
+# changes under snapshot isolation (1020), deadlocks (1213), and lock waits
+# (1205). Message matching covers drivers that omit errno.
+_RETRIABLE_MYSQL_ERRNOS = frozenset({1020, 1205, 1213})
+_FLUSH_MAX_ATTEMPTS = 5
+
+# Columns the current query_log schema requires beyond the pre-upgrade
+# baseline (client_host is accepted for signature parity but not persisted by
+# this backend). Existing databases missing any of them fail closed at
+# startup until the offline migration script runs; fresh installs create the
+# full schema and are unaffected.
+QUERY_LOG_REQUIRED_COLUMNS: tuple[str, ...] = ("latency_ms", "server_id")
+
+# Offline migration script for this backend's query_log schema.
+QUERY_LOG_MIGRATION_SCRIPT = "scripts/migrate_query_log_mysql.py"
+
+
+def _is_retriable_mysql_error(exc: BaseException) -> bool:
+    """Brief: Return True when a MySQL/MariaDB error should be retried.
+
+    Inputs:
+      - exc: Exception raised by the DB driver.
+
+    Outputs:
+      - bool: True for concurrent-update / deadlock / lock-wait failures.
+    """
+
+    errno = getattr(exc, "errno", None)
+    try:
+        if errno is not None and int(errno) in _RETRIABLE_MYSQL_ERRNOS:
+            return True
+    except (TypeError, ValueError):
+        pass
+
+    msg = str(exc).lower()
+    return (
+        "try restarting transaction" in msg
+        or "record has changed since last read" in msg
+        or "deadlock" in msg
+        or "lock wait timeout" in msg
+    )
+
+
+def _retry_log_level(attempt: int, max_attempts: int) -> int:
+    """Brief: Map a retry attempt number to the conflict log level.
+
+    Inputs:
+      - attempt: The 1-based attempt that just failed.
+      - max_attempts: Total attempts for this operation.
+
+    Outputs:
+      - logging level: DEBUG on the first attempt, INFO on the second,
+        WARNING from the third onward, ERROR on the final attempt.
+    """
+
+    if attempt >= max_attempts:
+        return logging.ERROR
+    if attempt == 1:
+        return logging.DEBUG
+    if attempt == 2:
+        return logging.INFO
+    return logging.WARNING
+
+
+def _nearest_rank_ms(samples: List[float], numerator: int, denominator: int) -> float:
+    """Brief: Nearest-rank percentile over ascending-sorted latency samples.
+
+    Inputs:
+      - samples: sample values sorted ascending; must be non-empty.
+      - numerator/denominator: the percentile as the fraction num/den
+        (1/2, 9/10, 99/100), computed with integer math so bucket boundaries
+        do not drift with float rounding.
+
+    Outputs:
+      - The sample at 1-based rank ceil(n * numerator / denominator), matching
+        the nearest-rank semantics of the SQLite window-function and Postgres
+        percentile_disc backends.
+    """
+    n = len(samples)
+    rank = (n * numerator + denominator - 1) // denominator
+    if rank < 1:
+        rank = 1
+    elif rank > n:
+        rank = n
+    return float(samples[rank - 1])
 
 
 class MySqlStatsStore(BaseStatsStore):
@@ -82,6 +173,7 @@ class MySqlStatsStore(BaseStatsStore):
         user: Optional[str] = None,
         password: Optional[str] = None,
         database: str = "foghorn_stats",
+        server_id: Optional[str] = None,
         connect_kwargs: Optional[Dict[str, Any]] = None,
         async_logging: bool = True,
         max_logging_queue: int = 16384,
@@ -107,6 +199,8 @@ class MySqlStatsStore(BaseStatsStore):
             user: Optional database username.
             password: Optional database password.
             database: Target database name.
+            server_id: Stable identifier of the answering Foghorn instance,
+                stamped on every query-log row (defaults to the host name).
             connect_kwargs: Optional extra driver ``connect`` kwargs.
             async_logging: Whether to route writes through BaseStatsStore queue.
             max_logging_queue: Maximum queued async operations.
@@ -149,6 +243,7 @@ class MySqlStatsStore(BaseStatsStore):
             "%s" if param_style == "format" else "?",
             allowed_placeholders={"%s", "?"},
         )
+        self._server_id = BaseStatsStore._resolve_server_id(server_id)
         self._conn = driver_mod.connect(**kwargs)
 
         # Use async logging by default for SQL stats backends.
@@ -211,24 +306,35 @@ class MySqlStatsStore(BaseStatsStore):
     def _ensure_schema(self) -> None:
         """Ensure counts and query_log tables and indexes exist.
 
+        Fresh databases get the full current schema. An existing query_log
+        table missing required columns raises QueryLogSchemaError naming them
+        and pointing at the offline migration script; existing databases are
+        never auto-ALTERed.
+
         Inputs:
             None.
 
         Outputs:
             None; creates tables/indexes if they do not already exist.
+
+        Raises:
+            QueryLogSchemaError: When an existing database predates the
+                current query_log schema.
         """
 
         conn = self._conn
         cur = conn.cursor()
 
         # counts table mirrors the SQLite schema: primary key on (scope, key).
+        # `key` is a reserved word in MySQL/MariaDB, so it must be backtick-
+        # quoted everywhere it appears as a column identifier.
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS counts (
                 scope VARCHAR(255) NOT NULL,
-                key   VARCHAR(255) NOT NULL,
+                `key` VARCHAR(255) NOT NULL,
                 value BIGINT NOT NULL DEFAULT 1,
-                PRIMARY KEY (scope, key)
+                PRIMARY KEY (scope, `key`)
             ) ENGINE=InnoDB
             """
         )
@@ -249,6 +355,7 @@ class MySqlStatsStore(BaseStatsStore):
                 first        TEXT NULL,
                 result_json  MEDIUMTEXT NOT NULL,
                 latency_ms   DOUBLE NULL,
+                server_id    VARCHAR(64) NULL,
                 PRIMARY KEY (id),
                 INDEX idx_query_log_ts (ts),
                 INDEX idx_query_log_name_ts (name, ts),
@@ -258,16 +365,20 @@ class MySqlStatsStore(BaseStatsStore):
             """
         )
 
-        # Migration: databases created before latency_ms existed gain the
-        # column in place; existing rows keep NULL (no timing recorded).
+        # Fail closed on databases that predate the current query_log schema:
+        # the CREATE TABLE above only creates fresh tables; stale tables must
+        # be migrated offline via QUERY_LOG_MIGRATION_SCRIPT before startup.
         cur.execute(
-            "SELECT COUNT(*) FROM information_schema.COLUMNS "
-            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'query_log' "
-            "AND COLUMN_NAME = 'latency_ms'"
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'query_log'"
         )
-        has_col = cur.fetchone()
-        if not has_col or int(has_col[0]) == 0:
-            cur.execute("ALTER TABLE query_log ADD COLUMN latency_ms DOUBLE NULL")
+        present = {str(row[0]) for row in cur}
+        ensure_query_log_columns(
+            backend="mysql",
+            required=QUERY_LOG_REQUIRED_COLUMNS,
+            present=present,
+            migration_script=QUERY_LOG_MIGRATION_SCRIPT,
+        )
 
         conn.commit()
 
@@ -301,6 +412,24 @@ class MySqlStatsStore(BaseStatsStore):
 
         self._flush_pending_writes()
 
+    def _rollback_quiet(self) -> None:
+        """Brief: Best-effort rollback to clear aborted or leftover transactions.
+
+        Inputs:
+            None.
+
+        Outputs:
+            None; connection is rolled back when the driver supports it.
+        """
+
+        conn = getattr(self, "_conn", None)
+        if conn is None:
+            return
+        try:
+            conn.rollback()
+        except Exception:  # pragma: no cover - defensive
+            pass
+
     def _execute(
         self,
         sql: str,
@@ -321,9 +450,32 @@ class MySqlStatsStore(BaseStatsStore):
         """
 
         if not self._batch_writes:
-            cur = self._conn.cursor()
-            cur.execute(sql, params)
-            self._conn.commit()
+            last_exc: Optional[BaseException] = None
+            for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
+                try:
+                    # Drop any leftover read snapshot before mutating rows so
+                    # concurrent writers cannot trip error 1020 on a stale view.
+                    self._rollback_quiet()
+                    cur = self._conn.cursor()
+                    cur.execute(sql, params)
+                    self._conn.commit()
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    self._rollback_quiet()
+                    if attempt < _FLUSH_MAX_ATTEMPTS and _is_retriable_mysql_error(exc):
+                        logger.warning(
+                            "MySqlStatsStore write conflict (attempt %s/%s): %s",
+                            attempt,
+                            _FLUSH_MAX_ATTEMPTS,
+                            exc,
+                        )
+                        time.sleep(min(0.05 * (2 ** (attempt - 1)), 0.5))
+                        continue
+                    raise
+            if last_exc is not None:  # pragma: no cover - loop always breaks or raises
+                raise last_exc
             if mark_query_log_retention:
                 self._apply_query_log_retention()
             return
@@ -358,6 +510,11 @@ class MySqlStatsStore(BaseStatsStore):
     def _flush_locked(self) -> None:
         """Flush all pending SQL operations in a single commit.
 
+        Retries the whole batch on concurrent-update / deadlock errors that
+        MariaDB surfaces as "Record has changed since last read ... try
+        restarting transaction". Always rolls back before retry so the
+        connection is not left in an aborted transaction.
+
         Inputs:
             None. Caller must hold ``self._lock``.
 
@@ -371,23 +528,43 @@ class MySqlStatsStore(BaseStatsStore):
         pending_ops = list(self._pending_ops)
         run_retention = bool(self._pending_retention)
 
-        try:
-            cur = self._conn.cursor()
-            for sql, params in pending_ops:
-                cur.execute(sql, params)
-            self._conn.commit()
-            self._pending_ops.clear()
-            self._pending_retention = False
-            self._last_flush = time.time()
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.error(
-                "MySqlStatsStore batched flush failed: %s",
-                exc,
-                exc_info=True,
-            )
-            return
+        flushed = False
+        for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
+            try:
+                # End any open read snapshot before the write batch.
+                self._rollback_quiet()
+                cur = self._conn.cursor()
+                for sql, params in pending_ops:
+                    cur.execute(sql, params)
+                self._conn.commit()
+                self._pending_ops.clear()
+                self._pending_retention = False
+                self._last_flush = time.time()
+                flushed = True
+                break
+            except Exception as exc:  # pragma: no cover - defensive
+                self._rollback_quiet()
+                if _is_retriable_mysql_error(exc):
+                    logger.log(
+                        _retry_log_level(attempt, _FLUSH_MAX_ATTEMPTS),
+                        "MySqlStatsStore batched flush conflict (attempt %s/%s): %s",
+                        attempt,
+                        _FLUSH_MAX_ATTEMPTS,
+                        exc,
+                        exc_info=attempt >= _FLUSH_MAX_ATTEMPTS,
+                    )
+                    if attempt < _FLUSH_MAX_ATTEMPTS:
+                        time.sleep(min(0.05 * (2 ** (attempt - 1)), 0.5))
+                        continue
+                    return
+                logger.error(
+                    "MySqlStatsStore batched flush failed: %s",
+                    exc,
+                    exc_info=True,
+                )
+                return
 
-        if run_retention:
+        if flushed and run_retention:
             self._apply_query_log_retention()
 
     def health_check(self) -> bool:
@@ -473,7 +650,7 @@ class MySqlStatsStore(BaseStatsStore):
 
         ph = self._placeholder
         sql = (
-            f"INSERT INTO counts(scope, key, value) VALUES({ph}, {ph}, {ph}) "
+            f"INSERT INTO counts(scope, `key`, value) VALUES({ph}, {ph}, {ph}) "
             "ON DUPLICATE KEY UPDATE value = value + VALUES(value)"
         )
         self._execute(sql, (scope, key, int(delta)))
@@ -492,7 +669,7 @@ class MySqlStatsStore(BaseStatsStore):
 
         ph = self._placeholder
         sql = (
-            f"INSERT INTO counts(scope, key, value) VALUES({ph}, {ph}, {ph}) "
+            f"INSERT INTO counts(scope, `key`, value) VALUES({ph}, {ph}, {ph}) "
             "ON DUPLICATE KEY UPDATE value = VALUES(value)"
         )
         self._execute(sql, (scope, key, int(value)))
@@ -525,7 +702,7 @@ class MySqlStatsStore(BaseStatsStore):
         result: Dict[str, Dict[str, int]] = {}
         self._flush_pending_writes()
         cur = self._conn.cursor()
-        cur.execute("SELECT scope, key, value FROM counts")
+        cur.execute("SELECT scope, `key`, value FROM counts")
         for scope, key, value in cur:
             scope_map = result.setdefault(str(scope), {})
             try:
@@ -550,6 +727,7 @@ class MySqlStatsStore(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Dispatch a DNS query entry synchronously or via async worker.
 
@@ -565,6 +743,9 @@ class MySqlStatsStore(BaseStatsStore):
             first: Optional first answer value.
             result_json: JSON-encoded result payload.
             latency_ms: Optional end-to-end latency in milliseconds.
+            client_host: Optional hostname hint for client_ip (accepted for
+            signature parity; not persisted by this backend).
+
 
         Outputs:
             None; appends immediately when async_logging is False, otherwise
@@ -584,6 +765,7 @@ class MySqlStatsStore(BaseStatsStore):
                 first,
                 result_json,
                 latency_ms,
+                client_host,
             )
         else:
             self._insert_query_log(
@@ -598,6 +780,7 @@ class MySqlStatsStore(BaseStatsStore):
                 first,
                 result_json,
                 latency_ms,
+                client_host,
             )
 
     def _insert_query_log(
@@ -613,6 +796,7 @@ class MySqlStatsStore(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Append a DNS query entry to the query_log table.
 
@@ -629,6 +813,9 @@ class MySqlStatsStore(BaseStatsStore):
             result_json: JSON-encoded result payload.
             latency_ms: Optional end-to-end latency in milliseconds (NULL when
                 the caller has no timing).
+            client_host: Optional hostname hint for client_ip (accepted for
+            signature parity; not persisted by this backend).
+
 
         Outputs:
             None.
@@ -637,8 +824,8 @@ class MySqlStatsStore(BaseStatsStore):
         ph = self._placeholder
         sql = (
             "INSERT INTO query_log (ts, client_ip, name, qtype, upstream_id, rcode, "  # noqa: S608 - placeholder token validated in __init__
-            "status, error, first, result_json, latency_ms) "
-            f"VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})"  # noqa: S608 - placeholder token validated in __init__
+            "status, error, first, result_json, latency_ms, server_id) "
+            f"VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})"  # noqa: S608 - placeholder token validated in __init__
         )
         self._execute(
             sql,
@@ -654,6 +841,7 @@ class MySqlStatsStore(BaseStatsStore):
                 first,
                 result_json,
                 float(latency_ms) if latency_ms is not None else None,
+                self._server_id,
             ),
             mark_query_log_retention=True,
         )
@@ -988,11 +1176,13 @@ class MySqlStatsStore(BaseStatsStore):
         status: Optional[str] = None,
         source: Optional[str] = None,
         ede_code: Optional[str] = None,
+        min_latency_ms: Optional[float] = None,
+        max_latency_ms: Optional[float] = None,
         start_ts: Optional[float] = None,
         end_ts: Optional[float] = None,
         page: int = 1,
         page_size: int = 100,
-    ) -> Dict[str, Any]:
+    ) -> QueryLogSelectResult:
         """Select query_log rows with basic filtering and pagination.
 
         Inputs:
@@ -1003,6 +1193,11 @@ class MySqlStatsStore(BaseStatsStore):
             status: Optional status filter.
             source: Optional result.source filter.
             ede_code: Optional result.ede_code filter.
+            min_latency_ms: Optional inclusive lower bound for per-query
+                latency (milliseconds); rows without recorded latency (NULL)
+                never match when a bound is set.
+            max_latency_ms: Optional inclusive upper bound for per-query
+                latency (milliseconds); same NULL semantics as min_latency_ms.
             start_ts: Optional inclusive start timestamp.
             end_ts: Optional exclusive end timestamp.
             page: 1-based page index.
@@ -1020,6 +1215,8 @@ class MySqlStatsStore(BaseStatsStore):
             status=status,
             source=source,
             ede_code=ede_code,
+            min_latency_ms=min_latency_ms,
+            max_latency_ms=max_latency_ms,
             start_ts=start_ts,
             end_ts=end_ts,
             page=page,
@@ -1039,6 +1236,8 @@ class MySqlStatsStore(BaseStatsStore):
         source_s = normalized_args["source"]
         start_ts_f = normalized_args["start_ts"]
         end_ts_f = normalized_args["end_ts"]
+        min_latency_f = normalized_args["min_latency_ms"]
+        max_latency_f = normalized_args["max_latency_ms"]
         ede_code_i = normalized_args["ede_code"]
         ede_code_invalid = bool(normalized_args["ede_code_invalid"])
         has_ede_code_filter = bool(normalized_args["has_ede_code_filter"])
@@ -1059,11 +1258,20 @@ class MySqlStatsStore(BaseStatsStore):
             where.append(f"LOWER(COALESCE(status, '')) = {self._placeholder}")
             params.append(status_s)
         if source_s:
-            where.append(
-                f"(LOWER(result_json) LIKE {self._placeholder} OR LOWER(result_json) LIKE {self._placeholder})"
+            # Escape LIKE metacharacters so operator filters match literally.
+            src_esc = (
+                str(source_s)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
             )
-            params.append(f'%"source":"{source_s}"%')
-            params.append(f'%"source": "{source_s}"%')
+            ph = self._placeholder
+            where.append(
+                f"(LOWER(result_json) LIKE {ph} ESCAPE '\\' OR "
+                f"LOWER(result_json) LIKE {ph} ESCAPE '\\')"
+            )
+            params.append(f'%"source":"{src_esc}"%')
+            params.append(f'%"source": "{src_esc}"%')
         if has_ede_code_filter:
             if ede_code_invalid:
                 where.append("1 = 0")
@@ -1086,6 +1294,14 @@ class MySqlStatsStore(BaseStatsStore):
                 params.append(f'%"ede_code": {ede_code_txt}' + "}%")
                 params.append(f'%"ede_code":"{ede_code_txt}"%')
                 params.append(f'%"ede_code": "{ede_code_txt}"%')
+        if min_latency_f is not None:
+            # Rows without recorded latency (NULL) never match a bound: SQL
+            # comparisons against NULL are never true.
+            where.append(f"latency_ms >= {self._placeholder}")
+            params.append(min_latency_f)
+        if max_latency_f is not None:
+            where.append(f"latency_ms <= {self._placeholder}")
+            params.append(max_latency_f)
         if start_ts_f is not None:
             where.append(f"ts >= {self._placeholder}")
             params.append(start_ts_f)
@@ -1108,7 +1324,7 @@ class MySqlStatsStore(BaseStatsStore):
         ph = self._placeholder
         sql = (
             "SELECT id, ts, client_ip, name, qtype, upstream_id, rcode, status, "  # noqa: S608 - where_sql clauses and placeholder token are validated
-            "error, first, result_json, latency_ms "
+            "error, first, result_json, latency_ms, server_id "
             f"FROM query_log{where_sql} "
             f"ORDER BY ts DESC, id DESC LIMIT {ph} OFFSET {ph}"  # noqa: S608 - where_sql clauses and placeholder token are validated
         )
@@ -1129,6 +1345,7 @@ class MySqlStatsStore(BaseStatsStore):
             first_row,
             result_json,
             latency_ms_row,
+            server_id_row,
         ) in cur2:
             try:
                 result_obj = json.loads(result_json or "{}")
@@ -1157,6 +1374,9 @@ class MySqlStatsStore(BaseStatsStore):
                         if latency_ms_row is not None
                         else None
                     ),
+                    "server_id": (
+                        str(server_id_row) if server_id_row is not None else None
+                    ),
                 }
             )
 
@@ -1182,7 +1402,7 @@ class MySqlStatsStore(BaseStatsStore):
         qname: Optional[str] = None,
         rcode: Optional[str] = None,
         group_by: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> QueryLogAggregateResult:
         """Aggregate query_log counts into fixed time buckets.
 
         Inputs:
@@ -1196,7 +1416,11 @@ class MySqlStatsStore(BaseStatsStore):
             group_by: Optional grouping dimension (client_ip/qtype/qname/rcode).
 
         Outputs:
-            Mapping with window metadata and aggregated bucket counts.
+            Mapping with window metadata and aggregated bucket counts. Dense
+            items carry avg/max latency plus nearest-rank p50/p90/p99
+            percentiles (p50_ms/p90_ms/p99_ms) when latency samples exist and
+            the range stays within MAX_QUERY_LOG_LATENCY_SAMPLES samples;
+            percentile fields are None otherwise.
         """
 
         start_f, end_f, interval_i = BaseStatsStore._normalize_interval_args(
@@ -1237,8 +1461,12 @@ class MySqlStatsStore(BaseStatsStore):
         cur = self._conn.cursor()
         rows: List[Tuple[int, Optional[str], int]] = []
         # Dense (single-series) rows carry per-bucket latency summaries:
-        # (bucket, count, avg_latency_ms, max_latency_ms).
+        # (bucket, count, avg_latency_ms, max_latency_ms). Percentiles come
+        # from a capped raw-sample fetch into pct_by_bucket.
         lat_rows: List[Tuple[int, int, Optional[float], Optional[float]]] = []
+        pct_by_bucket: Dict[
+            int, Tuple[Optional[float], Optional[float], Optional[float]]
+        ] = {}
         if group_col:
             ph = self._placeholder
             sql = (
@@ -1289,6 +1517,59 @@ class MySqlStatsStore(BaseStatsStore):
                     max_f = None
                 lat_rows.append((b_i, c_i, avg_f, max_f))
 
+            # Per-bucket percentiles: MySQL/MariaDB has no percentile
+            # aggregate (MariaDB also lacks the window functions SQLite
+            # uses), so fetch raw latency samples under a row cap and
+            # compute nearest-rank percentiles in Python. A range with
+            # more samples than the cap omits the percentile fields
+            # instead of bounding work by table size.
+            #
+            # This fetch must run on its own cursor, after the dense rows
+            # above have been consumed: re-executing on `cur` while it is
+            # still being iterated replaces its result set, which silently
+            # truncates the dense buckets to the first row (the admin
+            # throughput chart then reports zero for every later bucket).
+            try:
+                cap_i = int(MAX_QUERY_LOG_LATENCY_SAMPLES)
+                pct_sql = (
+                    f"SELECT FLOOR((ts - {ph}) / {ph}) AS bucket, latency_ms "  # noqa: S608 - where_sql contains only fixed allowlisted clauses
+                    f"FROM query_log{where_sql} AND latency_ms IS NOT NULL "
+                    f"ORDER BY bucket ASC, latency_ms ASC LIMIT {ph}"
+                )
+                pct_cur = self._conn.cursor()
+                pct_cur.execute(
+                    pct_sql,
+                    tuple([start_f, interval_i] + params + [cap_i + 1]),
+                )
+                samples_by_bucket: Dict[int, List[float]] = {}
+                fetched_i = 0
+                truncated = False
+                for bucket, latency_ms in pct_cur:
+                    try:
+                        b_key = int(bucket)
+                        lat_f = float(latency_ms)
+                    except (TypeError, ValueError):
+                        continue
+                    fetched_i += 1
+                    if fetched_i > cap_i:
+                        truncated = True
+                        break
+                    samples_by_bucket.setdefault(b_key, []).append(lat_f)
+                if not truncated:
+                    for b_key, vals in samples_by_bucket.items():
+                        vals.sort()
+                        pct_by_bucket[b_key] = (
+                            _nearest_rank_ms(vals, 1, 2),
+                            _nearest_rank_ms(vals, 9, 10),
+                            _nearest_rank_ms(vals, 99, 100),
+                        )
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning(
+                    "MySqlStatsStore aggregate_query_log_counts percentile fetch failed: %s",
+                    exc,
+                )
+                pct_by_bucket = {}
+
         if not group_col:
             try:
                 num = enforce_query_log_aggregate_bucket_limit(
@@ -1310,6 +1591,7 @@ class MySqlStatsStore(BaseStatsStore):
                 b_start = start_f + (b * interval_i)
                 b_end = min(end_f, b_start + interval_i)
                 count, avg_ms, max_ms = by_bucket.get(b, (0, None, None))
+                p50, p90, p99 = pct_by_bucket.get(b, (None, None, None))
                 items.append(
                     {
                         "bucket": b,
@@ -1322,6 +1604,9 @@ class MySqlStatsStore(BaseStatsStore):
                         "max_latency_ms": (
                             round(max_ms, 3) if max_ms is not None else None
                         ),
+                        "p50_ms": (round(p50, 3) if p50 is not None else None),
+                        "p90_ms": (round(p90, 3) if p90 is not None else None),
+                        "p99_ms": (round(p99, 3) if p99 is not None else None),
                     }
                 )
             return {
@@ -1352,6 +1637,278 @@ class MySqlStatsStore(BaseStatsStore):
             "interval_seconds": interval_i,
             "items": items2,
         }
+
+    # ------------------------------------------------------------------
+    # Plugin activity
+    # ------------------------------------------------------------------
+    def plugin_query_activity(
+        self,
+        plugin_name: str,
+        start_ts: float,
+        end_ts: float,
+        bucket_seconds: int,
+        top_n: int = 10,
+    ) -> Dict[str, Any]:
+        """Brief: Per-plugin block activity from the raw query log.
+
+        Inputs:
+            plugin_name: Plugin name/label that result_json rows are
+                attributed to (matched case-insensitively against the
+                "source"/"plugin" keys of result_json).
+            start_ts: Inclusive window start (Unix seconds).
+            end_ts: Exclusive window end (Unix seconds).
+            bucket_seconds: Bucket width in seconds (must be > 0).
+            top_n: How many top blocked names to return (clamped 1-50).
+
+        Outputs:
+            Dict with keys window, blocks {window, all_time}, queries
+            {window}, series (dense buckets across the window, each
+            {t, blocks, queries}) and top_domains [{name, count}]. Same
+            shape as the SQLite backend implementation.
+
+        Notes:
+            Attribution mirrors the resolve-pipeline telemetry: a row counts
+            toward the plugin when result_json carries "source" or "plugin"
+            equal to the plugin name. Rows without result_json never match.
+            LIKE metacharacters in the name are escaped; backslash is MySQL's
+            default LIKE escape character, so no ESCAPE clause is needed.
+        """
+        empty: Dict[str, Any] = {
+            "window": {
+                "start_ts": float(start_ts) if start_ts is not None else 0.0,
+                "end_ts": float(end_ts) if end_ts is not None else 0.0,
+                "bucket_seconds": (
+                    int(bucket_seconds) if bucket_seconds is not None else 0
+                ),
+            },
+            "blocks": {"window": 0, "all_time": 0},
+            "queries": {"window": 0},
+            "series": [],
+            "top_domains": [],
+        }
+        try:
+            start_f = float(start_ts)
+            end_f = float(end_ts)
+            bs_i = int(bucket_seconds)
+            top_i = max(1, min(int(top_n), 50))
+        except (TypeError, ValueError):
+            return empty
+        if bs_i <= 0 or end_f <= start_f:
+            return empty
+
+        name_s = str(plugin_name).strip().lower()
+        if not name_s:
+            return empty
+        name_esc = name_s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        ph = self._placeholder
+        attrib = (
+            "("
+            f"LOWER(result_json) LIKE {ph} OR "
+            f"LOWER(result_json) LIKE {ph} OR "
+            f"LOWER(result_json) LIKE {ph} OR "
+            f"LOWER(result_json) LIKE {ph}"
+            ")"
+        )
+        attrib_params: List[Any] = [
+            f'%"source":"{name_esc}"%',
+            f'%"source": "{name_esc}"%',
+            f'%"plugin":"{name_esc}"%',
+            f'%"plugin": "{name_esc}"%',
+        ]
+
+        try:
+            # Reads should include any queued batched ops.
+            self._flush_pending_writes()
+            cur = self._conn.cursor()
+
+            def _bucket_counts(sql: str, params: List[Any]) -> Dict[int, int]:
+                cur.execute(sql, tuple(params))
+                out: Dict[int, int] = {}
+                for bucket_i, n in cur:
+                    out[int(bucket_i)] = int(n)
+                return out
+
+            blk_rows = _bucket_counts(
+                f"SELECT FLOOR(ts / {ph}) AS bucket, COUNT(1) AS c FROM query_log "  # noqa: S608 - placeholder token validated
+                f"WHERE ts >= {ph} AND ts < {ph} AND {attrib} GROUP BY bucket",
+                [bs_i, start_f, end_f] + attrib_params,
+            )
+            qry_rows = _bucket_counts(
+                f"SELECT FLOOR(ts / {ph}) AS bucket, COUNT(1) AS c FROM query_log "  # noqa: S608 - placeholder token validated
+                f"WHERE ts >= {ph} AND ts < {ph} GROUP BY bucket",
+                [bs_i, start_f, end_f],
+            )
+
+            cur.execute(
+                f"SELECT name, COUNT(1) AS c FROM query_log "  # noqa: S608 - attrib contains only fixed allowlisted LIKE clauses with bound params
+                f"WHERE ts >= {ph} AND ts < {ph} AND {attrib} "
+                f"GROUP BY name ORDER BY c DESC, name ASC LIMIT {ph}",
+                tuple([start_f, end_f] + attrib_params + [top_i]),
+            )
+            top_domains = [{"name": str(r[0]), "count": int(r[1])} for r in cur]
+
+            cur.execute(
+                f"SELECT COUNT(1) FROM query_log WHERE {attrib}",  # noqa: S608 - attrib contains only fixed allowlisted LIKE clauses with bound params
+                tuple(attrib_params),
+            )
+            row = cur.fetchone()
+            all_time = int(row[0]) if row else 0
+
+            k_start = int(start_f // bs_i)
+            k_end = int(end_f // bs_i)
+            # The end bound is exclusive: drop the bucket that starts at
+            # (or beyond) end_ts. Integer comparison avoids float epsilon
+            # issues at large timestamps.
+            if k_end * bs_i >= end_f:
+                k_end -= 1
+            if k_end < k_start:
+                k_end = k_start
+            series: List[Dict[str, Any]] = []
+            blocks_window = 0
+            queries_window = 0
+            for k in range(k_start, k_end + 1):
+                b = int(blk_rows.get(k, 0))
+                q = int(qry_rows.get(k, 0))
+                blocks_window += b
+                queries_window += q
+                series.append({"t": k * bs_i, "blocks": b, "queries": q})
+
+            return {
+                "window": {
+                    "start_ts": start_f,
+                    "end_ts": end_f,
+                    "bucket_seconds": bs_i,
+                },
+                "blocks": {"window": blocks_window, "all_time": all_time},
+                "queries": {"window": queries_window},
+                "series": series,
+                "top_domains": top_domains,
+            }
+        except Exception as exc:
+            logger.warning("plugin_query_activity failed: %s", exc, exc_info=True)
+            return empty
+
+    def top_blocked_query_log(
+        self,
+        start_ts: Optional[float] = None,
+        end_ts: Optional[float] = None,
+        limit: int = 25,
+    ) -> Dict[str, Any]:
+        """Brief: Top blocked names from the raw query log.
+
+        Inputs:
+            start_ts: Optional inclusive window start (Unix seconds).
+            end_ts: Optional exclusive window end (Unix seconds).
+            limit: How many names to return (clamped 1-100).
+
+        Outputs:
+            Dict with key items: {name, count} pairs for names whose logged
+            rows carry a blocked status (BLOCKED_QUERY_STATUSES), ordered by
+            count descending then name ascending. Same shape as the SQLite
+            backend implementation.
+        """
+        try:
+            limit_i = max(1, min(int(limit), 100))
+        except (TypeError, ValueError):
+            limit_i = 25
+        ph = self._placeholder
+        placeholders = ", ".join([ph] * len(BLOCKED_QUERY_STATUSES))
+        where = [f"LOWER(COALESCE(status, '')) IN ({placeholders})"]
+        params: List[Any] = list(BLOCKED_QUERY_STATUSES)
+        if start_ts is not None:
+            where.append(f"ts >= {ph}")
+            params.append(float(start_ts))
+        if end_ts is not None:
+            where.append(f"ts < {ph}")
+            params.append(float(end_ts))
+        try:
+            # Reads should include any queued batched ops.
+            self._flush_pending_writes()
+            cur = self._conn.cursor()
+            sql = (
+                "SELECT name, COUNT(1) AS c FROM query_log WHERE "  # noqa: S608 - fixed clauses with bound params
+                + " AND ".join(where)
+                + f" GROUP BY name ORDER BY c DESC, name ASC LIMIT {ph}"  # noqa: S608 - placeholder token validated
+            )
+            cur.execute(sql, tuple(params + [limit_i]))
+            items = [{"name": str(r[0]), "count": int(r[1])} for r in cur]
+        except Exception as exc:
+            logger.warning("top_blocked_query_log failed: %s", exc, exc_info=True)
+            return {"items": []}
+        return {"items": items}
+
+    def top_slow_query_log(
+        self,
+        start_ts: Optional[float] = None,
+        end_ts: Optional[float] = None,
+        limit: int = 25,
+    ) -> Dict[str, Any]:
+        """Brief: Slowest recorded queries from the raw query log.
+
+        Inputs:
+            start_ts: Optional inclusive window start (Unix seconds).
+            end_ts: Optional exclusive window end (Unix seconds).
+            limit: How many rows to return (clamped 1-100).
+
+        Outputs:
+            Dict with key items: row dicts ({ts, name, qtype, client_ip,
+            rcode, status, server_id, latency_ms}) ordered by latency_ms
+            descending then ts descending. Rows without recorded latency are
+            never included. Same shape as the SQLite backend implementation.
+        """
+        try:
+            limit_i = max(1, min(int(limit), 100))
+        except (TypeError, ValueError):
+            limit_i = 25
+        ph = self._placeholder
+        where = ["latency_ms IS NOT NULL"]
+        params: List[Any] = []
+        if start_ts is not None:
+            where.append(f"ts >= {ph}")
+            params.append(float(start_ts))
+        if end_ts is not None:
+            where.append(f"ts < {ph}")
+            params.append(float(end_ts))
+        try:
+            # Reads should include any queued batched ops.
+            self._flush_pending_writes()
+            cur = self._conn.cursor()
+            sql = (
+                "SELECT ts, name, qtype, client_ip, rcode, status, "  # noqa: S608 - fixed clauses with bound params
+                "server_id, latency_ms FROM query_log WHERE "
+                + " AND ".join(where)
+                + f" ORDER BY latency_ms DESC, ts DESC LIMIT {ph}"  # noqa: S608 - placeholder token validated
+            )
+            cur.execute(sql, tuple(params + [limit_i]))
+            items: List[Dict[str, Any]] = []
+            for (
+                ts_row,
+                name_row,
+                qtype_row,
+                client_row,
+                rcode_row,
+                status_row,
+                server_row,
+                latency_row,
+            ) in cur:
+                items.append(
+                    {
+                        "ts": float(ts_row) if ts_row is not None else 0.0,
+                        "name": str(name_row or ""),
+                        "qtype": str(qtype_row or ""),
+                        "client_ip": str(client_row or ""),
+                        "rcode": str(rcode_row or ""),
+                        "status": str(status_row or ""),
+                        "server_id": server_row,
+                        "latency_ms": (
+                            float(latency_row) if latency_row is not None else None
+                        ),
+                    }
+                )
+        except Exception as exc:
+            logger.warning("top_slow_query_log failed: %s", exc, exc_info=True)
+            return {"items": []}
+        return {"items": items}
 
     # ------------------------------------------------------------------
     # Count rebuild helpers
