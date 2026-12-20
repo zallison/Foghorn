@@ -1,31 +1,34 @@
-"""JSON/JSONL/JSONC file-backed secrets store.
+"""File-backed secrets catalog (JSON / JSONL / JSONC / YAML).
 
 Brief:
   Loads named secrets from local catalog files in JSON, JSON Lines (one JSON
-  object per line), or JSONC (JSON with ``//`` and ``/* */`` comments and
-  trailing commas). The format is chosen per file by extension
-  (``.json``/``.jsonl``/``.ndjson``/``.jsonc``) or, when unknown or set to
-  ``auto``, by content detection; an explicit ``format`` overrides both.
-  Entry fields follow the inline/file catalog conventions (``id``/``type``
-  plus type-specific material fields); TLS PEM material may also arrive via a
-  nested ``values`` mapping. Lookups use the standard backend ``key`` (the
-  entry id), optionally scoped as ``<file>:<id>`` (configured label, file
-  basename, or stem) to disambiguate ids that appear in more than one file.
+  object per line), JSONC (JSON with ``//`` and ``/* */`` comments and trailing
+  commas), or YAML (``.yaml``/``.yml`` via PyYAML ``safe_load``). The format is
+  chosen per file by extension (``.json``/``.jsonl``/``.ndjson``/``.jsonc``/
+  ``.yaml``/``.yml``) or, when unknown or set to ``auto``, by content
+  detection; an explicit ``format`` overrides both. Entry fields follow the
+  inline/file catalog conventions (``id``/``type`` plus type-specific material
+  fields); TLS PEM material may also arrive via a nested ``values`` mapping.
+  Lookups use the standard backend ``key`` (the entry id), optionally scoped as
+  ``<file>:<id>`` (configured label, file basename, or stem) to disambiguate
+  ids that appear in more than one file.
 
 Inputs:
   - config.files: path strings, ``{path|file, id|name, format}`` mappings, or
     a ``{label: path-or-list-of-paths}`` mapping
-  - config.dir: optional directory scanned for *.json/*.jsonl/*.ndjson/*.jsonc
+  - config.dir: optional directory scanned for catalog suffixes above
   - config.root / base_dir: optional base path for relative file paths
-  - config.format: auto (default) | json | jsonl | jsonc
+  - config.format: auto (default) | json | jsonl | jsonc | yaml
   - config.writable: in-memory put() support (default true)
 
 Outputs:
-  - JsonSecrets instance implementing SecretsStore.
+  - CatalogSecrets instance implementing SecretsStore.
 
 Notes:
+  - Module aliases: ``catalog``, ``catalog_files``, ``json``, ``json_files``,
+    ``yaml``, ``yaml_files`` (``json*`` kept for backward compatibility).
   - put() updates the in-memory catalog only; source files are never rewritten
-    (a JSONC round-trip would destroy comments).
+    (a JSONC/YAML round-trip would destroy comments).
   - Explicitly listed files fail startup when missing/malformed; files
     discovered under ``dir`` that fail to load are warned and skipped.
 """
@@ -43,6 +46,7 @@ from .base import (
     SecretsStore,
     entry_keys_for_log,
     nonsecret_entry_meta,
+    normalize_secret_type,
     secret_aliases,
 )
 
@@ -61,13 +65,15 @@ _TSIG_EXTRA_KEYS = (
     "allow_clients_files",
 )
 
-_FORMATS = ("auto", "json", "jsonl", "jsonc")
+_FORMATS = ("auto", "json", "jsonl", "jsonc", "yaml")
 
 _FORMAT_BY_SUFFIX = {
     ".json": "json",
     ".jsonl": "jsonl",
     ".ndjson": "jsonl",
     ".jsonc": "jsonc",
+    ".yaml": "yaml",
+    ".yml": "yaml",
 }
 _SCAN_SUFFIXES = tuple(_FORMAT_BY_SUFFIX)
 
@@ -91,7 +97,7 @@ class _FileSpec:
         warn and skip).
 
     Outputs:
-      - Immutable spec consumed by JsonSecrets loading.
+      - Immutable spec consumed by CatalogSecrets loading.
     """
 
     path: Path
@@ -237,7 +243,7 @@ def _read_bytes(path: Path) -> bytes:
 
 
 def _resolve_path(
-    raw: object, *, base: Path | None, kind: str = "json secrets path"
+    raw: object, *, base: Path | None, kind: str = "catalog secrets path"
 ) -> Path:
     """Brief: Resolve a required path relative to base, with data_root checks.
 
@@ -279,13 +285,15 @@ def _normalize_format(raw: object, *, source: str) -> str:
       - source: Config location named in error text.
 
     Outputs:
-      - Normalized lowercase format (auto|json|jsonl|jsonc).
+      - Normalized lowercase format (auto|json|jsonl|jsonc|yaml).
 
     Raises:
       - ValueError for unsupported formats.
     """
 
     fmt = str(raw or "").strip().lower() or "auto"
+    if fmt in {"yml"}:
+        fmt = "yaml"
     if fmt not in _FORMATS:
         raise ValueError(
             f"{source}: unsupported format {raw!r} "
@@ -323,17 +331,43 @@ def _parse_jsonl_lines(text: str, *, source: str) -> list[dict[str, Any]]:
     return entries
 
 
+def _parse_yaml_document(text: str, *, source: str) -> Any:
+    """Brief: Parse a single YAML document via PyYAML safe_load.
+
+    Inputs:
+      - text: Raw file text.
+      - source: File label used in error text.
+
+    Outputs:
+      - Parsed Python object (mapping, list, or other YAML value).
+
+    Raises:
+      - ValueError when PyYAML is missing or the document is invalid YAML.
+    """
+
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover - pyyaml is a hard dependency
+        raise ValueError(
+            f"{source}: YAML support requires the 'pyyaml' package"
+        ) from exc
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{source}: invalid YAML: {exc}") from exc
+
+
 def _parse_document(text: str, fmt: str, *, source: str) -> tuple[str, Any]:
     """Brief: Parse one catalog file under the resolved format.
 
     Inputs:
       - text: Raw file text (non-empty).
-      - fmt: Resolved format (auto|json|jsonl|jsonc).
+      - fmt: Resolved format (auto|json|jsonl|jsonc|yaml).
       - source: File label used in log/error text.
 
     Outputs:
       - (resolved_format, parsed document). jsonl resolves to a list of entry
-        mappings; json/jsonc resolve to the raw parsed JSON value.
+        mappings; json/jsonc/yaml resolve to the raw parsed value.
 
     Raises:
       - ValueError when the content does not parse under the resolved format
@@ -355,8 +389,13 @@ def _parse_document(text: str, fmt: str, *, source: str) -> tuple[str, Any]:
         except json.JSONDecodeError as exc:
             raise ValueError(f"{source}: invalid JSONC: {exc}") from exc
 
-    # auto: strict JSON, then JSONC, then JSON Lines.
-    first_exc: json.JSONDecodeError | None = None
+    if fmt == "yaml":
+        return "yaml", _parse_yaml_document(text, source=source)
+
+    # auto: strict JSON, then JSONC, then JSON Lines, then YAML.
+    # YAML is last and only accepted when it yields a mapping/list/None — plain
+    # strings would otherwise "succeed" for arbitrary non-catalog text.
+    first_exc: Exception | None = None
     try:
         return "json", json.loads(text)
     except json.JSONDecodeError as exc:
@@ -370,9 +409,21 @@ def _parse_document(text: str, fmt: str, *, source: str) -> tuple[str, Any]:
         return "jsonl", _parse_jsonl_lines(text, source=source)
     except ValueError as exc:
         last_exc = exc
+    try:
+        doc = _parse_yaml_document(text, source=source)
+    except ValueError as exc:
+        if last_exc is None:
+            last_exc = exc
+    else:
+        if isinstance(doc, (dict, list)) or doc is None:
+            return "yaml", doc
+        if last_exc is None:
+            last_exc = ValueError(
+                f"{source}: YAML parsed to a scalar; expected mapping or array"
+            )
     raise ValueError(
-        f"{source}: unable to parse as JSON, JSONL, or JSONC "
-        f"(first error: {first_exc}; line error: {last_exc})"
+        f"{source}: unable to parse as JSON, JSONL, JSONC, or YAML "
+        f"(first error: {first_exc}; later error: {last_exc})"
     )
 
 
@@ -398,7 +449,7 @@ def _entries_from_document(
         out: list[tuple[str | None, dict[str, Any]]] = []
         for idx, item in enumerate(doc, start=1):
             if not isinstance(item, dict):
-                raise ValueError(f"{source}: entry #{idx} is not a JSON object")
+                raise ValueError(f"{source}: entry #{idx} is not a mapping/object")
             out.append((None, item))
         return out
 
@@ -414,12 +465,12 @@ def _entries_from_document(
         for label, value in doc.items():
             if not isinstance(value, dict):
                 raise ValueError(
-                    f"{source}: mapping value for {label!r} is not a JSON object"
+                    f"{source}: mapping value for {label!r} is not a mapping/object"
                 )
             out.append((str(label), value))
         return out
 
-    raise ValueError(f"{source}: catalog document must be a JSON object or array")
+    raise ValueError(f"{source}: catalog document must be a mapping/object or array")
 
 
 def _specs_from_files_config(raw: object, *, base: Path | None) -> list[_FileSpec]:
@@ -441,14 +492,16 @@ def _specs_from_files_config(raw: object, *, base: Path | None) -> list[_FileSpe
 
     if isinstance(raw, dict):
         for label, value in raw.items():
-            label_s = str(label).strip()
+            label_s: str | None = str(label).strip()
             if not label_s:
-                raise ValueError("json secrets config.files mapping has an empty label")
+                raise ValueError(
+                    "catalog secrets config.files mapping has an empty label"
+                )
             paths = value if isinstance(value, list) else [value]
             for item in paths:
                 if not isinstance(item, str) or not item.strip():
                     raise ValueError(
-                        f"json secrets config.files[{label_s!r}] must map to "
+                        f"catalog secrets config.files[{label_s!r}] must map to "
                         "path string(s)"
                     )
                 specs.append(
@@ -463,7 +516,7 @@ def _specs_from_files_config(raw: object, *, base: Path | None) -> list[_FileSpe
                 continue
             if not isinstance(item, dict):
                 raise ValueError(
-                    f"json secrets config.files[{idx}] must be a path string "
+                    f"catalog secrets config.files[{idx}] must be a path string "
                     "or a {path|file, id|name, format} mapping"
                 )
             path_raw = item.get("path")
@@ -471,7 +524,7 @@ def _specs_from_files_config(raw: object, *, base: Path | None) -> list[_FileSpe
                 path_raw = item.get("file")
             if path_raw is None or not str(path_raw).strip():
                 raise ValueError(
-                    f"json secrets config.files[{idx}] requires path (or file)"
+                    f"catalog secrets config.files[{idx}] requires path (or file)"
                 )
             label = item.get("id")
             if label is None:
@@ -487,7 +540,7 @@ def _specs_from_files_config(raw: object, *, base: Path | None) -> list[_FileSpe
             )
         return specs
 
-    raise ValueError("json secrets config.files must be a list or mapping")
+    raise ValueError("catalog secrets config.files must be a list or mapping")
 
 
 def _build_file_specs(config: dict[str, Any], *, base: Path | None) -> list[_FileSpec]:
@@ -516,7 +569,7 @@ def _build_file_specs(config: dict[str, Any], *, base: Path | None) -> list[_Fil
     if raw_dir is not None and str(raw_dir).strip():
         dir_path = _resolve_path(raw_dir, base=base)
         if not dir_path.is_dir():
-            raise ValueError(f"json secrets dir {dir_path} is not a directory")
+            raise ValueError(f"catalog secrets dir {dir_path} is not a directory")
         for path in sorted(dir_path.iterdir()):
             if not path.is_file():
                 continue
@@ -532,7 +585,7 @@ def _build_file_specs(config: dict[str, Any], *, base: Path | None) -> list[_Fil
                 "'file'/'inline'; this backend reads files from disk)"
             )
         raise ValueError(
-            f"json secrets backend requires config.files or config.dir{hint}"
+            f"catalog secrets backend requires config.files or config.dir{hint}"
         )
 
     # Deduplicate by resolved path, unioning labels.
@@ -559,7 +612,7 @@ def _resolved_format(spec: _FileSpec, *, backend_format: str) -> str:
 
     Inputs:
       - spec: File spec (per-file override wins when set).
-      - backend_format: Backend-wide format (auto|json|jsonl|jsonc).
+      - backend_format: Backend-wide format (auto|json|jsonl|jsonc|yaml).
 
     Outputs:
       - Effective format string; suffix detection when nothing is explicit.
@@ -571,22 +624,30 @@ def _resolved_format(spec: _FileSpec, *, backend_format: str) -> str:
     return _FORMAT_BY_SUFFIX.get(spec.path.suffix.lower()) or "auto"
 
 
-@secret_aliases("json", "json_files")
-class JsonSecrets(SecretsStore):
-    """Brief: Local JSON/JSONL/JSONC catalog secrets backend.
+@secret_aliases(
+    "catalog",
+    "catalog_files",
+    "json",
+    "json_files",
+    "yaml",
+    "yaml_files",
+)
+class CatalogSecrets(SecretsStore):
+    """Brief: Local file catalog secrets backend (JSON/JSONL/JSONC/YAML).
 
     Inputs (**config):
       - files: Path strings, {path|file, id|name, format} mappings, or a
         {label: path-or-list} mapping.
-      - dir: Directory scanned for *.json/*.jsonl/*.ndjson/*.jsonc.
+      - dir: Directory scanned for *.json/*.jsonl/*.ndjson/*.jsonc/*.yaml/*.yml.
       - root / base_dir: Base path for relative file paths.
-      - format: auto (default) | json | jsonl | jsonc (backend-wide default).
+      - format: auto (default) | json | jsonl | jsonc | yaml (backend-wide).
       - writable: When true (default), put() updates the in-memory catalog.
 
     Outputs:
-      - JsonSecrets instance.
+      - CatalogSecrets instance.
 
     Notes:
+      - Aliases: catalog, catalog_files, json, json_files, yaml, yaml_files.
       - Lookups accept the bare entry id or a scoped ``<file>:<id>`` key where
         ``<file>`` matches a configured label, file basename, or stem.
       - Entry material fields mirror the inline backend (token/value/secret,
@@ -616,7 +677,7 @@ class JsonSecrets(SecretsStore):
             and str(config.get("keys_dir") or "").strip()
         ):
             raise ValueError(
-                "json secrets backend does not support keys_dir; use module 'file'"
+                "catalog secrets backend does not support keys_dir; use module 'file'"
             )
 
         root_raw = config.get("root", config.get("base_dir"))
@@ -627,7 +688,7 @@ class JsonSecrets(SecretsStore):
         )
         self._writable = bool(config.get("writable", True))
         self._backend_format = _normalize_format(
-            config.get("format"), source="json secrets config"
+            config.get("format"), source="catalog secrets config"
         )
         self._specs = _build_file_specs(config, base=self._base)
 
@@ -683,7 +744,7 @@ class JsonSecrets(SecretsStore):
             except ValueError:
                 if not spec.explicit:
                     logger.warning(
-                        "Failed loading json secrets file %s; skipping",
+                        "Failed loading catalog secrets file %s; skipping",
                         spec.path,
                     )
                     continue
@@ -692,7 +753,7 @@ class JsonSecrets(SecretsStore):
                 owner = self._variant_owners.get(variant)
                 if owner is not None and owner != spec.path:
                     logger.warning(
-                        "json secrets lookup prefix %r is shared by %s and %s; "
+                        "catalog secrets lookup prefix %r is shared by %s and %s; "
                         "scoped keys use the last file loaded",
                         variant,
                         owner,
@@ -705,7 +766,7 @@ class JsonSecrets(SecretsStore):
                     prior = self._scoped.get(scoped_key)
                     if prior is not None and prior is not rec:
                         logger.warning(
-                            "json secrets scoped key %r redefined by %s "
+                            "catalog secrets scoped key %r redefined by %s "
                             "(was from an earlier file); using the last definition",
                             scoped_key,
                             spec.path,
@@ -714,14 +775,14 @@ class JsonSecrets(SecretsStore):
             for sid, rec in pairs:
                 if sid in self._records:
                     logger.warning(
-                        "json secrets id %r is defined by more than one file; "
+                        "catalog secrets id %r is defined by more than one file; "
                         "bare lookups use the last definition (%s)",
                         sid,
                         spec.path,
                     )
                 self._records[sid] = rec
             logger.debug(
-                "Loaded %d json secrets entries from %s (format=%s)",
+                "Loaded %d catalog secrets entries from %s (format=%s)",
                 len(pairs),
                 spec.path,
                 fmt,
@@ -746,20 +807,28 @@ class JsonSecrets(SecretsStore):
 
         source = str(spec.path)
         if not spec.path.exists():
-            raise ValueError(f"json secrets file {source} does not exist")
+            raise ValueError(f"catalog secrets file {source} does not exist")
         if not spec.path.is_file():
-            raise ValueError(f"json secrets file {source} is not a regular file")
+            raise ValueError(f"catalog secrets file {source} is not a regular file")
 
         text = _read_text(spec.path)
         if not text.strip():
-            logger.warning("json secrets file %s is empty; no entries loaded", source)
+            logger.warning(
+                "catalog secrets file %s is empty; no entries loaded", source
+            )
             return []
 
         resolved_fmt, doc = _parse_document(text, fmt, source=source)
+        if doc is None:
+            logger.warning(
+                "catalog secrets file %s parsed empty; no entries loaded",
+                source,
+            )
+            return []
         suffix_fmt = _FORMAT_BY_SUFFIX.get(spec.path.suffix.lower())
         if suffix_fmt and resolved_fmt != suffix_fmt:
             logger.warning(
-                "json secrets file %s looks like %s but was parsed as %s; "
+                "catalog secrets file %s looks like %s but was parsed as %s; "
                 "rename it or set format accordingly",
                 source,
                 suffix_fmt,
@@ -822,9 +891,9 @@ class JsonSecrets(SecretsStore):
         else:
             sid = entry_id or str(entry.get("name") or "").strip()
 
-        secret_type = str(entry.get("type") or "").strip().lower()
+        secret_type = normalize_secret_type(entry.get("type"))
         if not secret_type and "kind" in entry:
-            secret_type = str(entry.get("kind") or "").strip().lower()
+            secret_type = normalize_secret_type(entry.get("kind"))
             if secret_type:
                 logger.warning(
                     "secrets entry %r uses deprecated 'kind'; rename it to 'type'",
@@ -832,7 +901,7 @@ class JsonSecrets(SecretsStore):
                 )
         if not sid or not secret_type:
             logger.warning(
-                "Ignoring json secrets entry missing id/type (keys=%s)",
+                "Ignoring catalog secrets entry missing id/type (keys=%s)",
                 entry_keys_for_log(entry),
             )
             return None
@@ -845,6 +914,8 @@ class JsonSecrets(SecretsStore):
             self._ingest_tsig(entry, rec, sid=sid)
         elif secret_type == "token":
             self._ingest_token(entry, rec, sid=sid)
+        elif secret_type == "credentials":
+            self._ingest_credentials(entry, rec, sid=sid)
         elif secret_type == "dnssec":
             self._ingest_dnssec(entry, rec, sid=sid)
         elif secret_type == "gnupg":
@@ -882,7 +953,7 @@ class JsonSecrets(SecretsStore):
                 token = str(entry.get(field)).strip()
                 if not token:
                     raise ValueError(
-                        f"json secrets entry {sid!r} type=token {field} must "
+                        f"catalog secrets entry {sid!r} type=token {field} must "
                         "be a non-empty string"
                     )
                 rec.token = token
@@ -892,24 +963,94 @@ class JsonSecrets(SecretsStore):
             if raw is None or not str(raw).strip():
                 continue
             path = _resolve_path(
-                raw, base=self._base, kind=f"json secrets entry {sid!r} {field}"
+                raw, base=self._base, kind=f"catalog secrets entry {sid!r} {field}"
             )
             if not path.is_file():
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=token requires readable "
+                    f"catalog secrets entry {sid!r} type=token requires readable "
                     f"{field}"
                 )
             token = _read_text(path).strip()
             if not token:
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=token {field} is empty"
+                    f"catalog secrets entry {sid!r} type=token {field} is empty"
                 )
             rec.token = token
             return
         raise ValueError(
-            f"json secrets entry {sid!r} type=token requires token, value, "
+            f"catalog secrets entry {sid!r} type=token requires token, value, "
             "secret, or a readable value_file/token_file/secret_file"
         )
+
+    def _ingest_credentials(
+        self, entry: dict[str, Any], rec: SecretRecord, *, sid: str
+    ) -> None:
+        """Brief: Fill username/password from inline fields or path fields.
+
+        Inputs:
+          - entry: Credentials catalog entry.
+          - rec: Record to fill.
+          - sid: Secret id for error text.
+
+        Outputs:
+          - None.
+
+        Raises:
+          - ValueError when username or password material is missing/empty.
+        """
+
+        user = entry.get("username")
+        if user is None:
+            user = entry.get("user")
+        password = entry.get("password")
+        if password is None:
+            password = entry.get("secret")
+
+        if user is None:
+            for field in ("username_file", "user_file"):
+                raw = entry.get(field)
+                if raw is None or not str(raw).strip():
+                    continue
+                path = _resolve_path(
+                    raw, base=self._base, kind=f"catalog secrets entry {sid!r} {field}"
+                )
+                if not path.is_file():
+                    raise ValueError(
+                        f"catalog secrets entry {sid!r} type=credentials "
+                        f"requires readable {field}"
+                    )
+                user = _read_text(path)
+                break
+        if password is None:
+            raw = entry.get("password_file")
+            if raw is not None and str(raw).strip():
+                path = _resolve_path(
+                    raw,
+                    base=self._base,
+                    kind=f"catalog secrets entry {sid!r} password_file",
+                )
+                if not path.is_file():
+                    raise ValueError(
+                        f"catalog secrets entry {sid!r} type=credentials "
+                        "requires readable password_file"
+                    )
+                password = _read_text(path)
+
+        if user is None or password is None:
+            raise ValueError(
+                f"catalog secrets entry {sid!r} type=credentials requires "
+                "username (or user/username_file) and password "
+                "(or secret/password_file)"
+            )
+        user_s = str(user).strip()
+        pass_s = str(password).strip()
+        if not user_s or not pass_s:
+            raise ValueError(
+                f"catalog secrets entry {sid!r} type=credentials username/"
+                "password must be non-empty"
+            )
+        rec.username = user_s
+        rec.password = pass_s
 
     def _ingest_tsig(
         self, entry: dict[str, Any], rec: SecretRecord, *, sid: str
@@ -934,7 +1075,7 @@ class JsonSecrets(SecretsStore):
             secret = str(entry.get("secret")).strip()
             if not secret:
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=tsig secret must be a "
+                    f"catalog secrets entry {sid!r} type=tsig secret must be a "
                     "non-empty string"
                 )
             rec.secret = secret
@@ -942,21 +1083,21 @@ class JsonSecrets(SecretsStore):
             raw = entry.get("secret_file")
             if raw is None or not str(raw).strip():
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=tsig requires secret "
+                    f"catalog secrets entry {sid!r} type=tsig requires secret "
                     "(or secret_file)"
                 )
             path = _resolve_path(
-                raw, base=self._base, kind=f"json secrets entry {sid!r} secret_file"
+                raw, base=self._base, kind=f"catalog secrets entry {sid!r} secret_file"
             )
             if not path.is_file():
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=tsig requires readable "
+                    f"catalog secrets entry {sid!r} type=tsig requires readable "
                     "secret_file"
                 )
             secret = _read_text(path).strip()
             if not secret:
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=tsig secret_file is empty"
+                    f"catalog secrets entry {sid!r} type=tsig secret_file is empty"
                 )
             rec.secret = secret
         rec.extra = {k: entry[k] for k in _TSIG_EXTRA_KEYS if k in entry}
@@ -984,7 +1125,7 @@ class JsonSecrets(SecretsStore):
         )
         if bare:
             raise ValueError(
-                f"json secrets entry {sid!r} type=tls has bare {bare} fields; "
+                f"catalog secrets entry {sid!r} type=tls has bare {bare} fields; "
                 "use cert_pem or values for PEM content and cert_file/key_file/"
                 "ca_file for paths"
             )
@@ -993,13 +1134,13 @@ class JsonSecrets(SecretsStore):
         if values is not None:
             if not isinstance(values, dict):
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=tls 'values' must be a "
+                    f"catalog secrets entry {sid!r} type=tls 'values' must be a "
                     "JSON object"
                 )
             unknown = sorted(k for k in values if k not in _TLS_VALUE_KEYS)
             if unknown:
                 logger.warning(
-                    "json secrets entry %r type=tls: ignoring unknown values "
+                    "catalog secrets entry %r type=tls: ignoring unknown values "
                     "keys %s",
                     sid,
                     unknown,
@@ -1010,7 +1151,7 @@ class JsonSecrets(SecretsStore):
                     continue
                 if not isinstance(raw, str):
                     raise ValueError(
-                        f"json secrets entry {sid!r} type=tls values.{field} "
+                        f"catalog secrets entry {sid!r} type=tls values.{field} "
                         "must be a string"
                     )
                 if raw.strip():
@@ -1023,7 +1164,7 @@ class JsonSecrets(SecretsStore):
                 continue
             if not isinstance(raw, (str, bytes, bytearray)):
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=tls {field} must be a string"
+                    f"catalog secrets entry {sid!r} type=tls {field} must be a string"
                 )
             text = raw if isinstance(raw, str) else bytes(raw).decode("utf-8")
             if text.strip():
@@ -1040,11 +1181,11 @@ class JsonSecrets(SecretsStore):
             path = _resolve_path(
                 raw,
                 base=self._base,
-                kind=f"json secrets entry {sid!r} {path_field}",
+                kind=f"catalog secrets entry {sid!r} {path_field}",
             )
             if not path.is_file():
                 raise ValueError(
-                    f"json secrets entry {sid!r} type=tls requires readable "
+                    f"catalog secrets entry {sid!r} type=tls requires readable "
                     f"{path_field}"
                 )
             setattr(rec, pem_attr, _read_bytes(path))
@@ -1052,7 +1193,7 @@ class JsonSecrets(SecretsStore):
 
         if rec.cert_pem is None and rec.key_pem is None and rec.ca_pem is None:
             raise ValueError(
-                f"json secrets entry {sid!r} type=tls requires cert_pem/values/"
+                f"catalog secrets entry {sid!r} type=tls requires cert_pem/values/"
                 "cert_file (and key/ca equivalents)"
             )
 
@@ -1082,7 +1223,9 @@ class JsonSecrets(SecretsStore):
         raw = entry.get("private_key_pem")
         if raw is not None and str(raw).strip():
             rec.private_key_pem = (
-                raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode("utf-8")
+                bytes(raw)
+                if isinstance(raw, (bytes, bytearray))
+                else str(raw).encode("utf-8")
             )
             return
         path_raw = entry.get("key_file")
@@ -1090,17 +1233,17 @@ class JsonSecrets(SecretsStore):
             path_raw = entry.get("private_key_file")
         if path_raw is None or not str(path_raw).strip():
             raise ValueError(
-                f"json secrets entry {sid!r} type=dnssec requires "
+                f"catalog secrets entry {sid!r} type=dnssec requires "
                 "private_key_pem (or key_file/private_key_file)"
             )
         path = _resolve_path(
             path_raw,
             base=self._base,
-            kind=f"json secrets entry {sid!r} dnssec key path",
+            kind=f"catalog secrets entry {sid!r} dnssec key path",
         )
         if not path.is_file():
             raise ValueError(
-                f"json secrets entry {sid!r} type=dnssec requires readable "
+                f"catalog secrets entry {sid!r} type=dnssec requires readable "
                 "key_file (or private_key_file)"
             )
         rec.private_key_pem = _read_bytes(path)
@@ -1120,7 +1263,7 @@ class JsonSecrets(SecretsStore):
         ok = True
         for spec in self._specs:
             if not spec.path.is_file():
-                logger.warning("json secrets file %s is missing", spec.path)
+                logger.warning("catalog secrets file %s is missing", spec.path)
                 ok = False
         return ok
 
@@ -1186,7 +1329,7 @@ class JsonSecrets(SecretsStore):
         """
 
         if not self._writable:
-            raise RuntimeError("JsonSecrets backend is read-only")
+            raise RuntimeError("CatalogSecrets backend is read-only")
 
         sid = str(record.id).strip()
         if not sid:
@@ -1206,6 +1349,8 @@ class JsonSecrets(SecretsStore):
             algorithm=record.algorithm,
             secret=record.secret,
             token=record.token,
+            username=record.username,
+            password=record.password,
             zone=record.zone,
             key_type=record.key_type,
             private_key_pem=record.private_key_pem,
@@ -1261,6 +1406,8 @@ class JsonSecrets(SecretsStore):
             algorithm=rec.algorithm,
             secret=rec.secret,
             token=rec.token,
+            username=rec.username,
+            password=rec.password,
             zone=rec.zone,
             key_type=rec.key_type,
             private_key_pem=rec.private_key_pem,

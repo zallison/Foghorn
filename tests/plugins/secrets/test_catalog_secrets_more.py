@@ -1,6 +1,6 @@
-"""Supplementary edge-case tests for foghorn.plugins.secrets.json_secrets.
+"""Supplementary edge-case tests for foghorn.plugins.secrets.catalog_secrets.
 
-Covers error branches not exercised by test_json_secrets.py: unreadable
+Covers error branches not exercised by test_catalog_secrets.py: unreadable
 *_file material fields, non-object JSONL lines, wholly unparseable content,
 explicit format parse failures, and directory-as-file configs.
 """
@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from foghorn.plugins.secrets.base import SecretRecord
-from foghorn.plugins.secrets.json_secrets import (
-    JsonSecrets,
+from foghorn.plugins.secrets.catalog_secrets import (
+    CatalogSecrets,
     _strip_jsonc_trailing_commas,
 )
 
@@ -49,7 +49,7 @@ def test_jsonl_line_must_be_object(tmp_path: Path) -> None:
 
     path = _write(tmp_path, "secrets.jsonl", "[1, 2]\n")
     with pytest.raises(ValueError, match=r":1: JSONL line must be a JSON object"):
-        JsonSecrets(files=[str(path)])
+        CatalogSecrets(files=[str(path)])
 
 
 def test_unparseable_content_reports_all_attempts(tmp_path: Path) -> None:
@@ -63,8 +63,10 @@ def test_unparseable_content_reports_all_attempts(tmp_path: Path) -> None:
     """
 
     path = _write(tmp_path, "catalog.txt", "this is not any kind of catalog\n")
-    with pytest.raises(ValueError, match="unable to parse as JSON, JSONL, or JSONC"):
-        JsonSecrets(files=[str(path)])
+    with pytest.raises(
+        ValueError, match="unable to parse as JSON, JSONL, JSONC, or YAML"
+    ):
+        CatalogSecrets(files=[str(path)])
 
 
 def test_explicit_jsonc_format_parse_failure(tmp_path: Path) -> None:
@@ -79,7 +81,7 @@ def test_explicit_jsonc_format_parse_failure(tmp_path: Path) -> None:
 
     path = _write(tmp_path, "data.json", '{"a": /* broken')
     with pytest.raises(ValueError, match="invalid JSONC"):
-        JsonSecrets(files=[{"path": str(path), "format": "jsonc"}])
+        CatalogSecrets(files=[{"path": str(path), "format": "jsonc"}])
 
 
 def test_directory_passed_as_explicit_file_raises(tmp_path: Path) -> None:
@@ -93,7 +95,7 @@ def test_directory_passed_as_explicit_file_raises(tmp_path: Path) -> None:
     """
 
     with pytest.raises(ValueError, match="is not a regular file"):
-        JsonSecrets(files=[str(tmp_path)])
+        CatalogSecrets(files=[str(tmp_path)])
 
 
 def test_tsig_unreadable_secret_file_raises(tmp_path: Path) -> None:
@@ -112,7 +114,7 @@ def test_tsig_unreadable_secret_file_raises(tmp_path: Path) -> None:
         json.dumps([{"id": "t", "type": "tsig", "secret_file": "missing.secret"}]),
     )
     with pytest.raises(ValueError, match="readable secret_file"):
-        JsonSecrets(files=[str(path)])
+        CatalogSecrets(files=[str(path)])
 
 
 def test_tls_unreadable_cert_file_raises(tmp_path: Path) -> None:
@@ -131,7 +133,7 @@ def test_tls_unreadable_cert_file_raises(tmp_path: Path) -> None:
         json.dumps([{"id": "t", "type": "tls", "cert_file": "missing.crt"}]),
     )
     with pytest.raises(ValueError, match=r"readable cert_file"):
-        JsonSecrets(files=[str(path)])
+        CatalogSecrets(files=[str(path)])
 
 
 def test_tls_non_string_pem_field_raises(tmp_path: Path) -> None:
@@ -150,7 +152,7 @@ def test_tls_non_string_pem_field_raises(tmp_path: Path) -> None:
         json.dumps([{"id": "t", "type": "tls", "cert_pem": 42}]),
     )
     with pytest.raises(ValueError, match="cert_pem must be a string"):
-        JsonSecrets(files=[str(path)])
+        CatalogSecrets(files=[str(path)])
 
 
 def test_dnssec_unreadable_key_file_raises(tmp_path: Path) -> None:
@@ -178,7 +180,7 @@ def test_dnssec_unreadable_key_file_raises(tmp_path: Path) -> None:
         ),
     )
     with pytest.raises(ValueError, match="readable key_file"):
-        JsonSecrets(files=[str(path)])
+        CatalogSecrets(files=[str(path)])
 
 
 def test_empty_mapping_key_falls_back_to_name(tmp_path: Path) -> None:
@@ -196,7 +198,7 @@ def test_empty_mapping_key_falls_back_to_name(tmp_path: Path) -> None:
         "secrets.json",
         json.dumps({"": {"name": "fallback", "type": "token", "value": "v"}}),
     )
-    store = JsonSecrets(files=[str(path)])
+    store = CatalogSecrets(files=[str(path)])
     assert store.get("fallback").token == "v"
 
 
@@ -215,7 +217,7 @@ def test_gnupg_without_extras_has_empty_meta(tmp_path: Path) -> None:
         "secrets.json",
         json.dumps([{"id": "g", "type": "gnupg"}]),
     )
-    store = JsonSecrets(files=[str(path)])
+    store = CatalogSecrets(files=[str(path)])
     rec = store.get("g")
     assert rec.type == "gnupg"
     assert rec.meta == {}
@@ -232,7 +234,7 @@ def test_missing_explicit_file_raises(tmp_path: Path) -> None:
     """
 
     with pytest.raises(ValueError, match="does not exist"):
-        JsonSecrets(files=[str(tmp_path / "nope.json")])
+        CatalogSecrets(files=[str(tmp_path / "nope.json")])
 
 
 def test_comma_stripper_escape_safety() -> None:
@@ -275,7 +277,7 @@ def test_data_root_blocks_path_escape(
     set_data_root(str(root))
     try:
         with pytest.raises(ValueError, match="data_root"):
-            JsonSecrets(files=[str(catalog)], root=str(root))
+            CatalogSecrets(files=[str(catalog)], root=str(root))
     finally:
         set_data_root(None)
 
@@ -299,7 +301,7 @@ def test_missing_id_type_log_omits_secret_values(
         encoding="utf-8",
     )
     with caplog.at_level(logging.WARNING):
-        store = JsonSecrets(files=[str(path)])
+        store = CatalogSecrets(files=[str(path)])
     assert store.list() == []
     assert "super-secret-token-value" not in caplog.text
     assert "keys=" in caplog.text
@@ -320,7 +322,7 @@ def test_put_registers_scoped_keys_for_new_ids(tmp_path: Path) -> None:
         json.dumps([{"id": "a", "type": "token", "value": "1"}]),
         encoding="utf-8",
     )
-    store = JsonSecrets(files=[{"path": str(path), "id": "lab"}])
+    store = CatalogSecrets(files=[{"path": str(path), "id": "lab"}])
     store.put(SecretRecord(id="new", type="token", token="fresh"))
     bare = store.get("new")
     scoped = store.get("lab:new")
@@ -350,7 +352,7 @@ def test_duplicate_label_warns(
         json.dumps([{"id": "x", "type": "token", "value": "2"}]), encoding="utf-8"
     )
     with caplog.at_level(logging.WARNING):
-        store = JsonSecrets(
+        store = CatalogSecrets(
             files=[
                 {"path": str(a), "id": "same"},
                 {"path": str(b), "id": "same"},
@@ -375,7 +377,7 @@ def test_get_stamps_backend_id(tmp_path: Path) -> None:
         json.dumps([{"id": "a", "type": "token", "value": "1"}]),
         encoding="utf-8",
     )
-    store = JsonSecrets(files=[str(path)])
+    store = CatalogSecrets(files=[str(path)])
     store.backend_id = "json-backend-1"
     rec = store.get("a")
     assert rec is not None
@@ -398,7 +400,7 @@ def test_empty_token_rejected(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="non-empty"):
-        JsonSecrets(files=[str(path)])
+        CatalogSecrets(files=[str(path)])
 
 
 def test_unknown_type_meta_strips_secrets(tmp_path: Path) -> None:
@@ -416,7 +418,7 @@ def test_unknown_type_meta_strips_secrets(tmp_path: Path) -> None:
         json.dumps([{"id": "m", "type": "mystery", "token": "nope", "note": "keep"}]),
         encoding="utf-8",
     )
-    store = JsonSecrets(files=[str(path)])
+    store = CatalogSecrets(files=[str(path)])
     rec = store.get("m")
     assert rec is not None
     assert rec.type == "mystery"

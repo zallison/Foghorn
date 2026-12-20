@@ -13,6 +13,7 @@ Outputs:
 
 from __future__ import annotations
 
+import builtins
 import logging
 from typing import Any
 
@@ -299,7 +300,7 @@ class SecretsRouter:
                 out.append(rec)
         return out
 
-    def get_tsig_keys_from_source(self, source: dict) -> list[dict[str, Any]]:
+    def get_tsig_keys_from_source(self, source: dict) -> builtins.list[dict[str, Any]]:
         """Brief: Load TSIG key dicts for a key_sources entry of type secrets.
 
         Inputs:
