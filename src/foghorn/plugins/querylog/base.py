@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import queue
+import socket
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypedDict
@@ -944,6 +945,7 @@ class BaseStatsStore:
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Brief: Enqueue a DNS query entry for async logging.
 
@@ -962,6 +964,8 @@ class BaseStatsStore:
           - result_json: Structured result payload as JSON text.
           - latency_ms: Optional per-query end-to-end latency in milliseconds;
             None when the caller has no timing (backends may omit the field).
+          - client_host: Optional hostname hint for client_ip (e.g. a
+            PTR-derived name); None when no plugin inventory knows one.
 
         Outputs:
           - None; returns after queuing the operation. The worker thread will
@@ -997,6 +1001,7 @@ class BaseStatsStore:
                             first,
                             result_json,
                             latency_ms,
+                            client_host,
                         ),
                         {},
                     )
@@ -1022,6 +1027,7 @@ class BaseStatsStore:
                     first,
                     result_json,
                     latency_ms,
+                    client_host,
                 )
             else:
                 raise NotImplementedError(
@@ -1037,6 +1043,8 @@ class BaseStatsStore:
         status: Optional[str] = None,
         source: Optional[str] = None,
         ede_code: Optional[str] = None,
+        min_latency_ms: Optional[float] = None,
+        max_latency_ms: Optional[float] = None,
         start_ts: Optional[float] = None,
         end_ts: Optional[float] = None,
         page: int = 1,
@@ -1052,6 +1060,10 @@ class BaseStatsStore:
           - status: Optional high-level status filter (case-insensitive).
           - source: Optional result.source filter (case-insensitive).
           - ede_code: Optional result.ede_code filter.
+          - min_latency_ms: Optional inclusive lower bound for per-query latency
+            (milliseconds); rows without recorded latency never match when set.
+          - max_latency_ms: Optional inclusive upper bound for per-query latency
+            (milliseconds); same NULL semantics as min_latency_ms.
           - start_ts: Optional inclusive start timestamp (Unix seconds).
           - end_ts: Optional exclusive end timestamp (Unix seconds).
           - page: 1-based page number.
@@ -1183,14 +1195,14 @@ class BaseStatsStore:
         """
 
         try:
-            page_i = int(page)  # type: ignore[arg-type]
+            page_i = int(page)  # type: ignore[call-overload]
         except (TypeError, ValueError):
             page_i = default_page
         if page_i < 1:
             page_i = default_page
 
         try:
-            page_size_i = int(page_size)  # type: ignore[arg-type]
+            page_size_i = int(page_size)  # type: ignore[call-overload]
         except (TypeError, ValueError):
             page_size_i = default_page_size
         if page_size_i < 1:
@@ -1225,7 +1237,7 @@ class BaseStatsStore:
             end_f = 0.0
 
         try:
-            interval_i = int(interval_seconds)  # type: ignore[arg-type]
+            interval_i = int(interval_seconds)  # type: ignore[call-overload]
         except (TypeError, ValueError):
             interval_i = 0
 
@@ -1293,6 +1305,45 @@ class BaseStatsStore:
         return normalized
 
     @staticmethod
+    def _normalize_latency_bound(value: object) -> Optional[float]:
+        """Brief: Coerce a latency filter bound to a non-negative float.
+
+        Inputs:
+          - value: Raw bound (number, numeric string, or None).
+
+        Outputs:
+          - float when the value coerces to a non-negative number, else None.
+            Filter maps arriving from JSON carry strings, so coercion is
+            defensive; negative or unparseable bounds are dropped.
+        """
+        if value is None:
+            return None
+        try:
+            f = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        return f if f >= 0 else None
+
+    @staticmethod
+    def _resolve_server_id(server_id: object) -> str:
+        """Brief: Resolve the identity stamped on every query-log row.
+
+        Inputs:
+          - server_id: Configured server identifier (string, number, or None).
+
+        Outputs:
+          - Non-empty string: the stripped configured value when provided,
+            else ``socket.gethostname()`` (or ``"unknown"`` when the platform
+            reports no host name). Backends call this once at construction so
+            every inserted row carries the answering front-end's identity.
+        """
+        if server_id is not None:
+            text = str(server_id).strip()
+            if text:
+                return text
+        return socket.gethostname() or "unknown"
+
+    @staticmethod
     def _normalize_query_log_select_args(
         *,
         client_ip: Optional[str],
@@ -1302,6 +1353,8 @@ class BaseStatsStore:
         status: Optional[str],
         source: Optional[str],
         ede_code: Optional[str],
+        min_latency_ms: Optional[float] = None,
+        max_latency_ms: Optional[float] = None,
         start_ts: Optional[float],
         end_ts: Optional[float],
         page: object,
@@ -1313,6 +1366,8 @@ class BaseStatsStore:
 
         Inputs:
           - client_ip/qtype/qname/rcode/status/source/ede_code: Raw filter values.
+          - min_latency_ms/max_latency_ms: Optional inclusive per-query latency
+            bounds in milliseconds (float-like or numeric strings).
           - start_ts/end_ts: Optional float-like time bounds.
           - page/page_size: Pagination arguments.
           - qname_normalizer: Callable used to normalize qname text.
@@ -1322,13 +1377,14 @@ class BaseStatsStore:
         Outputs:
           - Dict[str, Any]: Normalized values and pagination metadata with keys:
               page, page_size, client_ip, qtype, qname, rcode, status, source,
-              start_ts, end_ts, has_ede_code_filter, ede_code, ede_code_invalid.
+              min_latency_ms, max_latency_ms, start_ts, end_ts,
+              has_ede_code_filter, ede_code, ede_code_invalid.
         """
 
         page_i, page_size_i = BaseStatsStore._normalize_page_args(page, page_size)
         if clamp_non_positive_page_size_to_one:
             try:
-                if int(page_size) < 1:  # type: ignore[arg-type]
+                if int(page_size) < 1:  # type: ignore[call-overload]
                     page_size_i = 1
             except (TypeError, ValueError):
                 pass
@@ -1362,6 +1418,9 @@ class BaseStatsStore:
         start_ts_f = float(start_ts) if isinstance(start_ts, (int, float)) else None
         end_ts_f = float(end_ts) if isinstance(end_ts, (int, float)) else None
 
+        min_latency_f = BaseStatsStore._normalize_latency_bound(min_latency_ms)
+        max_latency_f = BaseStatsStore._normalize_latency_bound(max_latency_ms)
+
         has_ede_code_filter = ede_code is not None and str(ede_code).strip() != ""
         ede_code_i: int | None = None
         ede_code_invalid = False
@@ -1382,6 +1441,8 @@ class BaseStatsStore:
             "rcode": rcode_s,
             "status": status_s,
             "source": source_s,
+            "min_latency_ms": min_latency_f,
+            "max_latency_ms": max_latency_f,
             "start_ts": start_ts_f,
             "end_ts": end_ts_f,
             "has_ede_code_filter": bool(has_ede_code_filter),
@@ -1404,7 +1465,7 @@ class BaseStatsStore:
             return None
 
         try:
-            value = int(raw)  # type: ignore[arg-type]
+            value = int(raw)  # type: ignore[call-overload]
         except (TypeError, ValueError):
             return None
 
@@ -1488,7 +1549,7 @@ class BaseStatsStore:
             return None
 
         try:
-            value = int(raw)  # type: ignore[arg-type]
+            value = int(raw)  # type: ignore[call-overload]
         except (TypeError, ValueError):
             return None
 
@@ -1536,7 +1597,7 @@ class BaseStatsStore:
             return None
 
         try:
-            value = int(raw)  # type: ignore[arg-type]
+            value = int(raw)  # type: ignore[call-overload]
         except (TypeError, ValueError):
             return None
 

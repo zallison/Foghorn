@@ -15,7 +15,12 @@ Outputs:
 import logging
 from typing import Any, List, Optional
 
-from .base import BaseStatsStore, StatsStoreBackendConfig
+from .base import (
+    BaseStatsStore,
+    QueryLogAggregateResult,
+    QueryLogSelectResult,
+    StatsStoreBackendConfig,
+)
 from .registry import get_stats_backend_class
 
 __all__ = [
@@ -88,6 +93,28 @@ class MultiStatsStore(BaseStatsStore):
                 Exception
             ):  # pragma: nocover - effective_max is already normalized to int
                 self._max_logging_queue = 16384
+
+    def _log_backend_error(
+        self, op: str, backend: BaseStatsStore, exc: BaseException
+    ) -> None:
+        """Brief: Log a per-backend fan-out failure without aborting siblings.
+
+        Inputs:
+          - op: Short operation name (for example, "insert_query_log").
+          - backend: Backend instance that raised.
+          - exc: Exception raised by the backend call.
+
+        Outputs:
+          - None; emits a warning with exception info.
+        """
+
+        logging.getLogger(__name__).warning(
+            "MultiStatsStore %s failed on backend %s: %s",
+            op,
+            type(backend).__name__,
+            exc,
+            exc_info=True,
+        )
 
     # Health and lifecycle -------------------------------------------------
     def health_check(self) -> bool:
@@ -193,9 +220,9 @@ class MultiStatsStore(BaseStatsStore):
         for backend in self._backends:
             try:
                 backend.close()
-            except Exception:
-                # Best-effort; logging is deferred to the concrete backend.
-                continue
+            except Exception as exc:
+                # Best-effort close: log and continue so remaining backends shut down.
+                self._log_backend_error("close", backend, exc)
 
     # Counter API ----------------------------------------------------------
     def _increment_count(self, scope: str, key: str, delta: int = 1) -> None:
@@ -207,14 +234,14 @@ class MultiStatsStore(BaseStatsStore):
           - delta: Increment amount (may be negative).
 
         Outputs:
-          - None; errors are ignored per-backend.
+          - None; per-backend errors are logged and skipped.
         """
 
         for backend in self._backends:
             try:
                 backend.increment_count(scope, key, delta)
-            except Exception:
-                continue
+            except Exception as exc:
+                self._log_backend_error("increment_count", backend, exc)
 
     def increment_count(self, scope: str, key: str, delta: int = 1) -> None:
         """Brief: Synchronously fan out an increment_count to all backends.
@@ -240,13 +267,13 @@ class MultiStatsStore(BaseStatsStore):
           - value: Absolute counter value to assign.
 
         Outputs:
-          - None; errors are ignored per-backend.
+          - None; per-backend errors are logged and skipped.
         """
         for backend in self._backends:
             try:
                 backend.set_count(scope, key, value)
-            except Exception:
-                continue
+            except Exception as exc:
+                self._log_backend_error("set_count", backend, exc)
 
     def has_counts(self) -> bool:
         """Brief: Return whether the primary backend has persisted counters.
@@ -279,13 +306,13 @@ class MultiStatsStore(BaseStatsStore):
           - logger_obj: Optional logger used by backend implementations.
 
         Outputs:
-          - None; errors are ignored per-backend.
+          - None; per-backend errors are logged and skipped.
         """
         for backend in self._backends:
             try:
                 backend.rebuild_counts_from_query_log(logger_obj=logger_obj)
-            except Exception:
-                continue
+            except Exception as exc:
+                self._log_backend_error("rebuild_counts_from_query_log", backend, exc)
 
     def rebuild_counts_if_needed(
         self,
@@ -299,15 +326,15 @@ class MultiStatsStore(BaseStatsStore):
           - logger_obj: Optional logger used by backend implementations.
 
         Outputs:
-          - None; errors are ignored per-backend.
+          - None; per-backend errors are logged and skipped.
         """
         for backend in self._backends:
             try:
                 backend.rebuild_counts_if_needed(
                     force_rebuild=force_rebuild, logger_obj=logger_obj
                 )
-            except Exception:
-                continue
+            except Exception as exc:
+                self._log_backend_error("rebuild_counts_if_needed", backend, exc)
 
     # Query-log API --------------------------------------------------------
     def _insert_query_log(
@@ -323,6 +350,7 @@ class MultiStatsStore(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Brief: Fan out insert_query_log calls to all backends.
 
@@ -338,9 +366,11 @@ class MultiStatsStore(BaseStatsStore):
           - first: Optional first answer.
           - result_json: JSON-encoded result payload.
           - latency_ms: Optional end-to-end latency in milliseconds.
+          - client_host: Optional hostname hint for client_ip; None when
+            unknown.
 
         Outputs:
-          - None; errors are ignored per-backend.
+          - None; per-backend errors are logged and skipped.
         """
 
         for backend in self._backends:
@@ -357,9 +387,10 @@ class MultiStatsStore(BaseStatsStore):
                     first,
                     result_json,
                     latency_ms,
+                    client_host,
                 )
-            except Exception:
-                continue
+            except Exception as exc:
+                self._log_backend_error("insert_query_log", backend, exc)
 
     def insert_query_log(
         self,
@@ -374,6 +405,7 @@ class MultiStatsStore(BaseStatsStore):
         first: Optional[str],
         result_json: str,
         latency_ms: Optional[float] = None,
+        client_host: Optional[str] = None,
     ) -> None:
         """Brief: Enqueue an insert_query_log operation via BaseStatsStore.
 
@@ -389,6 +421,8 @@ class MultiStatsStore(BaseStatsStore):
           - first: Optional first answer.
           - result_json: JSON-encoded result payload.
           - latency_ms: Optional end-to-end latency in milliseconds.
+          - client_host: Optional hostname hint for client_ip; None when
+            unknown.
 
         Outputs:
           - None; see BaseStatsStore.insert_query_log for details.
@@ -406,6 +440,7 @@ class MultiStatsStore(BaseStatsStore):
             first,
             result_json,
             latency_ms,
+            client_host,
         )
 
     def select_query_log(
@@ -417,11 +452,13 @@ class MultiStatsStore(BaseStatsStore):
         status: Optional[str] = None,
         source: Optional[str] = None,
         ede_code: Optional[str] = None,
+        min_latency_ms: Optional[float] = None,
+        max_latency_ms: Optional[float] = None,
         start_ts: Optional[float] = None,
         end_ts: Optional[float] = None,
         page: int = 1,
         page_size: int = 100,
-    ) -> dict[str, Any]:
+    ) -> QueryLogSelectResult:
         """Brief: Query rows from the primary backend only.
 
         Inputs:
@@ -439,6 +476,8 @@ class MultiStatsStore(BaseStatsStore):
             status=status,
             source=source,
             ede_code=ede_code,
+            min_latency_ms=min_latency_ms,
+            max_latency_ms=max_latency_ms,
             start_ts=start_ts,
             end_ts=end_ts,
             page=page,
@@ -455,7 +494,7 @@ class MultiStatsStore(BaseStatsStore):
         qname: Optional[str] = None,
         rcode: Optional[str] = None,
         group_by: Optional[str] = None,
-    ) -> dict[str, Any]:
+    ) -> QueryLogAggregateResult:
         """Brief: Aggregate query-log counts using the primary backend.
 
         Inputs:
@@ -540,6 +579,60 @@ def _normalize_backend_name(raw: str) -> str:
     return raw.strip().lower().replace("-", "_")
 
 
+def _resolve_backend_credential_fields(conf: dict[str, object]) -> dict[str, object]:
+    """Brief: Expand secrets refs in backend credential fields.
+
+    Inputs:
+      - conf: Backend config mapping (may contain plain strings or
+        ``{id|backend, key}`` secret refs for credential fields).
+
+    Outputs:
+      - Shallow copy with ``user`` / ``username`` / ``password`` / ``token``
+        resolved to strings when they were secret refs. Also accepts
+        ``user_secret`` / ``password_secret`` aliases that populate ``user`` /
+        ``password`` when the plain keys are unset.
+
+    Notes:
+      - Prefer field order is consumer-key aware so one type=credentials
+        catalog entry can back both ``user`` and ``password`` via the same
+        ``{id, key}`` ref (username vs password field selection).
+    """
+
+    out: dict[str, object] = dict(conf)
+    try:
+        from foghorn.plugins.secrets.resolve import resolve_secret_string
+    except Exception:  # pragma: no cover - secrets package always present in-tree
+        return out
+
+    # Alias form used elsewhere in Foghorn (password_secret / user_secret).
+    if "user" not in out and out.get("user_secret") is not None:
+        out["user"] = out.get("user_secret")
+    if "password" not in out and out.get("password_secret") is not None:
+        out["password"] = out.get("password_secret")
+
+    for key in ("user", "username", "password", "token"):
+        if key not in out:
+            continue
+        raw = out[key]
+        if not isinstance(raw, dict):
+            continue
+        if not (("id" in raw or "backend" in raw) and "key" in raw):
+            continue
+        prefer = (
+            ("username", "token", "secret", "name")
+            if key in {"user", "username"}
+            else (
+                ("password", "secret", "token")
+                if key == "password"
+                else ("token", "secret", "password")
+            )
+        )
+        resolved = resolve_secret_string(raw, prefer=prefer)
+        if resolved is not None:
+            out[key] = resolved
+    return out
+
+
 def _build_backend_from_config(cfg: StatsStoreBackendConfig) -> BaseStatsStore:
     """Brief: Construct a concrete backend from a StatsStoreBackendConfig.
 
@@ -551,11 +644,13 @@ def _build_backend_from_config(cfg: StatsStoreBackendConfig) -> BaseStatsStore:
 
     Notes:
       - Supports short backend aliases ("sqlite", "mysql", "mariadb").
+      - Credential fields may be plain strings or secrets refs
+        ``{id|backend, key}`` (resolved before construction).
       - Additional backends can be wired in later via this helper.
     """
 
     backend_name = _normalize_backend_name(cfg.backend) if cfg.backend else "sqlite"
-    conf = dict(cfg.config or {})
+    conf = _resolve_backend_credential_fields(dict(cfg.config or {}))
 
     # Resolve the concrete backend class via the registry, allowing backends to
     # advertise their own aliases.
