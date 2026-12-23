@@ -134,14 +134,16 @@ def test_generate_keypair_unsupported_size_and_unknown_family(monkeypatch) -> No
         zone_signer.generate_keypair("UNKNOWN_FAMILY", "zsk")
 
 
-def test_save_and_load_key_including_legacy_filename(tmp_path: Path) -> None:
-    """Brief: save_key writes a PEM key and load_key reads both new and legacy names.
+def test_save_and_load_key_rejects_legacy_filename(tmp_path: Path) -> None:
+    """Brief: save_key/load_key use the domainkey_ layout; legacy K files raise.
 
     Inputs:
       - tmp_path: pytest temporary directory.
 
     Outputs:
-      - Asserts keys load via both domainkey_ and legacy K* filename patterns.
+      - New-style keys round-trip; a legacy-only file raises ValueError with
+        rename guidance; a missing key returns None; a legacy file beside the
+        new-style key is ignored.
     """
 
     key_dir = tmp_path / "keys"
@@ -155,23 +157,34 @@ def test_save_and_load_key_including_legacy_filename(tmp_path: Path) -> None:
         "ksk",
         "ECDSAP256SHA256",
     )
-    assert saved.exists()
+    assert saved.name == "domainkey_example_test.ksk.key"
     # Owner-only key material (0o600). Mask to permission bits only.
     assert (saved.stat().st_mode & 0o777) == 0o600
     meta_path = key_dir / "domainkey_example_test.ksk.meta.json"
     assert meta_path.exists()
     assert (meta_path.stat().st_mode & 0o777) == 0o600
 
-    loaded_primary = zone_signer.load_key(key_dir, zone_name, "ksk")
-    assert loaded_primary is not None
+    loaded = zone_signer.load_key(key_dir, zone_name, "ksk")
+    assert loaded is not None
 
-    # Remove the new-style key and replace it with a legacy filename.
-    legacy_path = key_dir / "Kexample_test.ksk.key"
-    legacy_path.write_bytes(saved.read_bytes())
+    # No key at all (new-style or legacy) returns None.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert zone_signer.load_key(empty_dir, zone_name, "ksk") is None
+
+    # Legacy-only file raises with rename guidance instead of loading, so
+    # callers cannot silently mint a replacement key over an existing zone.
+    pem = saved.read_bytes()
     saved.unlink()
+    legacy_path = key_dir / "Kexample_test.ksk.key"
+    legacy_path.write_bytes(pem)
+    with pytest.raises(ValueError, match="Legacy DNSSEC key file") as exc_info:
+        zone_signer.load_key(key_dir, zone_name, "ksk")
+    assert "migrate_dnssec_key_files" in str(exc_info.value)
 
-    loaded_legacy = zone_signer.load_key(key_dir, zone_name, "ksk")
-    assert loaded_legacy is not None
+    # A legacy file beside the new-style key is ignored; the new-style loads.
+    saved.write_bytes(pem)
+    assert zone_signer.load_key(key_dir, zone_name, "ksk") is not None
 
 
 def test_save_key_tolerates_chmod_failure(tmp_path: Path, monkeypatch) -> None:
@@ -224,9 +237,7 @@ def test_write_private_bytes_is_atomic_replace(tmp_path: Path) -> None:
     assert leftovers == []
 
 
-def test_write_private_bytes_failure_leaves_existing_file(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_write_private_bytes_failure_leaves_existing_file(tmp_path: Path, monkeypatch) -> None:
     """Brief: Failed write does not clobber an existing destination key file.
 
     Inputs:
@@ -341,9 +352,7 @@ def test_sign_zone_derelativizes_non_absolute_origin(tmp_path: Path) -> None:
             self.origin = origin
             self._nodes: dict[dns.name.Name, dns.node.Node] = {}
 
-        def find_node(
-            self, name: dns.name.Name, *, create: bool = False
-        ) -> dns.node.Node:
+        def find_node(self, name: dns.name.Name, *, create: bool = False) -> dns.node.Node:
             if not isinstance(name, dns.name.Name):
                 name = dns.name.from_text(str(name))
             node = self._nodes.get(name)

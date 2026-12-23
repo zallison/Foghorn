@@ -247,12 +247,11 @@ def save_key(
       - Path to saved key file.
 
     Notes:
-      - New-style filenames are `domainkey_<apex>.<key_type>.key` where
-        `<apex>` is the zone name with trailing dot removed and dots
-        replaced by underscores.
-      - Older releases used a `K<apex>.<key_type>.key` pattern; keys written
-        by those versions are still loaded via ``load_key`` for backwards
-        compatibility but new keys are written with the `domainkey_` prefix.
+      - Filenames are `domainkey_<apex>.<key_type>.key` where `<apex>` is the
+        zone name with trailing dot removed and dots replaced by underscores.
+      - Keys written by older releases under the `K<apex>.<key_type>.key`
+        pattern are no longer loaded by ``load_key``; run
+        ``scripts/migrate_dnssec_key_files.py`` to rename them in place.
       - Key material is written with owner-read/write mode (0o600). chmod is
         best-effort so Docker bind mounts owned by another uid still succeed.
     """
@@ -298,22 +297,27 @@ def load_key(
       - Private key object if found, None otherwise.
 
     Notes:
-      - Prefer new-style `domainkey_<apex>.<key_type>.key` filenames but
-        fall back to the legacy `K<apex>.<key_type>.key` pattern when the
-        new-style file is not present, so existing key directories created
-        by older releases remain usable.
+      - Reads the `domainkey_<apex>.<key_type>.key` layout only. Keys written
+        by older releases under the `K<apex>.<key_type>.key` pattern are no
+        longer loaded; ``scripts/migrate_dnssec_key_files.py`` renames them
+        in place.
+
+    Raises:
+      - ValueError when a legacy `K<apex>.<key_type>.key` file exists but the
+        new-style file does not, naming both paths and the migration script.
     """
 
     sanitized_zone = _sanitize_zone_name(zone_name)
-    primary_base = f"domainkey_{sanitized_zone}"
-    legacy_base = f"K{sanitized_zone}"
-
-    key_path = key_dir / f"{primary_base}.{key_type}.key"
+    key_path = key_dir / f"domainkey_{sanitized_zone}.{key_type}.key"
     if not key_path.exists():
-        legacy_path = key_dir / f"{legacy_base}.{key_type}.key"
-        if not legacy_path.exists():
-            return None
-        key_path = legacy_path
+        legacy_path = key_dir / f"K{sanitized_zone}.{key_type}.key"
+        if legacy_path.exists():
+            raise ValueError(
+                f"Legacy DNSSEC key file {legacy_path} found for zone "
+                f"{zone_name!r} ({key_type}); rename it to {key_path.name} or run "
+                "scripts/migrate_dnssec_key_files.py on the keys directory"
+            )
+        return None
 
     pem_bytes = key_path.read_bytes()
     try:
@@ -533,11 +537,7 @@ def _try_load_dnssec_from_secrets(
     ksk_id = None
     zsk_id = None
     if isinstance(secrets_cfg, dict):
-        backend = (
-            secrets_cfg.get("backend")
-            or secrets_cfg.get("store")
-            or secrets_cfg.get("id")
-        )
+        backend = secrets_cfg.get("backend") or secrets_cfg.get("store") or secrets_cfg.get("id")
         ksk_id = secrets_cfg.get("ksk_id")
         zsk_id = secrets_cfg.get("zsk_id")
 
@@ -596,11 +596,7 @@ def _persist_dnssec_to_secrets(
     backend = None
     explicit_id = None
     if isinstance(secrets_cfg, dict):
-        backend = (
-            secrets_cfg.get("backend")
-            or secrets_cfg.get("store")
-            or secrets_cfg.get("id")
-        )
+        backend = secrets_cfg.get("backend") or secrets_cfg.get("store") or secrets_cfg.get("id")
         if key_type == "ksk":
             explicit_id = secrets_cfg.get("ksk_id")
         elif key_type == "zsk":
@@ -615,9 +611,7 @@ def _persist_dnssec_to_secrets(
             encryption_algorithm=serialization.NoEncryption(),
         )
     except Exception as exc:
-        logger.warning(
-            "Failed serializing DNSSEC %s for secrets put: %s", key_type, exc
-        )
+        logger.warning("Failed serializing DNSSEC %s for secrets put: %s", key_type, exc)
         return
 
     rec = SecretRecord(
@@ -668,9 +662,7 @@ def ensure_zone_keys(
     zone_name_str = zone_name if zone_name.endswith(".") else zone_name + "."
     alg_enum = ALGORITHM_MAP[algorithm][0]
     configured_keys_dir = keys_dir.expanduser()
-    lookup_dirs = [
-        p.expanduser().resolve() for p in _candidate_key_lookup_dirs(keys_dir)
-    ]
+    lookup_dirs = [p.expanduser().resolve() for p in _candidate_key_lookup_dirs(keys_dir)]
 
     keys_dir = configured_keys_dir.resolve()
     keys_dir.mkdir(parents=True, exist_ok=True)
@@ -681,9 +673,7 @@ def ensure_zone_keys(
 
     # Prefer secrets backends when configured/available.
     if generate_policy in {"no", "maybe"} or secrets_cfg is not None:
-        sk_ksk, sk_zsk = _try_load_dnssec_from_secrets(
-            zone_name_str, secrets_cfg=secrets_cfg
-        )
+        sk_ksk, sk_zsk = _try_load_dnssec_from_secrets(zone_name_str, secrets_cfg=secrets_cfg)
         ksk_private = sk_ksk
         zsk_private = sk_zsk
 
