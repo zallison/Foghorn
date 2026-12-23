@@ -49,7 +49,10 @@ def test_generate_tsig_secret_lengths() -> None:
     mod = _load_script_module()
     assert len(base64.b64decode(mod.generate_tsig_secret("hmac-md5"))) == 16
     assert len(base64.b64decode(mod.generate_tsig_secret("hmac-sha256"))) == 32
+    assert len(base64.b64decode(mod.generate_tsig_secret("hmac-sha384"))) == 48
     assert len(base64.b64decode(mod.generate_tsig_secret("hmac-sha512"))) == 64
+    # Unknown algorithm falls back to the sha256-length default.
+    assert len(base64.b64decode(mod.generate_tsig_secret("hmac-bogus"))) == 32
 
 
 def test_cli_tsig_prints_secret() -> None:
@@ -80,6 +83,66 @@ def test_cli_tsig_prints_secret() -> None:
     assert "TSIG Secret (hmac-sha256):" in proc.stdout
     secret = proc.stdout.split(":", 1)[1].strip()
     assert len(base64.b64decode(secret)) == 32
+
+
+def test_cli_tsig_rejects_hmac_md5_algorithm() -> None:
+    """Brief: The CLI no longer offers hmac-md5 (the server refuses it by default).
+
+    Inputs:
+      - None
+
+    Outputs:
+      - None; asserts argparse rejects --algorithm hmac-md5 as an invalid
+        choice (exit code 2), since the server's default algorithm floor
+        refuses hmac-md5/hmac-sha1 keys.
+    """
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "--tsig",
+            "--name",
+            "key.example.com",
+            "--algorithm",
+            "hmac-md5",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2
+    assert "invalid choice" in proc.stderr
+
+
+def test_cli_tsig_sha384_prints_48_byte_secret() -> None:
+    """Brief: --algorithm hmac-sha384 emits a 48-byte secret.
+
+    Inputs:
+      - None
+
+    Outputs:
+      - None; asserts exit 0 and a decoded secret of 48 bytes.
+    """
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "--tsig",
+            "--name",
+            "key.example.com",
+            "--algorithm",
+            "hmac-sha384",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0
+    assert "TSIG Secret (hmac-sha384):" in proc.stdout
+    secret = proc.stdout.split(":", 1)[1].strip()
+    assert len(base64.b64decode(secret)) == 48
 
 
 def test_cli_tsig_config_snippet() -> None:

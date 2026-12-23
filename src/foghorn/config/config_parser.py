@@ -75,19 +75,31 @@ def _is_interpolation_var_key(key: str) -> bool:
     return _is_var_key(key) and key.upper() == key
 
 
-def _parse_yaml_value(text: str) -> Any:
+def _parse_yaml_value(text: str, *, name: str | None = None) -> Any:
     """Brief: Parse a CLI/environment variable value as YAML.
 
     Inputs:
       - text: String containing YAML scalar/list/dict.
+      - name: Optional variable name used in the parse-failure warning. The
+        value itself is never logged (it may carry a secret).
 
     Outputs:
       - Any: Parsed value (falls back to original string on parse errors).
+
+    Notes:
+      - A parse failure logs a warning naming only the variable and keeps the
+        raw string, so an operator can see why a YAML value did not take
+        effect (security audit #56).
     """
 
     try:
         return yaml.safe_load(text)
     except Exception:
+        if name:
+            logging.getLogger("foghorn.config.variables").warning(
+                "Config variable %s is not valid YAML; using the raw string value",
+                name,
+            )
         return text
 
 
@@ -160,7 +172,7 @@ def parse_config_variables(
             continue
         if not _is_var_key(k):
             continue
-        merged[k] = _parse_yaml_value(str(v))
+        merged[k] = _parse_yaml_value(str(v), name=k)
 
     for assignment in cli_vars or []:
         if "=" not in assignment:
@@ -173,7 +185,7 @@ def parse_config_variables(
             raise ValueError(
                 "Invalid variable name %r (must match [A-Za-z_][A-Za-z0-9_]*)" % k
             )
-        merged[k] = _parse_yaml_value(raw)
+        merged[k] = _parse_yaml_value(raw, name=k)
 
     # Store on both keys so that downstream helpers which look at cfg['vars']
     # continue to work while callers see the public 'variables' mapping.
@@ -932,6 +944,49 @@ def _derive_plugin_instance_name(
         idx += 1
 
 
+# Security-critical plugins: modules whose failure to import removes a security
+# protection (access control, DNS-rebinding protection, rate limiting) from a
+# running server. The fail-closed default for these plugins is to abort startup
+# when they cannot be imported (security audit #57); operators can still opt
+# out explicitly with abort_on_failure=false, which skips with a loud warning.
+# Maps module path -> config-visible aliases (as declared via @plugin_aliases)
+# so both alias and dotted-path references are recognized.
+_SECURITY_CRITICAL_PLUGINS: dict[str, tuple[str, ...]] = {
+    "foghorn.plugins.resolve.access_control": ("acl", "access_control"),
+    "foghorn.plugins.resolve.dns_rebinding": (
+        "dns_rebinding",
+        "no_rebinding",
+        "rebinding",
+    ),
+    "foghorn.plugins.resolve.rate_limit": ("rate_limit", "ratelimit", "rate"),
+}
+
+
+def _is_security_critical_plugin(module_path: object) -> bool:
+    """Brief: True when module_path references a security-critical plugin.
+
+    Inputs:
+      - module_path: plugins[] type value: a dotted module path (optionally
+        with a trailing class name) or a plugin alias.
+
+    Outputs:
+      - bool: True for the security-critical modules above (including their
+        declared aliases), False otherwise.
+    """
+
+    text = str(module_path or "").strip()
+    if not text:
+        return False
+    for modname in _SECURITY_CRITICAL_PLUGINS:
+        if text == modname or text.startswith(modname + "."):
+            return True
+    alias_key = text.lower().replace("-", "_")
+    for aliases in _SECURITY_CRITICAL_PLUGINS.values():
+        if alias_key in aliases:
+            return True
+    return False
+
+
 def load_plugins(plugin_specs: list[dict]) -> list[BasePlugin]:
     """Brief: Load and initialize plugins from config plugin specifications.
 
@@ -957,6 +1012,10 @@ def load_plugins(plugin_specs: list[dict]) -> list[BasePlugin]:
         `name` and `id`, a name derived from the plugin's primary alias (or
         module basename) is used and a numeric suffix ("2", "3", ...) is
         appended when needed to avoid collisions.
+      - Import failures skip the plugin by default, but security-critical
+        plugins (see _SECURITY_CRITICAL_PLUGINS) fail closed: their import
+        failure aborts startup unless the plugin config explicitly sets
+        abort_on_failure=false.
     """
 
     alias_registry = discover_plugins()
@@ -1091,23 +1150,44 @@ def load_plugins(plugin_specs: list[dict]) -> list[BasePlugin]:
         # name is used for logging, statistics, and HTTP routing.
         #
         # In minimal/headless builds, optional plugin dependencies may be absent.
-        # When this happens, skip the plugin by default unless the plugin config
-        # explicitly sets abort_on_failure=true.
-        import_abort_on_failure = bool(raw_config.get("abort_on_failure", False))
+        # Ordinary plugins skip on import failure unless the plugin config
+        # explicitly sets abort_on_failure=true; security-critical plugins fail
+        # closed instead (their default is abort_on_failure=true) so a security
+        # protection can never vanish silently (security audit #57).
+        security_critical = _is_security_critical_plugin(module_path)
+        import_abort_on_failure = bool(
+            raw_config.get("abort_on_failure", security_critical)
+        )
         try:
             plugin_cls = get_plugin_class(module_path, alias_registry)
         except Exception as exc:
             log = logging.getLogger("foghorn.config.plugins")
             if import_abort_on_failure:
+                if security_critical:
+                    raise RuntimeError(
+                        f"Failed to load security-critical plugin {module_path!r} "
+                        "(import failure is fatal by default for security plugins; "
+                        f"set abort_on_failure=false to skip): {exc}"
+                    ) from exc
                 raise RuntimeError(
                     f"Failed to load plugin {module_path!r} with abort_on_failure=true: {exc}"
                 ) from exc
-            log.warning(
-                "Skipping plugin %s because it could not be imported (%s). "
-                "Set abort_on_failure=true to make this fatal.",
-                module_path,
-                exc,
-            )
+            if security_critical:
+                log.warning(
+                    "Skipping SECURITY-CRITICAL plugin %s because it could not be "
+                    "imported (%s). The security protections it provides (access "
+                    "control, DNS-rebinding protection, rate limiting) will be "
+                    "ABSENT. Set abort_on_failure=true to make this fatal.",
+                    module_path,
+                    exc,
+                )
+            else:
+                log.warning(
+                    "Skipping plugin %s because it could not be imported (%s). "
+                    "Set abort_on_failure=true to make this fatal.",
+                    module_path,
+                    exc,
+                )
             continue
 
         effective_name = _derive_plugin_instance_name(

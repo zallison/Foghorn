@@ -35,7 +35,15 @@ def generate_tsig_secret(algorithm: str = "hmac-sha256") -> str:
       - Base64-encoded shared secret.
     """
 
-    lengths = {"hmac-md5": 16, "hmac-sha256": 32, "hmac-sha512": 64}
+    # hmac-md5 stays supported here (legacy callers may still ask for it), but
+    # it is not offered on the CLI: the server refuses hmac-md5/hmac-sha1 keys
+    # at the DEFAULT_MIN_TSIG_ALGORITHM floor unless an operator lowers it.
+    lengths = {
+        "hmac-md5": 16,
+        "hmac-sha256": 32,
+        "hmac-sha384": 48,
+        "hmac-sha512": 64,
+    }
     key_length = lengths.get(algorithm, 32)
     return base64.b64encode(secrets.token_bytes(key_length)).decode("utf-8")
 
@@ -85,7 +93,9 @@ def main() -> int:
     parser.add_argument("--name", type=str, help="TSIG key name (required for TSIG)")
     parser.add_argument(
         "--algorithm",
-        choices=["hmac-md5", "hmac-sha256", "hmac-sha512"],
+        # hmac-md5/hmac-sha1 are refused by the server's default algorithm
+        # floor, so they are not offered here.
+        choices=["hmac-sha256", "hmac-sha384", "hmac-sha512"],
         default="hmac-sha256",
     )
     parser.add_argument("--config-snippet", action="store_true")

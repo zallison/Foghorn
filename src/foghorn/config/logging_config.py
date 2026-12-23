@@ -56,10 +56,11 @@ class SyslogFormatter(logging.Formatter):
         logging.CRITICAL: "[crit]",
     }
 
-    def format(self, record):
+    def format(self, record: logging.LogRecord) -> str:
         """Add level_tag attribute and format without timestamp."""
-        record.level_tag = self._TAGS.get(record.levelno, f"[lvl{record.levelno}]")
-        return f"{record.level_tag} {record.name}: {record.getMessage()}"
+        tag = self._TAGS.get(record.levelno, f"[lvl{record.levelno}]")
+        record.level_tag = tag
+        return f"{tag} {record.name}: {record.getMessage()}"
 
 
 class BracketLevelFormatter(logging.Formatter):
@@ -128,7 +129,7 @@ class BracketLevelFormatter(logging.Formatter):
         "error": COLOR_ERROR,
     }
 
-    def __init__(self, *args, color: bool = False, **kwargs):
+    def __init__(self, *args: Any, color: bool = False, **kwargs: Any) -> None:
         """Initialize formatter.
 
         Inputs:
@@ -141,7 +142,7 @@ class BracketLevelFormatter(logging.Formatter):
         super().__init__(*args, **kwargs)
         self._color = bool(color)
 
-    def formatTime(self, record, datefmt=None):
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
         """Format time as UTC ISO-8601 with Z suffix."""
         timestamp = datetime.fromtimestamp(record.created, timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
@@ -342,7 +343,7 @@ class BracketLevelFormatter(logging.Formatter):
                     return shortened_name
         return logger_name
 
-    def format(self, record):
+    def format(self, record: logging.LogRecord) -> str:
         """Add level_tag attribute and format the record."""
         level_tag = self._TAGS.get(record.levelno, f"[lvl{record.levelno}]")
         original_msg = record.msg

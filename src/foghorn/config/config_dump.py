@@ -34,6 +34,7 @@ from foghorn.config.config_parser import (
     normalize_upstream_backup_config,
     normalize_upstream_config,
 )
+from foghorn.plugins.secrets.base import SECRET_FIELD_KEYS
 from foghorn.servers.overload_response import normalize_overload_response
 
 
@@ -47,8 +48,9 @@ def build_effective_config_for_display(cfg: dict[str, Any]) -> dict[str, Any]:
     Outputs:
       - dict: Deep-copied configuration mapping with core runtime defaults
         inserted. Only keys already used by foghorn.main / admin webserver are
-        filled; unknown keys are preserved. Sensitive values (token/password/
-        secret and any server.http.redact_keys) are redacted to '***'.
+        filled; unknown keys are preserved. Sensitive values (every key in the
+        secrets area's SECRET_FIELD_KEYS plus any server.http.redact_keys) are
+        redacted to '***'.
       - When cfg is not a mapping, returns an empty dict.
 
     Example:
@@ -84,7 +86,10 @@ def build_effective_config_for_display(cfg: dict[str, Any]) -> dict[str, Any]:
     return _redact_secrets_for_display(out)
 
 
-_DEFAULT_DISPLAY_REDACT_KEYS: tuple[str, ...] = ("token", "password", "secret")
+# Derived from the secrets area's SECRET_FIELD_KEYS so display dumps never lag
+# behind new secret-bearing fields (audit finding #76). The import above is
+# cycle-free (plugins.secrets only touches foghorn.utils at import time).
+_DEFAULT_DISPLAY_REDACT_KEYS: tuple[str, ...] = tuple(sorted(SECRET_FIELD_KEYS))
 
 
 def _redact_secrets_for_display(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -94,12 +99,15 @@ def _redact_secrets_for_display(cfg: dict[str, Any]) -> dict[str, Any]:
       - cfg: Effective config mapping (not mutated when sanitize_config succeeds).
 
     Outputs:
-      - dict: Config with values for token/password/secret (plus any keys listed
-        under server.http.redact_keys) replaced by '***'. Covers http.auth,
+      - dict: Config with values for every default redact key (derived from the
+        secrets area's SECRET_FIELD_KEYS, plus any keys listed under
+        server.http.redact_keys) replaced by '***'. Covers http.auth,
         AXFR/feature TSIG secrets, logging backend passwords, and nested maps.
 
     Notes:
       - Prefers the admin webserver sanitize_config helper when importable.
+      - Default keys stay in sync with SECRET_FIELD_KEYS via the module import;
+        operator-supplied redact_keys only extend the default set.
     """
 
     if not isinstance(cfg, dict):

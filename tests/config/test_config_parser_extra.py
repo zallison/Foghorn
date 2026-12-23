@@ -9,6 +9,8 @@ Outputs:
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import ssl
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +18,7 @@ from typing import Any
 import pytest
 
 from foghorn.config import config_parser as cp
+from foghorn.plugins.resolve.base import BasePlugin
 
 
 def test_coerce_bool_flag_value_shapes() -> None:
@@ -307,3 +310,215 @@ def test_parse_config_file_oserror_raises(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="Cannot read configuration file"):
         cp.parse_config_file(str(tmp_path))
+
+
+def test_parse_yaml_value_warns_names_variable_not_value(caplog) -> None:
+    """Brief: _parse_yaml_value warns naming the variable, never the value.
+
+    Inputs:
+      - caplog: pytest log-capture fixture.
+
+    Outputs:
+      - None; asserts the raw string is returned on parse failure, the warning
+        names the variable, and the value itself is never logged.
+    """
+
+    with caplog.at_level("WARNING", logger="foghorn.config.variables"):
+        result = cp._parse_yaml_value("[1, 2", name="SECRET_TOKEN")
+
+    assert result == "[1, 2"
+    assert any(
+        "SECRET_TOKEN" in r.message and "not valid YAML" in r.message
+        for r in caplog.records
+    )
+    # The value itself must never appear in logs (it may carry a secret).
+    assert all("[1, 2" not in r.message for r in caplog.records)
+
+    # Without a name the fallback stays silent.
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="foghorn.config.variables"):
+        result = cp._parse_yaml_value("[1, 2")
+    assert result == "[1, 2"
+    assert caplog.records == []
+
+
+def test_parse_config_variables_parse_failure_warns_for_env_and_cli(caplog) -> None:
+    """Brief: Env/CLI variable parse failures warn naming the variable (#56).
+
+    Inputs:
+      - caplog: pytest log-capture fixture.
+
+    Outputs:
+      - None; asserts malformed env/CLI values fall back to raw strings with
+        per-variable warnings, valid values parse without warnings.
+    """
+
+    cfg: dict[str, Any] = {}
+    with caplog.at_level("WARNING", logger="foghorn.config.variables"):
+        merged = cp.parse_config_variables(
+            cfg,
+            environ={"MY_SECRET": "[1, 2"},
+            cli_vars=["MY_TOKEN=[1, 2", "TTL=300"],
+        )
+
+    assert merged["MY_SECRET"] == "[1, 2"
+    assert merged["MY_TOKEN"] == "[1, 2"
+    assert merged["TTL"] == 300
+    messages = [r.message for r in caplog.records]
+    assert any("MY_SECRET" in m and "not valid YAML" in m for m in messages)
+    assert any("MY_TOKEN" in m and "not valid YAML" in m for m in messages)
+    assert not any("[1, 2" in m for m in messages)
+
+
+def test_is_security_critical_plugin_recognizes_modules_and_aliases() -> None:
+    """Brief: _is_security_critical_plugin matches modules, dotted paths, aliases.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts True for every security-critical module/alias form and
+        False for unrelated or lookalike identifiers.
+    """
+
+    assert cp._is_security_critical_plugin("rate_limit")
+    assert cp._is_security_critical_plugin("ratelimit")
+    assert cp._is_security_critical_plugin("rate")
+    assert cp._is_security_critical_plugin("acl")
+    assert cp._is_security_critical_plugin("access_control")
+    assert cp._is_security_critical_plugin("dns_rebinding")
+    assert cp._is_security_critical_plugin("no_rebinding")
+    assert cp._is_security_critical_plugin("rebinding")
+    assert cp._is_security_critical_plugin(
+        "foghorn.plugins.resolve.rate_limit.RateLimit"
+    )
+    assert cp._is_security_critical_plugin("foghorn.plugins.resolve.dns_rebinding")
+
+    assert not cp._is_security_critical_plugin("etc_hosts")
+    assert not cp._is_security_critical_plugin("dummy")
+    assert not cp._is_security_critical_plugin("")
+    assert not cp._is_security_critical_plugin(None)
+    # Lookalike prefix must not match the dotted module paths.
+    assert not cp._is_security_critical_plugin(
+        "foghorn.plugins.resolve.rate_limit_evil.RateLimit"
+    )
+
+
+def test_load_plugins_security_critical_import_failure_aborts(monkeypatch) -> None:
+    """Brief: Security-critical plugin import failure aborts by default (#57).
+
+    Inputs:
+      - monkeypatch: Pytest monkeypatch fixture stubbing plugin discovery.
+
+    Outputs:
+      - None; asserts RuntimeError for every alias/dotted form of the
+        security-critical plugins when get_plugin_class raises.
+    """
+
+    monkeypatch.setattr(cp, "discover_plugins", dict)
+
+    def _boom(ident, reg=None):
+        raise ModuleNotFoundError("No module named 'boom'")
+
+    monkeypatch.setattr(cp, "get_plugin_class", _boom)
+
+    for module_path in (
+        "rate_limit",
+        "ratelimit",
+        "rate",
+        "acl",
+        "access_control",
+        "dns_rebinding",
+        "no_rebinding",
+        "rebinding",
+        "foghorn.plugins.resolve.access_control.AccessControl",
+        "foghorn.plugins.resolve.dns_rebinding",
+        "foghorn.plugins.resolve.rate_limit",
+    ):
+        with pytest.raises(RuntimeError, match="security-critical plugin"):
+            cp.load_plugins([{"type": module_path}])
+
+
+def test_load_plugins_security_critical_explicit_optout_skips_loudly(
+    monkeypatch, caplog
+) -> None:
+    """Brief: abort_on_failure=false on a security plugin skips with loud warning.
+
+    Inputs:
+      - monkeypatch: Pytest monkeypatch fixture stubbing plugin discovery.
+      - caplog: pytest log-capture fixture.
+
+    Outputs:
+      - None; asserts the plugin is skipped and the warning flags the missing
+        security protections.
+    """
+
+    monkeypatch.setattr(cp, "discover_plugins", dict)
+
+    def _boom(ident, reg=None):
+        raise ModuleNotFoundError("No module named 'boom'")
+
+    monkeypatch.setattr(cp, "get_plugin_class", _boom)
+
+    with caplog.at_level("WARNING", logger="foghorn.config.plugins"):
+        plugins = cp.load_plugins(
+            [{"type": "rate_limit", "config": {"abort_on_failure": False}}]
+        )
+
+    assert plugins == []
+    assert any("SECURITY-CRITICAL" in r.message for r in caplog.records)
+
+
+def test_load_plugins_non_security_import_failure_keeps_warn_and_skip(
+    monkeypatch, caplog
+) -> None:
+    """Brief: Non-security plugin import failure keeps the warn+skip default.
+
+    Inputs:
+      - monkeypatch: Pytest monkeypatch fixture stubbing plugin discovery.
+      - caplog: pytest log-capture fixture.
+
+    Outputs:
+      - None; asserts the plugin is skipped with the ordinary warning only.
+    """
+
+    monkeypatch.setattr(cp, "discover_plugins", dict)
+
+    def _boom(ident, reg=None):
+        raise ModuleNotFoundError("No module named 'boom'")
+
+    monkeypatch.setattr(cp, "get_plugin_class", _boom)
+
+    with caplog.at_level("WARNING", logger="foghorn.config.plugins"):
+        plugins = cp.load_plugins([{"type": "dummy_plugin"}])
+
+    assert plugins == []
+    assert any(
+        "Skipping plugin dummy_plugin" in r.message
+        and "SECURITY-CRITICAL" not in r.message
+        for r in caplog.records
+    )
+
+
+def test_security_critical_plugin_aliases_match_real_plugins() -> None:
+    """Brief: The fail-closed map stays in sync with the plugins' real aliases.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; imports each security-critical plugin module and asserts every
+        alias its plugin class declares is recognized as security-critical.
+    """
+
+    for modname, _aliases in cp._SECURITY_CRITICAL_PLUGINS.items():
+        module = importlib.import_module(modname)
+        found = False
+        for _, obj in inspect.getmembers(module, inspect.isclass):
+            if not issubclass(obj, BasePlugin) or obj is BasePlugin:
+                continue
+            found = True
+            for alias in obj.get_aliases():
+                missing = f"{modname}: alias {alias!r} missing from fail-closed map"
+                assert cp._is_security_critical_plugin(alias), missing
+        assert found, f"{modname} declares no BasePlugin subclass"

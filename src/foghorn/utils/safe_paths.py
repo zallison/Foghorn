@@ -12,6 +12,15 @@ Inputs:
 
 Outputs:
   - Absolute resolved path strings, or ValueError when containment fails.
+
+Notes:
+  - Containment is opt-in (security audit #74): it only applies when
+    server.data_root is set. Production deployments MUST set server.data_root
+    so config-supplied paths cannot escape it; when unset, Foghorn runs in
+    legacy unconstrained mode and config-supplied paths resolve anywhere on
+    the filesystem. Making data_root mandatory (or defaulted) in the config
+    model is the follow-up that would close this gap — it lives outside this
+    module (config/models/server.py + config validation).
 """
 
 from __future__ import annotations
@@ -129,6 +138,11 @@ def enforce_data_root_path(
 
     Raises:
       - ValueError: When path is empty, escapes data_root, or must_exist fails.
+
+    Notes:
+      - With no data_root configured the call degrades to expanduser + abspath
+        with no containment (legacy mode). Production deployments should set
+        server.data_root so this guard is active (security audit #74).
 
     Example:
       >>> enforce_data_root_path("logs/q.json", data_root="/var/foghorn")  # doctest: +SKIP

@@ -9234,7 +9234,7 @@
       "properties": {
         "allow_private_destinations": {
           "default": true,
-          "description": "Type: boolean. Default: true.",
+          "description": "SECURITY: the default (true) preserves split-horizon recursion, but malicious referral glue can then steer the resolver at internal hosts. For public recursive deployments set false to skip non-global glue; destination_allowlist lists private exceptions. Default: true.",
           "title": "Allow Private Destinations",
           "type": "boolean"
         },
@@ -9255,7 +9255,7 @@
           "title": "Comment"
         },
         "destination_allowlist": {
-          "description": "Type: array.",
+          "description": "IP/CIDR exceptions allowed as recursive next-hop glue when allow_private_destinations is false.",
           "items": {
             "description": "Type: string.",
             "type": "string"
@@ -9823,7 +9823,7 @@
     },
     "TsigFeatureConfig": {
       "additionalProperties": false,
-      "description": "Brief: server.features.tsig downstream QUERY TSIG controls.\n\nInputs:\n  - enabled/mode/keys/key_sources/max_fudge_seconds/allow_clients/listeners.\n\nOutputs:\n  - TsigFeatureConfig model.",
+      "description": "Brief: server.features.tsig downstream QUERY TSIG controls.\n\nInputs:\n  - enabled/mode/min_algorithm/keys/key_sources/max_fudge_seconds/\n    allow_clients/listeners.\n\nOutputs:\n  - TsigFeatureConfig model.",
       "properties": {
         "allow_clients": {
           "description": "Type: array.",
@@ -9912,6 +9912,21 @@
           "minimum": 0,
           "title": "Max Fudge Seconds",
           "type": "integer"
+        },
+        "min_algorithm": {
+          "anyOf": [
+            {
+              "description": "Type: string.",
+              "type": "string"
+            },
+            {
+              "description": "Type: null.",
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum accepted TSIG algorithm name; lowers the default sha256 floor for legacy peers (e.g. 'hmac-md5'). Unset keeps the default floor; unknown names warn and fall back instead of disabling it.",
+          "title": "Min Algorithm"
         },
         "mode": {
           "default": "optional",
@@ -19970,7 +19985,7 @@
             "tsig": {
               "additionalProperties": false,
               "default": null,
-              "description": "Brief: server.features.tsig downstream QUERY TSIG controls.\n\nInputs:\n  - enabled/mode/keys/key_sources/max_fudge_seconds/allow_clients/listeners.\n\nOutputs:\n  - TsigFeatureConfig model.",
+              "description": "Brief: server.features.tsig downstream QUERY TSIG controls.\n\nInputs:\n  - enabled/mode/min_algorithm/keys/key_sources/max_fudge_seconds/\n    allow_clients/listeners.\n\nOutputs:\n  - TsigFeatureConfig model.",
               "properties": {
                 "allow_clients": {
                   "description": "Type: array.",
@@ -20243,6 +20258,21 @@
                   "minimum": 0,
                   "title": "Max Fudge Seconds",
                   "type": "integer"
+                },
+                "min_algorithm": {
+                  "anyOf": [
+                    {
+                      "description": "Type: string.",
+                      "type": "string"
+                    },
+                    {
+                      "description": "Type: null.",
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Minimum accepted TSIG algorithm name; lowers the default sha256 floor for legacy peers (e.g. 'hmac-md5'). Unset keeps the default floor; unknown names warn and fall back instead of disabling it.",
+                  "title": "Min Algorithm"
                 },
                 "mode": {
                   "default": "optional",
@@ -22173,7 +22203,7 @@
           "properties": {
             "allow_private_destinations": {
               "default": true,
-              "description": "Type: boolean. Default: true.",
+              "description": "SECURITY: the default (true) preserves split-horizon recursion, but malicious referral glue can then steer the resolver at internal hosts. For public recursive deployments set false to skip non-global glue; destination_allowlist lists private exceptions. Default: true.",
               "title": "Allow Private Destinations",
               "type": "boolean"
             },
@@ -22194,7 +22224,7 @@
               "title": "Comment"
             },
             "destination_allowlist": {
-              "description": "Type: array.",
+              "description": "IP/CIDR exceptions allowed as recursive next-hop glue when allow_private_destinations is false.",
               "items": {
                 "description": "Type: string.",
                 "type": "string"
@@ -22919,7 +22949,7 @@
     "vars": {
       "additionalProperties": true,
       "default": null,
-      "description": "Optional mapping of variable names to arbitrary values. These are expanded before validation and removed from the runtime config.",
+      "description": "Optional mapping of variable names to arbitrary values. These are expanded before validation and removed from the runtime config. ALL_CAPS keys participate in ${VAR} interpolation. Values may be secrets consumer refs ({id|backend, key} or {secret: {id|backend, key}}) resolved from secrets.backends before expansion.",
       "patternProperties": {
         "^[A-Za-z_][A-Za-z0-9_]*$": {}
       },

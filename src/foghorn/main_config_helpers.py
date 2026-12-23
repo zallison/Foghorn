@@ -4,6 +4,7 @@ import argparse
 import ipaddress
 import logging
 import re
+from typing import TYPE_CHECKING
 
 from foghorn.utils.register_caches import apply_decorated_cache_overrides
 
@@ -13,6 +14,9 @@ from .config.config_parser import (
 )
 from .servers.overload_response import normalize_overload_response
 from .servers.runtime_state import RuntimeState
+
+if TYPE_CHECKING:
+    from .runtime_config import UpstreamHealthConfig
 
 
 class BackendUnavailableError(RuntimeError):
@@ -125,7 +129,7 @@ def _build_main_arg_parser() -> argparse.ArgumentParser:
 
     Actions:
       - serve, init, status, config (validate|show), service (install|uninstall),
-        reload.
+        reload, token.
 
     Config path forms (all equivalent):
       - foghorn status foo.yaml
@@ -208,6 +212,13 @@ def _build_main_arg_parser() -> argparse.ArgumentParser:
         "reload", parents=[parent_parser], help="Reload configuration via signal"
     )
     _add_config_path_arguments(reload_parser)
+
+    token_parser = subparsers.add_parser(
+        "token",
+        parents=[parent_parser],
+        help="Print the auto-generated admin token of the running server",
+    )
+    _add_config_path_arguments(token_parser)
 
     # config validate|show:
     # - `-c/--config` on parent and leaf (SUPPRESS defaults so values stick)
@@ -790,14 +801,14 @@ def _get_min_cache_ttl(cache_plugin: object | None) -> int:
 def _parse_upstream_selection_cfg(
     *,
     cfg: dict,
-) -> tuple[dict, str, object, int]:
+) -> tuple[dict, str, UpstreamHealthConfig, int]:
     """Brief: Parse upstream strategy and concurrency controls.
 
     Inputs:
       - cfg: Parsed root configuration mapping.
 
     Outputs:
-      - tuple[dict, str, object, int]:
+      - tuple[dict, str, UpstreamHealthConfig, int]:
         (upstream_cfg, strategy, health_config, max_concurrent).
 
     Raises:
