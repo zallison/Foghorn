@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 ### Added
+- Shared `foghorn.plugins.sql_reconnect` helpers for MySQL/MariaDB and PostgreSQL connection-loss detection and bounded reconnect/retry (rate-limited outage warnings); SQLite backends gain bounded lock-contention retries (no reconnect). Wired through cache TTL, query-log, and stats SQL stores so transient DB outages no longer drop writes permanently.
+- Owner-only admin token handoff file (`foghorn.utils.token_handoff`): auto-generated `server.http.auth.token` written mode 0600 under `/run/user/<uid>/` (or `FOGHORN_TOKEN_FILE` / `/tmp` fallback), removed on shutdown; `foghorn token` CLI prints the token only when the invoking uid owns the file.
+- TSIG `server.features.tsig.min_algorithm` (default floor remains HMAC-SHA256 when unset): reject weaker algorithms below the configured floor; require-mode TSIG aborts startup when zero keys resolve.
 - Shared `foghorn.utils.type_coercion` helpers (`as_list` / `as_int` / `as_float`) for best-effort parsing of raw untyped configuration values across caches, limits, and plugins.
 - Makefile TLS helpers: `SAN_EXTRA` subjectAltName entries and `KEY_PREFIX` for generated server key/cert basenames; CSR signing copies X.509 extensions.
 - Query-log server stamping: the sqlite, mysql/mariadb and postgres backends each gain a `server_id` column stamped on every inserted row — configured per backend via `logging.backends[].config.server_id`, defaulting to `socket.gethostname()` — existing databases are migrated offline via the per-backend scripts (`scripts/migrate_query_log_client_host.py` for sqlite, `scripts/migrate_query_log_postgresql.py` for postgres, `scripts/migrate_query_log_mysql.py` for mysql/mariadb; all idempotent, `--dry-run` supported) and fail closed at startup with a clear error naming the missing columns until migrated, query-log CSV/JSONL exports gain the `server_id` field/column, and `server_id` joins the group-by allowlist of `/api/v1/query_log/aggregate`, so admins can see which front-end instance answered each query and chart the server share.
@@ -69,6 +72,11 @@ All notable changes to this project will be documented in this file.
 - Plugin hook priorities accept bare `int` or `{priority: int}` mapping nodes.
 
 ### Changed
+- Query-log SQL safety caps filter string length (255) and status `IN` list size (64); drops unsafe unescaped subdomain matching patterns.
+- Secrets backends fail closed on explicitly configured secret file paths that are missing, unreadable, or escape `server.data_root`; private-key permission failures are fatal where required.
+- DoH and threaded DNS listeners bound in-flight concurrency and shed with HTTP 503 / drop under saturation; TCP/DoT framed reads use exact-length recv; UDP/EDNS path hardening for oversized or malformed payloads.
+- Recursive resolver documents and tightens private-destination / referral-glue handling for safer public-recursive deployments (`allow_private_destinations`, destination allowlists).
+- Makefile gains `ssl-client-cert` / `ssl-client-cert-pem` clientAuth certificate targets; formatter line length set to 100 (`ruff`/`black`/`isort`/`pycodestyle` via `pyproject.toml` and `setup.cfg`).
 - Secrets catalog type `credentials` (aliases `credential`/`creds`/`userpass`/`basic_auth`/`login`) holds username+password pairs. String secrets are resolved only via top-level `vars` secret refs (optional `field:`/`attr:` for username vs password) then expanded with `${VAR}` into logging/server/plugins — no embedded secret-ref mappings under those sections.
 - Secrets `module: json` renamed to `module: catalog` (`CatalogSecrets`); still accepts JSON/JSONL/JSONC and now YAML (`.yaml`/`.yml`, `format: yaml|yml`). Aliases: `catalog`, `catalog_files`, `json`, `json_files`, `yaml`, `yaml_files`. Example: `example_configs/secrets_catalog.yaml`.
 - RateLimit admin page: the raw Config table is dropped as a near-duplicate of Settings; the config-only knobs (`active_window_max_keys`, `deny_delay`, deny-log settings, deny-response IP overrides, `ttl`, `profile`, `targets`, `psl_strict`, `use_effective_target_ip`, `pre_priority`) now render as labeled Settings rows.
@@ -117,6 +125,8 @@ All notable changes to this project will be documented in this file.
 - FileDownloader admin UI: `get_admin_ui_descriptor()` (kind `file_downloader`, order 90) makes the plugin appear in `GET /api/v1/plugins/ui` and admin plugin pages; enriched `get_http_snapshot()` adds a `lists` table (per-URL local file, size, mtime, status ok/stale/missing/failing) and `downloader` state (download path, URL/file counts, refresh interval, last run, HEAD-check policy).
 
 ### Fixed
+- TSIG response re-sign failures that are expected to succeed now warn instead of failing silently.
+- Config-supplied path containment notes clarify that `server.data_root` must be set for safe_paths enforcement (legacy unconstrained mode when unset).
 - MySqlStatsStore (MySQL/MariaDB): write batches and single writes retry on concurrent-update / deadlock / lock-wait errors (errno 1020/1205/1213 plus driver-message matching) with a rollback before each attempt; the reserved-word `key` column is backtick-quoted in counts DDL and queries; the dense-aggregate percentile sample fetch runs on its own cursor so re-executing mid-iteration no longer silently truncates buckets to zero. Docker-marked regression suite `tests/stats/test_mysql_mariadb_backend_docker.py` guards real-server SQL syntax.
 - UnifiHosts/DynamicHostsPlugin: PTR answers no longer blocked by forward targets.domains filters (in-addr.arpa / ip6.arpa owners never match suffixes like dhcp.example); reverse maps were already built.
 - Outbound HTTP/DNS from plugins keeps plugin-first resolution after setup (ZoneRecords/EtcHosts/etc. before system resolv) so reload loops can resolve endpoint hostnames like lemur.zaa without relying on container /etc/hosts; recursion-safe and uninstalled on shutdown.
@@ -157,6 +167,11 @@ All notable changes to this project will be documented in this file.
 - Documented DockerHosts multi-endpoint client-failure continue behavior in `docs/plugins/resolve/docker_hosts.md`.
 
 ### Tests
+- SQL reconnect/lock-retry coverage for MySQL/MariaDB, PostgreSQL, and SQLite cache/query-log/stats backends (including docker-marked MySQL reconnect).
+- Token handoff owner-gate and path resolution tests; conftest isolates `FOGHORN_TOKEN_FILE` per test.
+- TSIG `min_algorithm` and require-mode zero-keys startup tests.
+- Transport saturation/framing/EDNS extras for DoH, TCP, DoT, and UDP; recursive private-glue tests.
+- Secrets file fail-closed extras; query-log SQL WHERE filter limit tests.
 - JsonSecrets coverage (`tests/plugins/secrets/test_json_secrets*.py`): JSON/JSONL/JSONC loading, scoped lookups, data_root containment, safe logging, empty-value rejection, and put/scoped registration.
 - Secrets core coverage (`tests/secrets/test_secrets_core.py`): registry aliases, file vs inline backends (path-only vs embedded), cross-mode field rejection, multi-backend router ambiguity, TSIG `key_sources type: secrets`, token/TLS helpers, DNSSEC keys_dir index and put.
 - Secrets backend unit extras: file/inline `type` normalization, MySQL legacy `kind` schema guards, router list-all TSIG sources, registry discovery edge cases (`tests/plugins/secrets/`), and web auth secret-ref helpers (`tests/server/test_http_helpers_extra.py`).
