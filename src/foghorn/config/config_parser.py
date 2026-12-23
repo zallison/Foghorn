@@ -30,6 +30,7 @@ import yaml
 from ..plugins.cache.registry import load_cache_plugin
 from ..plugins.resolve.base import BasePlugin
 from ..plugins.resolve.registry import discover_plugins, get_plugin_class
+from ..utils.type_coercion import as_bool
 from .config_schema import validate_config
 from .plugin_profiles import resolve_plugin_profile
 
@@ -194,32 +195,6 @@ def parse_config_variables(
     return merged
 
 
-def _coerce_bool_flag(value: object, *, default: bool) -> bool:
-    """Brief: Coerce a config value to bool with string-aware parsing.
-
-    Inputs:
-      - value: Candidate boolean-like value.
-      - default: Fallback boolean used when value is None or unrecognized.
-
-    Outputs:
-      - bool: Parsed boolean value.
-    """
-
-    if value is None:
-        return bool(default)
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        text = value.strip().lower()
-        if text in {"1", "true", "yes", "on"}:
-            return True
-        if text in {"0", "false", "no", "off"}:
-            return False
-    return bool(default)
-
-
 def _resolve_abort_on_fail_flag(container: dict[str, Any], *, default: bool) -> bool:
     """Brief: Resolve abort behavior from a config mapping.
 
@@ -236,9 +211,9 @@ def _resolve_abort_on_fail_flag(container: dict[str, Any], *, default: bool) -> 
     """
 
     if "abort_on_fail" in container:
-        return _coerce_bool_flag(container.get("abort_on_fail"), default=default)
+        return as_bool(container.get("abort_on_fail"), default=default)
     if "abort_on_failure" in container:
-        return _coerce_bool_flag(container.get("abort_on_failure"), default=default)
+        return as_bool(container.get("abort_on_failure"), default=default)
     return bool(default)
 
 

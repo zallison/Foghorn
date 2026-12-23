@@ -1479,6 +1479,38 @@ class BaseStatsStore:
         }
 
     @staticmethod
+    def _normalize_retention_number(
+        raw: object, *, as_int: bool = False
+    ) -> int | float | None:
+        """Brief: Normalize a positive retention number setting.
+
+        Inputs:
+          - raw: Raw configured value; None means the setting is unset.
+          - as_int: When True coerce to int, otherwise coerce to float.
+
+        Outputs:
+          - int | float | None: The positive value when valid; None when
+            unset, non-numeric, non-finite, or not greater than zero.
+        """
+
+        if raw is None:
+            return None
+
+        try:
+            if as_int:
+                value = int(raw)  # type: ignore[call-overload]
+            else:
+                value = float(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+
+        if value <= 0:
+            return None
+        if not as_int and not math.isfinite(value):
+            return None
+        return value
+
+    @staticmethod
     def _normalize_retention_max_records(raw: object) -> int | None:
         """Brief: Normalize a max-records retention setting.
 
@@ -1489,17 +1521,8 @@ class BaseStatsStore:
           - int | None: Positive integer max-records limit when valid, else None.
         """
 
-        if raw is None:
-            return None
-
-        try:
-            value = int(raw)  # type: ignore[call-overload]
-        except (TypeError, ValueError):
-            return None
-
-        if value <= 0:
-            return None
-        return value
+        parsed = BaseStatsStore._normalize_retention_number(raw, as_int=True)
+        return int(parsed) if parsed is not None else None
 
     @staticmethod
     def _normalize_retention_prune_cadence_defaults(
@@ -1550,17 +1573,8 @@ class BaseStatsStore:
           - float | None: Positive finite days value when valid, else None.
         """
 
-        if raw is None:
-            return None
-
-        try:
-            value = float(raw)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return None
-
-        if not math.isfinite(value) or value <= 0.0:
-            return None
-        return value
+        parsed = BaseStatsStore._normalize_retention_number(raw)
+        return float(parsed) if parsed is not None else None
 
     @staticmethod
     def _normalize_retention_max_bytes(raw: object) -> int | None:
@@ -1573,17 +1587,8 @@ class BaseStatsStore:
           - int | None: Positive integer byte limit when valid, else None.
         """
 
-        if raw is None:
-            return None
-
-        try:
-            value = int(raw)  # type: ignore[call-overload]
-        except (TypeError, ValueError):
-            return None
-
-        if value <= 0:
-            return None
-        return value
+        parsed = BaseStatsStore._normalize_retention_number(raw, as_int=True)
+        return int(parsed) if parsed is not None else None
 
     @staticmethod
     def _normalize_retention_prune_interval_seconds(raw: object) -> float | None:
@@ -1596,17 +1601,8 @@ class BaseStatsStore:
           - float | None: Positive finite seconds value when valid, else None.
         """
 
-        if raw is None:
-            return None
-
-        try:
-            value = float(raw)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return None
-
-        if not math.isfinite(value) or value <= 0.0:
-            return None
-        return value
+        parsed = BaseStatsStore._normalize_retention_number(raw)
+        return float(parsed) if parsed is not None else None
 
     DEFAULT_RETENTION_PRUNE_EVERY_N_INSERTS = 256
 
@@ -1621,17 +1617,8 @@ class BaseStatsStore:
           - int | None: Positive integer cadence when valid, else None.
         """
 
-        if raw is None:
-            return None
-
-        try:
-            value = int(raw)  # type: ignore[call-overload]
-        except (TypeError, ValueError):
-            return None
-
-        if value <= 0:
-            return None
-        return value
+        parsed = BaseStatsStore._normalize_retention_number(raw, as_int=True)
+        return int(parsed) if parsed is not None else None
 
     def _should_run_query_log_retention_prune(
         self,

@@ -242,7 +242,7 @@ def test_overload_response_short_header_returns() -> None:
         reader.feed_data(b"\x00")
         reader.feed_eof()
         writer = _FakeWriter()
-        await tcp_server_mod._send_connection_overload_response(
+        await tcp_server_mod.send_connection_overload_response(
             reader, writer, overload_response="refused", idle_timeout=1.0
         )
         assert writer.closed is False
@@ -265,7 +265,7 @@ def test_overload_response_zero_length_frame_returns() -> None:
         reader.feed_data(b"\x00\x00")
         reader.feed_eof()
         writer = _FakeWriter()
-        await tcp_server_mod._send_connection_overload_response(
+        await tcp_server_mod.send_connection_overload_response(
             reader, writer, overload_response="refused", idle_timeout=1.0
         )
         assert writer.closed is False
@@ -288,7 +288,7 @@ def test_overload_response_short_query_returns() -> None:
         reader.feed_data(b"\x00\x0a" + b"abc")
         reader.feed_eof()
         writer = _FakeWriter()
-        await tcp_server_mod._send_connection_overload_response(
+        await tcp_server_mod.send_connection_overload_response(
             reader, writer, overload_response="refused", idle_timeout=1.0
         )
         assert writer.closed is False
@@ -312,7 +312,7 @@ def test_overload_response_read_failure_returns() -> None:
 
     async def _run() -> None:
         writer = _FakeWriter()
-        await tcp_server_mod._send_connection_overload_response(
+        await tcp_server_mod.send_connection_overload_response(
             _BoomReader(),  # type: ignore[arg-type]
             writer,
             overload_response="refused",

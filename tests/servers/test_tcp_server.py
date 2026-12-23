@@ -201,7 +201,7 @@ def test_send_connection_overload_response_refused_policy() -> None:
 
         writer = _OverloadWriter()
 
-        await tcp_server_mod._send_connection_overload_response(
+        await tcp_server_mod.send_connection_overload_response(
             reader,
             writer,
             overload_response="refused",
@@ -239,7 +239,7 @@ def test_send_connection_overload_response_drop_policy_sends_nothing() -> None:
 
         writer = _OverloadWriter()
 
-        await tcp_server_mod._send_connection_overload_response(
+        await tcp_server_mod.send_connection_overload_response(
             reader,
             writer,
             overload_response="drop",

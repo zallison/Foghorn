@@ -19,6 +19,7 @@ import types
 import pytest
 
 from foghorn.servers.transports import dot
+from foghorn.utils import cert_utils
 
 
 class _ProbeRawSocket:
@@ -236,7 +237,7 @@ def test_decode_cert_subject_from_file_decoder_variants(monkeypatch):
         types.SimpleNamespace(_test_decode_cert=None),
         raising=False,
     )
-    assert dot._decode_cert_subject_from_file("/tmp/cert.pem") is None
+    assert cert_utils._decode_cert_subject_from_file("/tmp/cert.pem") is None
 
     monkeypatch.setattr(
         dot.ssl,
@@ -244,7 +245,7 @@ def test_decode_cert_subject_from_file_decoder_variants(monkeypatch):
         types.SimpleNamespace(_test_decode_cert=lambda _: []),
         raising=False,
     )
-    assert dot._decode_cert_subject_from_file("/tmp/cert.pem") is None
+    assert cert_utils._decode_cert_subject_from_file("/tmp/cert.pem") is None
 
     monkeypatch.setattr(
         dot.ssl,
@@ -254,7 +255,7 @@ def test_decode_cert_subject_from_file_decoder_variants(monkeypatch):
         ),
         raising=False,
     )
-    assert dot._decode_cert_subject_from_file("/tmp/cert.pem") == "CN=decoded.example"
+    assert cert_utils._decode_cert_subject_from_file("/tmp/cert.pem") == "CN=decoded.example"
 
     def _raise_decode_error(_):
         raise RuntimeError("decode failed")
@@ -265,7 +266,7 @@ def test_decode_cert_subject_from_file_decoder_variants(monkeypatch):
         types.SimpleNamespace(_test_decode_cert=_raise_decode_error),
         raising=False,
     )
-    assert dot._decode_cert_subject_from_file("/tmp/cert.pem") is None
+    assert cert_utils._decode_cert_subject_from_file("/tmp/cert.pem") is None
 
 
 def test_decode_cert_subject_from_der_success_removes_temp_file(monkeypatch):
@@ -277,8 +278,8 @@ def test_decode_cert_subject_from_der_success_removes_temp_file(monkeypatch):
         real_remove(path)
 
     monkeypatch.setattr(dot.ssl, "DER_cert_to_PEM_cert", lambda _: "PEM DATA")
-    monkeypatch.setattr(dot, "_decode_cert_subject_from_file", lambda _: "CN=from-der")
-    monkeypatch.setattr(dot.os, "remove", _track_remove)
+    monkeypatch.setattr(cert_utils, "_decode_cert_subject_from_file", lambda _: "CN=from-der")
+    monkeypatch.setattr(cert_utils.os, "remove", _track_remove)
 
     assert dot._decode_cert_subject_from_der(b"\x30\x82") == "CN=from-der"
     assert len(removed_paths) == 1
@@ -295,9 +296,9 @@ def test_decode_cert_subject_from_der_returns_none_on_error(monkeypatch):
 
 def test_decode_cert_subject_from_der_ignores_remove_oserror(monkeypatch):
     monkeypatch.setattr(dot.ssl, "DER_cert_to_PEM_cert", lambda _: "PEM DATA")
-    monkeypatch.setattr(dot, "_decode_cert_subject_from_file", lambda _: "CN=from-der")
+    monkeypatch.setattr(cert_utils, "_decode_cert_subject_from_file", lambda _: "CN=from-der")
     monkeypatch.setattr(
-        dot.os, "remove", lambda _path: (_ for _ in ()).throw(OSError("busy"))
+        cert_utils.os, "remove", lambda _path: (_ for _ in ()).throw(OSError("busy"))
     )
 
     assert dot._decode_cert_subject_from_der(b"\x30\x82") == "CN=from-der"
@@ -410,40 +411,40 @@ def test_probe_remote_cert_subject_ignores_close_errors(monkeypatch):
     assert dot._probe_remote_cert_subject("127.0.0.1", 853) is None
 
 
-def test_describe_local_cert_file_variants(tmp_path, monkeypatch):
-    assert dot._describe_local_cert_file(None) == "not configured"
+def test_describe_cert_file_variants(tmp_path, monkeypatch):
+    assert dot._describe_cert_file(None) == "not configured"
 
     missing_path = tmp_path / "missing-cert.pem"
-    assert "(missing)" in dot._describe_local_cert_file(str(missing_path))
+    assert "(missing)" in dot._describe_cert_file(str(missing_path))
 
     cert_dir = tmp_path / "cert-dir"
     cert_dir.mkdir()
-    assert "(not a regular file)" in dot._describe_local_cert_file(str(cert_dir))
+    assert "(not a regular file)" in dot._describe_cert_file(str(cert_dir))
 
     cert_file = tmp_path / "cert.pem"
     cert_file.write_text("dummy")
     monkeypatch.setattr(
-        dot, "_decode_cert_subject_from_file", lambda _: "CN=local-cert"
+        cert_utils, "_decode_cert_subject_from_file", lambda _: "CN=local-cert"
     )
-    assert "Subject: CN=local-cert" in dot._describe_local_cert_file(str(cert_file))
+    assert "Subject: CN=local-cert" in dot._describe_cert_file(str(cert_file))
 
-    monkeypatch.setattr(dot, "_decode_cert_subject_from_file", lambda _: None)
-    assert "Subject: unavailable" in dot._describe_local_cert_file(str(cert_file))
+    monkeypatch.setattr(cert_utils, "_decode_cert_subject_from_file", lambda _: None)
+    assert "Subject: unavailable" in dot._describe_cert_file(str(cert_file))
 
 
-def test_describe_local_key_file_variants(tmp_path):
-    assert dot._describe_local_key_file(None) == "not configured"
+def test_describe_key_file_variants(tmp_path):
+    assert dot._describe_key_file(None) == "not configured"
 
     missing_path = tmp_path / "missing-key.pem"
-    assert "(missing)" in dot._describe_local_key_file(str(missing_path))
+    assert "(missing)" in dot._describe_key_file(str(missing_path))
 
     key_dir = tmp_path / "key-dir"
     key_dir.mkdir()
-    assert "(not a regular file)" in dot._describe_local_key_file(str(key_dir))
+    assert "(not a regular file)" in dot._describe_key_file(str(key_dir))
 
     key_file = tmp_path / "key.pem"
     key_file.write_text("dummy")
-    assert dot._describe_local_key_file(str(key_file)) == f"path={str(key_file)!r}"
+    assert dot._describe_key_file(str(key_file)) == f"path={str(key_file)!r}"
 
 
 def test_describe_ca_source_variants():
@@ -552,10 +553,10 @@ def test_warn_ssl_error_details_logs_once_per_exception(monkeypatch):
         lambda *_args, **_kwargs: "CN=remote-cert",
     )
     monkeypatch.setattr(
-        dot, "_describe_local_cert_file", lambda *_args, **_kwargs: "cert"
+        dot, "_describe_cert_file", lambda *_args, **_kwargs: "cert"
     )
     monkeypatch.setattr(
-        dot, "_describe_local_key_file", lambda *_args, **_kwargs: "key"
+        dot, "_describe_key_file", lambda *_args, **_kwargs: "key"
     )
     monkeypatch.setattr(
         dot, "_describe_ca_source", lambda *_args, **_kwargs: "ca-source"

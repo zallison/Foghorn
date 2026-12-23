@@ -49,7 +49,7 @@ from .config.config_parser import (
 )
 from .plugins.setup import install_plugin_dns_runtime, run_setup_plugins
 from .utils.exception_logging import warn_suppressed_exception
-from .utils.type_coercion import as_int
+from .utils.type_coercion import as_bool, as_int
 
 logger = logging.getLogger("foghorn.runtime_config")
 
@@ -333,21 +333,6 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
     features_obj = cfg.get("features")
     features = features_obj if isinstance(features_obj, dict) else {}
 
-    def _to_bool(value: object, default: bool = False) -> bool:
-        if value is None:
-            return bool(default)
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, (int, float)):
-            return bool(value)
-        if isinstance(value, str):
-            text = value.strip().lower()
-            if text in {"1", "true", "yes", "on"}:
-                return True
-            if text in {"0", "false", "no", "off"}:
-                return False
-        return bool(default)
-
     def _to_int(
         value: object,
         default: int,
@@ -360,9 +345,9 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
             parsed = int(default)
         return max(int(minimum), min(int(maximum), int(parsed)))
 
-    enable_ede = _to_bool(features.get("enable_ede"), False)
-    forward_local = _to_bool(features.get("forward_local"), False)
-    refuse_any = _to_bool(features.get("refuse_any"), False)
+    enable_ede = as_bool(features.get("enable_ede"), False)
+    forward_local = as_bool(features.get("forward_local"), False)
+    refuse_any = as_bool(features.get("refuse_any"), False)
 
     ecs_obj = features.get("ecs")
     ecs_cfg = ecs_obj if isinstance(ecs_obj, dict) else {}
@@ -413,7 +398,7 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
 
     cookies_obj = features.get("cookies")
     cookies_cfg = cookies_obj if isinstance(cookies_obj, dict) else {}
-    cookies_enabled = _to_bool(cookies_cfg.get("enabled"), True)
+    cookies_enabled = as_bool(cookies_cfg.get("enabled"), True)
     mode_raw = str(cookies_cfg.get("mode", "learn") or "learn").strip().lower()
     if mode_raw in {"require", "require-udp", "require_udp", "udp"}:
         cookies_mode = "require_udp"
@@ -437,7 +422,7 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
 
     tsig_obj = features.get("tsig")
     tsig_cfg = tsig_obj if isinstance(tsig_obj, dict) else {}
-    tsig_enabled = _to_bool(tsig_cfg.get("enabled"), False)
+    tsig_enabled = as_bool(tsig_cfg.get("enabled"), False)
     tsig_mode_raw = str(tsig_cfg.get("mode", "optional") or "optional").strip().lower()
     if tsig_mode_raw in {"require", "required", "mandatory"}:
         tsig_mode = "require"
@@ -526,9 +511,9 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
         "tsig_min_algorithm": tsig_min_algorithm,
         "tsig_allow_clients": list(tsig_allow_clients),
         "tsig_listeners": list(tsig_listeners),
-        "ecs_enabled": _to_bool(ecs_cfg.get("enabled"), False),
-        "ecs_forward_inbound": _to_bool(ecs_cfg.get("forward_inbound"), False),
-        "ecs_synthesize_from_client_ip": _to_bool(
+        "ecs_enabled": as_bool(ecs_cfg.get("enabled"), False),
+        "ecs_forward_inbound": as_bool(ecs_cfg.get("forward_inbound"), False),
+        "ecs_synthesize_from_client_ip": as_bool(
             ecs_cfg.get("synthesize_from_client_ip"),
             False,
         ),
@@ -558,7 +543,7 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
         ),
         "ecs_trusted_listeners": trusted_listeners,
         "ecs_trusted_client_cidrs": trusted_client_cidrs,
-        "ecs_use_for_plugin_targeting": _to_bool(
+        "ecs_use_for_plugin_targeting": as_bool(
             ecs_cfg.get("use_for_plugin_targeting"),
             False,
         ),

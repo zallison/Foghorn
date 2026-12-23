@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from foghorn.servers.webserver import logging_utils as lu
+from foghorn.utils import cert_utils
 
 
 def test_suppress2xx_filter_keeps_record_when_args_are_empty_sequence() -> None:
@@ -100,15 +101,15 @@ def test_infer_ssl_error_hints_cert_mismatch_without_hostname_and_default() -> N
 
 
 def test_format_subject_handles_invalid_and_valid_shapes() -> None:
-    assert lu._format_subject(None) is None
-    assert lu._format_subject(["bad", ("not", "rdn-shape")]) is None
+    assert cert_utils._format_subject(None) is None
+    assert cert_utils._format_subject(["bad", ("not", "rdn-shape")]) is None
 
     subject = (
         (("CN", "example.com"), ("O", "Acme")),
         ("skip-this-rdn",),
         (("OU", "DNS"),),
     )
-    assert lu._format_subject(subject) == "CN=example.com, O=Acme, OU=DNS"
+    assert cert_utils._format_subject(subject) == "CN=example.com, O=Acme, OU=DNS"
 
 
 def test_decode_cert_subject_from_file_handles_decoder_variants(
@@ -121,7 +122,7 @@ def test_decode_cert_subject_from_file_handles_decoder_variants(
     monkeypatch.setattr(
         lu.ssl, "_ssl", SimpleNamespace(_test_decode_cert=123), raising=False
     )
-    assert lu._decode_cert_subject_from_file(str(cert_path)) is None
+    assert cert_utils._decode_cert_subject_from_file(str(cert_path)) is None
 
     monkeypatch.setattr(
         lu.ssl,
@@ -129,7 +130,7 @@ def test_decode_cert_subject_from_file_handles_decoder_variants(
         SimpleNamespace(_test_decode_cert=lambda _p: ["not-a-dict"]),
         raising=False,
     )
-    assert lu._decode_cert_subject_from_file(str(cert_path)) is None
+    assert cert_utils._decode_cert_subject_from_file(str(cert_path)) is None
 
     monkeypatch.setattr(
         lu.ssl,
@@ -139,7 +140,7 @@ def test_decode_cert_subject_from_file_handles_decoder_variants(
         ),
         raising=False,
     )
-    assert lu._decode_cert_subject_from_file(str(cert_path)) == "CN=example.com"
+    assert cert_utils._decode_cert_subject_from_file(str(cert_path)) == "CN=example.com"
 
     def _raise_decode(_path: str):
         raise ValueError("decode failure")
@@ -150,7 +151,7 @@ def test_decode_cert_subject_from_file_handles_decoder_variants(
         SimpleNamespace(_test_decode_cert=_raise_decode),
         raising=False,
     )
-    assert lu._decode_cert_subject_from_file(str(cert_path)) is None
+    assert cert_utils._decode_cert_subject_from_file(str(cert_path)) is None
 
 
 def test_decode_cert_subject_from_der_returns_none_when_conversion_fails(
@@ -160,7 +161,7 @@ def test_decode_cert_subject_from_der_returns_none_when_conversion_fails(
         raise ValueError("bad der")
 
     monkeypatch.setattr(lu.ssl, "DER_cert_to_PEM_cert", _raise_der_decode)
-    assert lu._decode_cert_subject_from_der(b"\x00\x01") is None
+    assert cert_utils._decode_cert_subject_from_der(b"\x00\x01") is None
 
 
 def test_decode_cert_subject_from_der_cleans_up_on_success_and_remove_oserror(
@@ -168,7 +169,7 @@ def test_decode_cert_subject_from_der_cleans_up_on_success_and_remove_oserror(
 ) -> None:
     monkeypatch.setattr(lu.ssl, "DER_cert_to_PEM_cert", lambda _der: "PEM DATA")
     monkeypatch.setattr(
-        lu, "_decode_cert_subject_from_file", lambda _path: "CN=from-der"
+        cert_utils, "_decode_cert_subject_from_file", lambda _path: "CN=from-der"
     )
 
     original_remove = os.remove
@@ -179,8 +180,8 @@ def test_decode_cert_subject_from_der_cleans_up_on_success_and_remove_oserror(
         original_remove(path)
         raise OSError("cleanup warning")
 
-    monkeypatch.setattr(lu.os, "remove", _remove_then_raise)
-    assert lu._decode_cert_subject_from_der(b"\x30\x82") == "CN=from-der"
+    monkeypatch.setattr(cert_utils.os, "remove", _remove_then_raise)
+    assert cert_utils._decode_cert_subject_from_der(b"\x30\x82") == "CN=from-der"
     assert removed_paths
     assert not Path(removed_paths[0]).exists()
 
@@ -193,7 +194,7 @@ def test_decode_cert_subject_from_der_cleans_up_on_decode_exception(
     def _raise_subject_decode(_path: str) -> str:
         raise RuntimeError("decode subject failed")
 
-    monkeypatch.setattr(lu, "_decode_cert_subject_from_file", _raise_subject_decode)
+    monkeypatch.setattr(cert_utils, "_decode_cert_subject_from_file", _raise_subject_decode)
     removed_paths: list[str] = []
 
     original_remove = os.remove
@@ -202,8 +203,8 @@ def test_decode_cert_subject_from_der_cleans_up_on_decode_exception(
         removed_paths.append(path)
         original_remove(path)
 
-    monkeypatch.setattr(lu.os, "remove", _record_remove)
-    assert lu._decode_cert_subject_from_der(b"\x30\x82") is None
+    monkeypatch.setattr(cert_utils.os, "remove", _record_remove)
+    assert cert_utils._decode_cert_subject_from_der(b"\x30\x82") is None
     assert removed_paths
 
 
@@ -220,10 +221,10 @@ def test_describe_cert_file_variants(monkeypatch, tmp_path: Path) -> None:
     cert_file = tmp_path / "cert.pem"
     cert_file.write_text("data", encoding="utf-8")
 
-    monkeypatch.setattr(lu, "_decode_cert_subject_from_file", lambda _path: "CN=cert")
+    monkeypatch.setattr(cert_utils, "_decode_cert_subject_from_file", lambda _path: "CN=cert")
     assert "Subject: CN=cert" in lu._describe_cert_file(str(cert_file))
 
-    monkeypatch.setattr(lu, "_decode_cert_subject_from_file", lambda _path: None)
+    monkeypatch.setattr(cert_utils, "_decode_cert_subject_from_file", lambda _path: None)
     assert "Subject: unavailable" in lu._describe_cert_file(str(cert_file))
 
 

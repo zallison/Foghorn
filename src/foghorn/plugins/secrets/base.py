@@ -111,6 +111,34 @@ def nonsecret_entry_meta(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def list_catalog_records(
+    records: dict[str, SecretRecord],
+    get: Callable[[str], SecretRecord | None],
+    type: str | None = None,
+) -> list[SecretRecord]:
+    """Brief: List catalog records sorted by id, optionally filtered by type.
+
+    Inputs:
+      - records: Backend record catalog keyed by secret id.
+      - get: Callable returning the materialized record for an id (or None).
+      - type: Optional type filter (tls/tsig/token/credentials/dnssec/gnupg).
+
+    Outputs:
+      - list[SecretRecord]: Matching records sorted by secret id.
+    """
+
+    type_n = str(type).strip().lower() if type else None
+    out: list[SecretRecord] = []
+    for sid in sorted(records.keys()):
+        rec = get(sid)
+        if rec is None:
+            continue
+        if type_n and str(rec.type).lower() != type_n:
+            continue
+        out.append(rec)
+    return out
+
+
 def secret_aliases(*aliases: str) -> Callable[[type], type]:
     """Brief: Decorator to set discovery aliases on a SecretsStore subclass.
 

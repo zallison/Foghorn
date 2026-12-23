@@ -83,3 +83,29 @@ def as_int(value: object) -> int | None:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def as_bool(value: object, default: bool = False) -> bool:
+    """Brief: Coerce a config value to bool with string-aware parsing.
+
+    Inputs:
+      - value: Candidate boolean-like value; None falls back to default.
+      - default: Fallback boolean used when value is None or unrecognized.
+
+    Outputs:
+      - bool: Parsed boolean value.
+    """
+
+    if value is None:
+        return bool(default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"1", "true", "yes", "on"}:
+            return True
+        if text in {"0", "false", "no", "off"}:
+            return False
+    return bool(default)

@@ -16,7 +16,14 @@ Outputs:
   - Minimal DNS response wire bytes for SERVFAIL/REFUSED, or None for drop.
 """
 
+import asyncio
+import logging
 from typing import Final
+
+from foghorn.security_limits import MAX_DNS_TCP_MESSAGE_BYTES
+from foghorn.servers.tcp_framed_write import write_framed
+
+logger = logging.getLogger("foghorn.servers.overload_response")
 
 
 OVERLOAD_RESPONSE_SERVFAIL: Final[str] = "servfail"
@@ -107,3 +114,71 @@ def build_overload_dns_response(
     if policy == OVERLOAD_RESPONSE_REFUSED:
         return _build_minimal_dns_overload_header(query_wire, rcode=5)
     return _build_minimal_dns_overload_header(query_wire, rcode=2)
+
+
+async def _read_exact(reader: asyncio.StreamReader, n: int) -> bytes:
+    """
+    Read exactly n bytes from an asyncio StreamReader.
+
+    Inputs:
+      - reader: asyncio.StreamReader
+      - n: Number of bytes to read
+    Outputs:
+      - bytes: Exactly n bytes unless EOF occurs early.
+
+    Example:
+      >>> await _read_exact(reader, 2)
+    """
+    data = b""
+    while len(data) < n:
+        chunk = await reader.read(n - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+async def send_connection_overload_response(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    *,
+    overload_response: str,
+    idle_timeout: float,
+) -> None:
+    """Brief: Attempt to send one framed DNS overload response.
+
+    Inputs:
+      - reader/writer: asyncio stream objects for the rejected connection.
+      - overload_response: Policy ('servfail'|'refused'|'drop').
+      - idle_timeout: Idle timeout used to bound best-effort reads.
+
+    Outputs:
+      - None; writes at most one framed DNS response when policy permits.
+    """
+
+    policy = normalize_overload_response(
+        overload_response, default=OVERLOAD_RESPONSE_DROP
+    )
+    if policy == OVERLOAD_RESPONSE_DROP:
+        return
+
+    timeout = min(1.0, max(0.05, float(idle_timeout or 0.0)))
+    try:
+        hdr = await asyncio.wait_for(_read_exact(reader, 2), timeout=timeout)
+        if len(hdr) != 2:
+            return
+        ln = int.from_bytes(hdr, byteorder="big")
+        if ln <= 0 or ln > int(MAX_DNS_TCP_MESSAGE_BYTES):
+            return
+
+        query = await asyncio.wait_for(_read_exact(reader, ln), timeout=timeout)
+        if len(query) != ln:
+            return
+
+        response = build_overload_dns_response(query, policy)
+        if not response:
+            return
+
+        await write_framed(writer, response, log=logger)
+    except Exception:
+        return

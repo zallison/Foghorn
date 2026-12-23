@@ -19,10 +19,11 @@ import pytest
 
 from foghorn.config import config_parser as cp
 from foghorn.plugins.resolve.base import BasePlugin
+from foghorn.utils.type_coercion import as_bool
 
 
-def test_coerce_bool_flag_value_shapes() -> None:
-    """Brief: _coerce_bool_flag handles None, bool, numeric and string values.
+def test_as_bool_value_shapes() -> None:
+    """Brief: as_bool handles None, bool, numeric and string values.
 
     Inputs:
       - None.
@@ -31,23 +32,23 @@ def test_coerce_bool_flag_value_shapes() -> None:
       - None; asserts coercion results for every supported value shape.
     """
 
-    assert cp._coerce_bool_flag(None, default=True) is True
-    assert cp._coerce_bool_flag(None, default=False) is False
-    assert cp._coerce_bool_flag(True, default=False) is True
-    assert cp._coerce_bool_flag(False, default=True) is False
-    assert cp._coerce_bool_flag(1, default=False) is True
-    assert cp._coerce_bool_flag(0, default=True) is False
-    assert cp._coerce_bool_flag(0.5, default=False) is True
-    assert cp._coerce_bool_flag(0.0, default=True) is False
-    assert cp._coerce_bool_flag("TRUE", default=False) is True
-    assert cp._coerce_bool_flag(" On ", default=False) is True
-    assert cp._coerce_bool_flag("yes", default=False) is True
-    assert cp._coerce_bool_flag("1", default=False) is True
-    assert cp._coerce_bool_flag("Off", default=True) is False
-    assert cp._coerce_bool_flag("no", default=True) is False
-    assert cp._coerce_bool_flag("0", default=True) is False
-    assert cp._coerce_bool_flag("maybe", default=True) is True
-    assert cp._coerce_bool_flag("maybe", default=False) is False
+    assert as_bool(None, default=True) is True
+    assert as_bool(None, default=False) is False
+    assert as_bool(True, default=False) is True
+    assert as_bool(False, default=True) is False
+    assert as_bool(1, default=False) is True
+    assert as_bool(0, default=True) is False
+    assert as_bool(0.5, default=False) is True
+    assert as_bool(0.0, default=True) is False
+    assert as_bool("TRUE", default=False) is True
+    assert as_bool(" On ", default=False) is True
+    assert as_bool("yes", default=False) is True
+    assert as_bool("1", default=False) is True
+    assert as_bool("Off", default=True) is False
+    assert as_bool("no", default=True) is False
+    assert as_bool("0", default=True) is False
+    assert as_bool("maybe", default=True) is True
+    assert as_bool("maybe", default=False) is False
 
 
 def test_resolve_abort_on_fail_flag_precedence() -> None:

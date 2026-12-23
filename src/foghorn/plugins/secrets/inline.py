@@ -21,6 +21,7 @@ from .base import (
     SecretRecord,
     SecretsStore,
     entry_keys_for_log,
+    list_catalog_records,
     nonsecret_entry_meta,
     normalize_secret_type,
     secret_aliases,
@@ -320,16 +321,7 @@ class InlineSecrets(SecretsStore):
           - list[SecretRecord].
         """
 
-        type_n = str(type).strip().lower() if type else None
-        out: list[SecretRecord] = []
-        for sid in sorted(self._records.keys()):
-            rec = self.get(sid)
-            if rec is None:
-                continue
-            if type_n and str(rec.type).lower() != type_n:
-                continue
-            out.append(rec)
-        return out
+        return list_catalog_records(self._records, self.get, type)
 
     def put(self, record: SecretRecord) -> None:
         """Brief: Persist a secret into the in-memory catalog.
