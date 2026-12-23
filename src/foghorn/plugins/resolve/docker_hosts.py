@@ -22,8 +22,10 @@ from foghorn.plugins.resolve.base import (
 )
 from foghorn.plugins.resolve.hosts_common import (
     DynamicHostsPlugin,
+    build_hosts_admin_descriptor,
     discovery_owner,
     dns_names_from_labels,
+    hosts_admin_page_base_title,
     is_valid_dns_hostname,
     is_valid_dns_label,
     normalize_suffix,
@@ -1324,29 +1326,10 @@ class DockerHosts(DynamicHostsPlugin):
           - None (uses the plugin instance name and admin page spec for routing).
 
         Outputs:
-          - dict with keys:
-              * name: Effective plugin instance name.
-              * title: Human-friendly tab title.
-              * order: Integer ordering hint among plugin tabs.
-              * endpoints: Mapping with at least a "snapshot" URL.
-              * layout: Generic section/column description for the frontend.
+          - dict with keys name, title, order, kind, endpoints, layout.
         """
 
         plugin_name = getattr(self, "name", "docker")
-        try:
-            pages = self.get_admin_pages()
-        except Exception:
-            pages = []
-        page = pages[0] if pages else None
-        base_title = getattr(page, "title", None) or "Docker"
-        # When multiple DockerHosts instances are configured, include the
-        # instance name in the tab title so operators can distinguish them.
-        if plugin_name:
-            title = f"{base_title} ({plugin_name})"
-        else:
-            title = base_title
-
-        snapshot_url = f"/api/v1/plugins/{plugin_name}/docker_hosts"
         layout: dict[str, object] = {
             "sections": [
                 {
@@ -1401,15 +1384,14 @@ class DockerHosts(DynamicHostsPlugin):
                 },
             ]
         }
-
-        return {
-            "name": str(plugin_name),
-            "title": str(title),
-            "order": 50,
-            "kind": "docker_hosts",
-            "endpoints": {"snapshot": snapshot_url},
-            "layout": layout,
-        }
+        return build_hosts_admin_descriptor(
+            plugin_name,
+            base_title=hosts_admin_page_base_title(self, "Docker"),
+            snapshot_path="docker_hosts",
+            order=50,
+            kind="docker_hosts",
+            layout=layout,
+        )
 
     def get_http_snapshot(self) -> dict[str, object]:
         """Brief: Summarize current DockerHosts mappings for the admin web UI.

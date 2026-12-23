@@ -26,6 +26,7 @@ from foghorn.plugins.resolve.base import (
     plugin_aliases,
 )
 from foghorn.plugins.resolve.hosts_common import (
+    build_hosts_admin_descriptor,
     ip_matches_qtype,
     ip_to_reverse_owner,
     is_reverse_ptr_name,
@@ -401,25 +402,17 @@ class EtcHosts(BasePlugin):
             )
         ]
 
-    def get_admin_ui_descriptor(self) -> Dict[str, object]:
+    def get_admin_ui_descriptor(self) -> dict[str, object]:
         """Brief: Describe EtcHosts admin UI using a generic snapshot layout.
 
         Inputs:
           - None (uses the plugin instance name for routing).
 
         Outputs:
-          - dict with keys:
-              * name: Effective plugin instance name.
-              * title: Human-friendly tab title.
-              * order: Integer ordering hint among plugin tabs.
-              * endpoints: Mapping with at least a "snapshot" URL.
-              * layout: Generic section/column description for the frontend.
+          - dict with keys name, title, order, kind, endpoints, layout.
         """
 
         plugin_name = getattr(self, "name", "etc_hosts")
-        snapshot_url = f"/api/v1/plugins/{plugin_name}/etc_hosts"
-        base_title = "Hosts"
-        title = f"{base_title} ({plugin_name})" if plugin_name else base_title
         layout: Dict[str, object] = {
             "sections": [
                 {
@@ -449,15 +442,14 @@ class EtcHosts(BasePlugin):
                 },
             ]
         }
-
-        return {
-            "name": str(plugin_name),
-            "title": str(title),
-            "order": 70,
-            "kind": "etc_hosts",
-            "endpoints": {"snapshot": snapshot_url},
-            "layout": layout,
-        }
+        return build_hosts_admin_descriptor(
+            plugin_name,
+            base_title="Hosts",
+            snapshot_path="etc_hosts",
+            order=70,
+            kind="etc_hosts",
+            layout=layout,
+        )
 
     def _admin_editable_file_paths(self) -> List[str]:
         """Brief: Return normalized list of file paths allowed for admin persistence.

@@ -1636,3 +1636,56 @@ def get_sni_session(server_hostname: str | None) -> requests.Session:
         adapter = _SNIAdapter(server_hostname=str(server_hostname))
         session.mount("https://", adapter)
     return session
+
+
+def hosts_admin_page_base_title(plugin: Any, fallback_title: str) -> str:
+    """Brief: Base admin tab title from a plugin's first admin page spec.
+
+    Inputs:
+      - plugin: Plugin instance exposing get_admin_pages().
+      - fallback_title: Title used when pages are unavailable or untitled.
+
+    Outputs:
+      - str: First page title or the fallback; never raises.
+    """
+
+    try:
+        pages = plugin.get_admin_pages()
+    except Exception:
+        pages = []
+    page = pages[0] if pages else None
+    return getattr(page, "title", None) or fallback_title
+
+
+def build_hosts_admin_descriptor(
+    plugin_name: str,
+    *,
+    base_title: str,
+    snapshot_path: str,
+    order: int,
+    kind: str,
+    layout: dict[str, object],
+) -> dict[str, object]:
+    """Brief: Assemble the admin-UI descriptor dict shared by hosts plugins.
+
+    Inputs:
+      - plugin_name: Effective plugin instance name.
+      - base_title: Human-friendly base tab title.
+      - snapshot_path: Snapshot endpoint path for this plugin kind.
+      - order: Integer ordering hint among plugin tabs.
+      - kind: Descriptor kind key rendered by the admin frontend.
+      - layout: Generic section/column description for the frontend.
+
+    Outputs:
+      - dict with keys name/title/order/kind/endpoints/layout.
+    """
+
+    title = f"{base_title} ({plugin_name})" if plugin_name else base_title
+    return {
+        "name": str(plugin_name),
+        "title": str(title),
+        "order": order,
+        "kind": kind,
+        "endpoints": {"snapshot": f"/api/v1/plugins/{plugin_name}/{snapshot_path}"},
+        "layout": layout,
+    }

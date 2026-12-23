@@ -26,6 +26,7 @@ from foghorn.plugins.resolve.base import (
 from foghorn.plugins.resolve.hosts_common import (
     DynamicHostsPlugin,
     add_forward_records,
+    build_hosts_admin_descriptor,
     dns_names_from_labels,
     endpoint_label,
     fold_tls_aliases,
@@ -1268,18 +1269,16 @@ class KubernetesHosts(DynamicHostsPlugin):
         ]
 
     def get_admin_ui_descriptor(self) -> dict[str, object]:
-        """Brief: Generic snapshot layout descriptor for the admin UI.
+        """Brief: Describe KubernetesHosts admin UI using a generic snapshot layout.
 
         Inputs:
-          - None.
+          - None (uses the plugin instance name for routing).
 
         Outputs:
-          - Dict with name, title, order, endpoints, layout.
+          - dict with keys name, title, order, kind, endpoints, layout.
         """
 
         plugin_name = getattr(self, "name", "k8s")
-        title = f"Kubernetes ({plugin_name})" if plugin_name else "Kubernetes"
-        snapshot_url = f"/api/v1/plugins/{plugin_name}/k8s_hosts"
         layout: dict[str, object] = {
             "sections": [
                 {
@@ -1310,14 +1309,14 @@ class KubernetesHosts(DynamicHostsPlugin):
                 },
             ]
         }
-        return {
-            "name": str(plugin_name),
-            "title": str(title),
-            "order": 55,
-            "kind": "kubernetes_hosts",
-            "endpoints": {"snapshot": snapshot_url},
-            "layout": layout,
-        }
+        return build_hosts_admin_descriptor(
+            plugin_name,
+            base_title="Kubernetes",
+            snapshot_path="k8s_hosts",
+            order=55,
+            kind="kubernetes_hosts",
+            layout=layout,
+        )
 
     def get_http_snapshot(self) -> dict[str, object]:
         """Brief: JSON-safe snapshot of current K8s host mappings for admin UI.

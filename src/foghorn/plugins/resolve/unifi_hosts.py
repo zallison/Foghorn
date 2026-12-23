@@ -25,9 +25,11 @@ from foghorn.plugins.resolve.base import (
 from foghorn.plugins.resolve.hosts_common import (
     DynamicHostsPlugin,
     apply_address_limit,
+    build_hosts_admin_descriptor,
     discovery_owner,
     fold_tls_aliases,
     get_sni_session,
+    hosts_admin_page_base_title,
     ip_passes_cidr_filters,
     is_valid_dns_hostname,
     normalize_publishable_hostname,
@@ -1720,24 +1722,13 @@ class UnifiHosts(DynamicHostsPlugin):
         """Brief: Describe UnifiHosts admin UI using a generic snapshot layout.
 
         Inputs:
-          - None.
+          - None (uses the plugin instance name and admin page spec for routing).
+
         Outputs:
-          - dict with name, title, order, endpoints, layout.
+          - dict with keys name, title, order, kind, endpoints, layout.
         """
 
         plugin_name = getattr(self, "name", "unifi")
-        try:
-            pages = self.get_admin_pages()
-        except Exception:
-            pages = []
-        page = pages[0] if pages else None
-        base_title = getattr(page, "title", None) or "UniFi"
-        if plugin_name:
-            title = f"{base_title} ({plugin_name})"
-        else:
-            title = base_title
-
-        snapshot_url = f"/api/v1/plugins/{plugin_name}/unifi_hosts"
         layout: dict[str, object] = {
             "sections": [
                 {
@@ -1784,14 +1775,14 @@ class UnifiHosts(DynamicHostsPlugin):
                 },
             ]
         }
-        return {
-            "name": str(plugin_name),
-            "title": str(title),
-            "order": 55,
-            "kind": "unifi_hosts",
-            "endpoints": {"snapshot": snapshot_url},
-            "layout": layout,
-        }
+        return build_hosts_admin_descriptor(
+            plugin_name,
+            base_title=hosts_admin_page_base_title(self, "UniFi"),
+            snapshot_path="unifi_hosts",
+            order=55,
+            kind="unifi_hosts",
+            layout=layout,
+        )
 
     def get_http_snapshot(self) -> dict[str, object]:
         """Brief: Summarize current UnifiHosts mappings for the admin web UI.

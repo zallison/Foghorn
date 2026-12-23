@@ -25,6 +25,7 @@ from foghorn.plugins.resolve.base import (
 from foghorn.plugins.resolve.hosts_common import (
     DynamicHostsPlugin,
     apply_address_limit,
+    build_hosts_admin_descriptor,
     fold_tls_aliases,
     get_sni_session,
     ip_passes_cidr_filters,
@@ -1330,17 +1331,16 @@ class ProxmoxHosts(DynamicHostsPlugin):
         ]
 
     def get_admin_ui_descriptor(self) -> dict[str, object]:
-        """Brief: Generic admin UI descriptor for Proxmox guests.
+        """Brief: Describe ProxmoxHosts admin UI using a generic snapshot layout.
 
         Inputs:
-          - None.
+          - None (uses the plugin instance name for routing).
+
         Outputs:
-          - dict with snapshot endpoint and table layout.
+          - dict with keys name, title, order, kind, endpoints, layout.
         """
 
         plugin_name = getattr(self, "name", "proxmox")
-        title = f"Proxmox ({plugin_name})" if plugin_name else "Proxmox"
-        snapshot_url = f"/api/v1/plugins/{plugin_name}/proxmox_hosts"
         layout: dict[str, object] = {
             "sections": [
                 {
@@ -1383,14 +1383,14 @@ class ProxmoxHosts(DynamicHostsPlugin):
                 },
             ]
         }
-        return {
-            "name": str(plugin_name),
-            "title": str(title),
-            "order": 55,
-            "kind": "proxmox_hosts",
-            "endpoints": {"snapshot": snapshot_url},
-            "layout": layout,
-        }
+        return build_hosts_admin_descriptor(
+            plugin_name,
+            base_title="Proxmox",
+            snapshot_path="proxmox_hosts",
+            order=55,
+            kind="proxmox_hosts",
+            layout=layout,
+        )
 
     def get_http_snapshot(self) -> dict[str, object]:
         """Brief: JSON-safe snapshot of current Proxmox guest mappings.
