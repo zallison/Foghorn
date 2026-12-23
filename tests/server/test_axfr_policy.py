@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dnslib import QTYPE, RCODE, RR, DNSRecord
 
-from foghorn.servers.server import iter_axfr_messages
+from foghorn.plugins.resolve.zone_records import iter_axfr_messages
 
 
 class _ZoneExportPlugin:

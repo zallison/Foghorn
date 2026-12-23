@@ -93,9 +93,9 @@ def _best_effort_echo_client_edns(req: DNSRecord, resp: DNSRecord) -> None:
       - None. Import or helper failures leave ``resp`` unchanged.
     """
     try:
-        from . import server as _server_mod
+        from .server_response_utils import _echo_client_edns
 
-        _server_mod._echo_client_edns(req, resp)
+        _echo_client_edns(req, resp)
     except Exception:
         return
 
@@ -119,10 +119,10 @@ def _best_effort_enrich_synthetic_edns(
       - None. Failures leave ``resp`` usable without EDNS/EDE.
     """
     try:
-        from . import server as _server_mod
+        from .server_response_utils import _attach_ede_option, _echo_client_edns
 
-        _server_mod._echo_client_edns(req, resp)
-        _server_mod._attach_ede_option(req, resp, ede_code, ede_text)
+        _echo_client_edns(req, resp)
+        _attach_ede_option(req, resp, ede_code, ede_text)
     except Exception:
         return
 
@@ -362,13 +362,13 @@ def _set_response_id(wire: bytes, req_id: int) -> bytes:
     Outputs:
       - bytes: response with corrected ID
 
-    This helper now delegates to the shared implementation in
-    foghorn.servers.server so that ID-rewrite behaviour is consistent across UDP
-    and non-UDP paths.
+    This helper delegates to the shared implementation in
+    foghorn.servers.server_response_utils so that ID-rewrite behaviour is
+    consistent across UDP and non-UDP paths.
     """
-    from . import server as _server_mod
+    from .server_response_utils import _set_response_id as _shared_set_response_id
 
-    return _server_mod._set_response_id(wire, req_id)
+    return _shared_set_response_id(wire, req_id)
 
 
 def _edns_flags_for_mode(dnssec_mode: str) -> int:
@@ -504,7 +504,9 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
                     qtype,
                 )
             else:
-                from .server import compute_effective_ttl as _compute_effective_ttl
+                from .server_response_utils import (
+                    compute_effective_ttl as _compute_effective_ttl,
+                )
 
                 effective_ttl = _compute_effective_ttl(r, self.min_cache_ttl)
                 if effective_ttl > 0:
@@ -583,14 +585,10 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
             )
             if isinstance(decision, PluginDecision):
                 if decision.action == "deny":
-                    logger.debug(
-                        "Denied %s %s by %s", qname, qtype, p.__class__.__name__
-                    )
+                    logger.debug("Denied %s %s by %s", qname, qtype, p.__class__.__name__)
                     return decision
                 elif decision.action == "override" and decision.response is not None:
-                    logger.debug(
-                        "Override %s type %s by %s", qname, qtype, p.__class__.__name__
-                    )
+                    logger.debug("Override %s type %s by %s", qname, qtype, p.__class__.__name__)
                     return decision
                 elif decision.action == "allow":
                     logger.debug(
@@ -606,9 +604,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         log_plugin_telemetry(logger, "pre", qname, pre_telemetry)
         return None
 
-    def _choose_upstreams(
-        self, qname: str, qtype: int, ctx: PluginContext
-    ) -> List[Dict]:
+    def _choose_upstreams(self, qname: str, qtype: int, ctx: PluginContext) -> List[Dict]:
         """
         Determine upstream servers to use for the query.
 
@@ -648,9 +644,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
             healthy.append(up)
 
         if not healthy:
-            logger.warning(
-                "No healthy upstreams available for %s type %s", qname, qtype
-            )
+            logger.warning("No healthy upstreams available for %s type %s", qname, qtype)
             return []
 
         base_list = healthy
@@ -1021,11 +1015,7 @@ class _UDPHandler(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         data, sock = self.request  # type: ignore
-        peer_ip = (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else "0.0.0.0"
-        )
+        peer_ip = self.client_address[0] if isinstance(self.client_address, tuple) else "0.0.0.0"
         try:
             resp = self.resolver(data, peer_ip)
         except (ConnectionError, OSError, TimeoutError):

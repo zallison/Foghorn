@@ -11,6 +11,8 @@ Outputs:
 from dnslib import RCODE, DNSRecord
 
 import foghorn.servers.server as srv
+from foghorn.plugins.resolve import base as plugin_base
+from foghorn.servers.server_response_utils import compute_effective_ttl
 from foghorn.servers.udp_server import DNSUDPHandler
 
 
@@ -84,9 +86,7 @@ def test_handle_upstreams_all_failed_path_records_servfail_and_caches(
     assert DNSRecord.parse(wire).header.rcode == RCODE.SERVFAIL
 
 
-def test_handle_post_resolve_deny_turns_into_nxdomain(
-    monkeypatch, set_runtime_snapshot
-):
+def test_handle_post_resolve_deny_turns_into_nxdomain(monkeypatch, set_runtime_snapshot):
     """Brief: Post-resolve deny from core resolver is surfaced as NXDOMAIN on UDP.
 
     Inputs:
@@ -112,7 +112,7 @@ def test_handle_post_resolve_deny_turns_into_nxdomain(
             return None
 
         def post_resolve(self, qname, qtype, data, ctx):
-            return srv.PluginDecision(action="deny")
+            return plugin_base.PluginDecision(action="deny")
 
     monkeypatch.setattr(srv, "send_query_with_failover", fake_send)
 
@@ -138,4 +138,4 @@ def test_compute_effective_ttl_covers_error_defense():
 
         rr = None  # lack of proper rr triggers except
 
-    assert srv.compute_effective_ttl(_R(), 42) == 42
+    assert compute_effective_ttl(_R(), 42) == 42

@@ -12,7 +12,7 @@ from dnslib import QTYPE, RCODE, DNSRecord
 
 import foghorn.servers.server as server_mod
 from foghorn.plugins.resolve.base import BasePlugin, PluginDecision
-from foghorn.servers.server import compute_effective_ttl
+from foghorn.servers.server_response_utils import compute_effective_ttl
 from foghorn.servers.udp_server import DNSUDPHandler, _set_response_id
 
 
@@ -164,9 +164,7 @@ def test_apply_post_plugins_deny_turns_to_nxdomain():
     q = DNSRecord.question("example.com", "A")
     h = object.__new__(DNSUDPHandler)
     h.plugins = [DenyPost()]
-    out = DNSUDPHandler._apply_post_plugins(
-        h, q, "example.com", 1, q.reply().pack(), None
-    )
+    out = DNSUDPHandler._apply_post_plugins(h, q, "example.com", 1, q.reply().pack(), None)
     assert DNSRecord.parse(out).header.rcode == RCODE.NXDOMAIN
 
 

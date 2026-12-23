@@ -2,27 +2,12 @@
 
 import ipaddress
 import logging
-import random  # noqa: F401
 import threading
 from types import ModuleType
 from typing import Any, Callable
 
-from dnslib import (  # noqa: F401  (re-exported for udp_server._ensure_edns)
-    EDNS0,
-    OPCODE,
-    QTYPE,
-    RCODE,
-    RR,
-    DNSHeader,
-    DNSRecord,
-    EDNSOption,
-)
+from dnslib import QTYPE, RCODE, DNSRecord
 
-from foghorn.plugins.resolve import base as plugin_base  # noqa: F401
-from foghorn.plugins.resolve.base import PluginContext, PluginDecision  # noqa: F401
-from foghorn.plugins.resolve.zone_records import _client_allowed_for_axfr  # noqa: F401
-from foghorn.plugins.resolve.zone_records import iter_axfr_messages  # noqa: F401
-from foghorn.servers.recursive_resolver import RecursiveResolver  # noqa: F401
 from foghorn.servers.transports.dot import DoTError, get_dot_pool
 from foghorn.servers.transports.tcp import (
     TCPError,
@@ -31,25 +16,18 @@ from foghorn.servers.transports.tcp import (
 )
 from foghorn.utils.register_caches import registered_lru_cache
 
-from .dns_runtime_state import DNSRuntimeState  # noqa: F401
 from .edns_utils import (
     synthesize_ecs_from_client_ip,
 )
 from .query_validation import QueryValidationError, validate_parsed_question
-from .server_failover import _UPSTREAM_SKIP_LOCK  # noqa: F401
-from .server_failover import _UPSTREAM_SKIP_WARNED  # noqa: F401
-from .server_failover import _reset_upstream_skip_warning  # noqa: F401
-from .server_failover import _upstream_key_for_skip_warning  # noqa: F401
-from .server_failover import _warn_upstream_skip_once  # noqa: F401
 from .server_failover import (
     _send_query_with_failover_impl,
 )
 from .server_opcode import _handle_non_query_opcode, _ResolveCoreResult
 from .server_resolve_cache import _try_cache_hit
-from .server_resolve_context import (  # noqa: F401
+from .server_resolve_context import (
     ResolutionContext,
     _build_handler_from_snapshot,
-    _finish_early_result,
 )
 from .server_resolve_enrich import (
     _apply_ecs_processing,
@@ -64,20 +42,12 @@ from .server_resolve_gates import (
 )
 from .server_resolve_plugins import _run_post_plugins, _run_pre_plugins
 from .server_resolve_upstream import _resolve_upstream
-from .server_response_utils import (  # noqa: F401
+from .server_response_utils import (
     _attach_ede_option,
-    _bind_response_cookie_to_request,
-    _build_badcookie_response,
-    _classify_request_cookie,
-    _compute_negative_ttl,
     _echo_client_edns,
     _ensure_edns_request,
     _set_response_id,
-    _strip_response_cookie_options,
-    compute_effective_ttl,
 )
-from .server_runtime import DNSServer  # noqa: F401
-from .server_upstream_health import _UPSTREAM_HEALTH, _UpstreamHealth  # noqa: F401
 
 logger = logging.getLogger("foghorn.server")
 
@@ -227,9 +197,7 @@ def _is_listener_trusted_for_ecs(
     """
 
     normalized = {
-        str(value).strip().lower()
-        for value in (trusted_listeners or [])
-        if str(value).strip()
+        str(value).strip().lower() for value in (trusted_listeners or []) if str(value).strip()
     }
     if not normalized:
         return False
@@ -386,9 +354,7 @@ def _prune_plugin_order_cache_locked() -> None:
       - Caller must hold _PLUGIN_ORDER_LOCK.
     """
 
-    snap_tokens = sorted(
-        token for (kind, token) in _PLUGIN_ORDER_CACHE if kind == "snap"
-    )
+    snap_tokens = sorted(token for (kind, token) in _PLUGIN_ORDER_CACHE if kind == "snap")
     snap_overflow = len(snap_tokens) - int(_PLUGIN_ORDER_CACHE_MAX_SNAP_GENERATIONS)
     if snap_overflow > 0:
         min_keep_token = int(snap_tokens[snap_overflow])
@@ -493,8 +459,7 @@ def _record_suppressed_query_log_drop_candidate(
         handler(rcode=rcode, status=status)
     except Exception:
         logger.debug(
-            "Failed to account for suppressed query_log drop candidate "
-            "(rcode=%r status=%r)",
+            "Failed to account for suppressed query_log drop candidate " "(rcode=%r status=%r)",
             rcode,
             status,
             exc_info=True,
@@ -556,9 +521,7 @@ def _schedule_cache_refresh(data: bytes, client_ip: str) -> None:
             key, _wrapped
         )  # pragma: no cover - defensive/metrics path excluded from coverage
         submitted = submit_result is not False
-    except (
-        Exception
-    ):  # pragma: no cover - defensive/metrics path excluded from coverage
+    except Exception:  # pragma: no cover - defensive/metrics path excluded from coverage
         submitted = False
     if not submitted:
         with _BG_LOCK:
@@ -649,9 +612,7 @@ def _pack_minimal_dns_response_header(query_wire: bytes, rcode: int) -> bytes:
         rid = 0
 
     try:
-        req_flags = (
-            int.from_bytes(query_wire[2:4], "big") if len(query_wire) >= 4 else 0
-        )
+        req_flags = int.from_bytes(query_wire[2:4], "big") if len(query_wire) >= 4 else 0
     except Exception:
         req_flags = 0
 
@@ -830,12 +791,9 @@ def _is_signed_authoritative_response(response_wire: bytes) -> bool:
         rrsets = list(getattr(msg, "rr", []) or [])
         auth_rrsets = list(getattr(msg, "auth", []) or [])
         has_rrsig = any(
-            int(getattr(rr, "rtype", 0)) == int(QTYPE.RRSIG)
-            for rr in rrsets + auth_rrsets
+            int(getattr(rr, "rtype", 0)) == int(QTYPE.RRSIG) for rr in rrsets + auth_rrsets
         )
-        has_answer_data = any(
-            int(getattr(rr, "rtype", 0)) != int(QTYPE.RRSIG) for rr in rrsets
-        )
+        has_answer_data = any(int(getattr(rr, "rtype", 0)) != int(QTYPE.RRSIG) for rr in rrsets)
         return bool(has_rrsig and has_answer_data)
     except Exception:
         return False
@@ -1344,9 +1302,7 @@ def _handle_resolve_exception(
                     latency_ms = None
                     if t0 is not None:
                         try:
-                            latency_ms = round(
-                                (time_mod.perf_counter() - float(t0)) * 1000.0, 3
-                            )
+                            latency_ms = round((time_mod.perf_counter() - float(t0)) * 1000.0, 3)
                         except (TypeError, ValueError):  # pragma: no cover - defensive
                             latency_ms = None
                     getattr(stats, "record_query_result")(
@@ -1474,11 +1430,7 @@ def _resolve_core(
             return result
 
         tsig_ctx = ctx.tsig_ctx if isinstance(ctx.tsig_ctx, dict) else {}
-        tsig_mode = (
-            str(getattr(ctx.handler, "tsig_mode", "optional") or "optional")
-            .strip()
-            .lower()
-        )
+        tsig_mode = str(getattr(ctx.handler, "tsig_mode", "optional") or "optional").strip().lower()
         # sign_expected: verification succeeded and a signed reply is expected
         # (not passthrough). When true, an unsigned result below is a loud
         # failure rather than a silent skip.
@@ -1515,8 +1467,7 @@ def _resolve_core(
                 # Loud: re-signing raised; still return the unsigned response so
                 # optional-mode clients keep working, but surface the failure.
                 logger.warning(
-                    "Client TSIG signing failed (%s) for key=%s; "
-                    "returning unsigned response",
+                    "Client TSIG signing failed (%s) for key=%s; " "returning unsigned response",
                     type(exc).__name__,
                     tsig_ctx.get("keyname"),
                 )

@@ -204,7 +204,7 @@ def test__apply_pre_plugins_override_short_circuits(set_runtime_snapshot):
         def pre_resolve(self, qname, qtype, data, ctx):
             rep = DNSRecord.parse(data).reply()
             rep.header.rcode = RCODE.NXDOMAIN
-            return srv.PluginDecision(action="override", response=rep.pack())
+            return plugin_base.PluginDecision(action="override", response=rep.pack())
 
         def post_resolve(self, qname, qtype, data, ctx):
             return None
@@ -217,9 +217,7 @@ def test__apply_pre_plugins_override_short_circuits(set_runtime_snapshot):
     assert last.header.rcode == RCODE.NXDOMAIN
 
 
-def test_pre_override_sets_ad_for_secure_dnssec_status(
-    monkeypatch, set_runtime_snapshot
-):
+def test_pre_override_sets_ad_for_secure_dnssec_status(monkeypatch, set_runtime_snapshot):
     """
     Brief: Pre-plugin override path sets AD=1 when DNSSEC classification is secure.
 
@@ -235,7 +233,7 @@ def test_pre_override_sets_ad_for_secure_dnssec_status(
 
         def pre_resolve(self, qname, qtype, data, ctx):
             rep = DNSRecord.parse(data).reply()
-            return srv.PluginDecision(action="override", response=rep.pack())
+            return plugin_base.PluginDecision(action="override", response=rep.pack())
 
         def post_resolve(self, qname, qtype, data, ctx):
             return None
@@ -274,7 +272,7 @@ def test_pre_override_signed_authoritative_promotes_to_zone_secure(
 
         def pre_resolve(self, qname, qtype, data, ctx):
             rep = DNSRecord.parse(data).reply()
-            return srv.PluginDecision(action="override", response=rep.pack())
+            return plugin_base.PluginDecision(action="override", response=rep.pack())
 
         def post_resolve(self, qname, qtype, data, ctx):
             return None
@@ -299,9 +297,7 @@ def test_pre_override_signed_authoritative_promotes_to_zone_secure(
     assert resp.header.ad == 1
 
 
-def test_forward_path_clears_ad_for_unsigned_dnssec_status(
-    monkeypatch, set_runtime_snapshot
-):
+def test_forward_path_clears_ad_for_unsigned_dnssec_status(monkeypatch, set_runtime_snapshot):
     """
     Brief: Shared forwarding path clears AD when DNSSEC classification is unsigned.
 
@@ -381,7 +377,7 @@ def test__apply_post_plugins_override_path(monkeypatch, set_runtime_snapshot):
         def post_resolve(self, qname, qtype, data, ctx):
             rep = DNSRecord.parse(data)
             rep.header.rcode = RCODE.NXDOMAIN
-            return srv.PluginDecision(action="override", response=rep.pack())
+            return plugin_base.PluginDecision(action="override", response=rep.pack())
 
     monkeypatch.setattr(srv, "send_query_with_failover", fake_forward)
 
@@ -426,7 +422,7 @@ def test_resolve_query_bytes_end_to_end_paths(monkeypatch, set_runtime_snapshot)
         def pre_resolve(self, qname, qtype, data, ctx):
             rep = DNSRecord.parse(data).reply()
             rep.header.rcode = RCODE.NXDOMAIN
-            return srv.PluginDecision(action="override", response=rep.pack())
+            return plugin_base.PluginDecision(action="override", response=rep.pack())
 
         def post_resolve(self, qname, qtype, data, ctx):
             return None
@@ -481,7 +477,5 @@ def test_send_query_with_failover_doh_without_url_all_failed():
     """
     q = DNSRecord.question("example.com", "A")
     upstreams = [{"transport": "doh"}]  # missing url/endpoint
-    body, used, reason = srv.send_query_with_failover(
-        q, upstreams, 200, "example.com", QTYPE.A
-    )
+    body, used, reason = srv.send_query_with_failover(q, upstreams, 200, "example.com", QTYPE.A)
     assert body is None and used is None and reason == "all_failed"

@@ -13,6 +13,13 @@ from dnslib import NS, QTYPE, RCODE, RR, SOA, A, DNSRecord, EDNS0
 import foghorn.servers.server as srv
 from foghorn.plugins.cache.in_memory_ttl import InMemoryTTLCache
 from foghorn.plugins.resolve import base as plugin_base
+from foghorn.servers import server_failover
+from foghorn.servers.server_response_utils import (
+    _attach_ede_option,
+    _compute_negative_ttl,
+    _set_response_id,
+    compute_effective_ttl,
+)
 from foghorn.servers.udp_server import DNSUDPHandler
 
 
@@ -30,23 +37,23 @@ def test_compute_effective_ttl_variants():
     # NOERROR + answers with low TTL -> floor applied
     r_low = q.reply()
     r_low.add_answer(RR("ttl.example", rdata=A("1.1.1.1"), ttl=10))
-    assert srv.compute_effective_ttl(r_low, 60) == 60
+    assert compute_effective_ttl(r_low, 60) == 60
 
     # NOERROR + answers with high TTL -> high kept
     r_hi = q.reply()
     r_hi.add_answer(RR("ttl.example", rdata=A("1.1.1.1"), ttl=3600))
-    assert srv.compute_effective_ttl(r_hi, 60) == 3600
+    assert compute_effective_ttl(r_hi, 60) == 3600
 
     # NXDOMAIN/no answers -> floor
     r_nx = q.reply()
     r_nx.header.rcode = RCODE.NXDOMAIN
-    assert srv.compute_effective_ttl(r_nx, 42) == 42
+    assert compute_effective_ttl(r_nx, 42) == 42
 
     # Error path: object missing expected attributes -> fall back to floor
     class _Bad:
         pass
 
-    assert srv.compute_effective_ttl(_Bad(), 15) == 15
+    assert compute_effective_ttl(_Bad(), 15) == 15
 
 
 def test_compute_negative_ttl_soa_minimum_zero_disables_negative_caching():
@@ -71,7 +78,7 @@ def test_compute_negative_ttl_soa_minimum_zero_disables_negative_caching():
     )
     r.add_auth(RR("negttl.example", QTYPE.SOA, rdata=soa, ttl=300))
 
-    assert srv._compute_negative_ttl(r, fallback_ttl=60) == 0
+    assert _compute_negative_ttl(r, fallback_ttl=60) == 0
 
 
 def test_attach_ede_option_does_not_mutate_request_opt_rr(monkeypatch):
@@ -101,7 +108,7 @@ def test_attach_ede_option_does_not_mutate_request_opt_rr(monkeypatch):
     # Ensure resp does not already carry an OPT.
     resp.ar = []
 
-    srv._attach_ede_option(req, resp, 15, "blocked by policy")
+    _attach_ede_option(req, resp, 15, "blocked by policy")
 
     after = list(getattr(req_opt, "rdata", []) or [])
     assert after == before
@@ -123,7 +130,7 @@ def test__set_response_id_error_path_logged(caplog):
       - Returns the original object and logs an error.
     """
     with caplog.at_level("ERROR"):
-        out = srv._set_response_id(None, 1234)  # type: ignore[arg-type]
+        out = _set_response_id(None, 1234)  # type: ignore[arg-type]
     assert out is None
     assert any("Failed to set response id" in rec.message for rec in caplog.records)
 
@@ -138,9 +145,7 @@ def test_send_query_with_failover_no_upstreams():
       - (None, None, 'no_upstreams').
     """
     q = DNSRecord.question("example.com", "A")
-    resp, used, reason = srv.send_query_with_failover(
-        q, [], 200, "example.com", QTYPE.A
-    )
+    resp, used, reason = srv.send_query_with_failover(q, [], 200, "example.com", QTYPE.A)
     assert resp is None and used is None and reason == "no_upstreams"
 
 
@@ -173,9 +178,7 @@ def test_send_query_with_failover_servfail_then_success(monkeypatch):
         {"host": "1.0.0.1", "port": 53, "transport": "udp"},
     ]
 
-    resp, used, reason = srv.send_query_with_failover(
-        q, upstreams, 300, "example.com", QTYPE.A
-    )
+    resp, used, reason = srv.send_query_with_failover(q, upstreams, 300, "example.com", QTYPE.A)
     assert reason == "ok" and used["host"] == "1.0.0.1"
 
 
@@ -207,19 +210,15 @@ def test_send_query_with_failover_parse_error_then_success(monkeypatch, caplog):
 
     # send_query_with_failover de-dupes upstream skip warnings across the process,
     # so ensure this test is deterministic regardless of test order.
-    upstream_key = srv._upstream_key_for_skip_warning(
+    upstream_key = server_failover._upstream_key_for_skip_warning(
         upstreams[0], "1.1.1.1", 53, "udp"
     )
-    srv._reset_upstream_skip_warning(upstream_key)
+    server_failover._reset_upstream_skip_warning(upstream_key)
 
     with caplog.at_level("DEBUG"):
-        resp, used, reason = srv.send_query_with_failover(
-            q, upstreams, 300, "example.com", QTYPE.A
-        )
+        resp, used, reason = srv.send_query_with_failover(q, upstreams, 300, "example.com", QTYPE.A)
     assert reason == "ok" and used["host"] == "1.0.0.1"
-    assert any(
-        "failed to parse response" in rec.message.lower() for rec in caplog.records
-    )
+    assert any("failed to parse response" in rec.message.lower() for rec in caplog.records)
 
 
 def test_send_query_with_failover_udp_legacy_send_path(monkeypatch):
@@ -307,7 +306,7 @@ def test_handle_pre_deny_sends_nxdomain_and_returns(monkeypatch, set_runtime_sna
 
     class _PreDeny:
         def pre_resolve(self, qname, qtype, data, ctx):
-            return srv.PluginDecision(action="deny")
+            return plugin_base.PluginDecision(action="deny")
 
         def post_resolve(self, qname, qtype, data, ctx):
             return None
@@ -324,9 +323,7 @@ def test_handle_pre_deny_sends_nxdomain_and_returns(monkeypatch, set_runtime_sna
     assert DNSRecord.parse(sock.sent[0][0]).header.rcode == RCODE.NXDOMAIN
 
 
-def test_resolve_query_bytes_negative_caches_nxdomain_with_soa(
-    monkeypatch, set_runtime_snapshot
-):
+def test_resolve_query_bytes_negative_caches_nxdomain_with_soa(monkeypatch, set_runtime_snapshot):
     """Brief: resolve_query_bytes should cache NXDOMAIN with SOA authority.
 
     Inputs:
@@ -402,9 +399,7 @@ def test_resolve_query_bytes_negative_caches_nxdomain_with_soa(
     assert calls["n"] == 1
 
 
-def test_resolve_query_bytes_caches_delegation_with_ns(
-    monkeypatch, set_runtime_snapshot
-):
+def test_resolve_query_bytes_caches_delegation_with_ns(monkeypatch, set_runtime_snapshot):
     """Brief: resolve_query_bytes should cache referrals with NS in authority.
 
     Inputs:
@@ -501,7 +496,7 @@ def test_resolve_query_bytes_post_hooks(monkeypatch, set_runtime_snapshot):
             return None
 
         def post_resolve(self, qname, qtype, data, ctx):
-            return srv.PluginDecision(action="deny")
+            return plugin_base.PluginDecision(action="deny")
 
     set_runtime_snapshot(
         upstream_addrs=[{"host": "1.1.1.1", "port": 53}],
@@ -521,7 +516,7 @@ def test_resolve_query_bytes_post_hooks(monkeypatch, set_runtime_snapshot):
         def post_resolve(self, qname, qtype, data, ctx):
             rep = DNSRecord.parse(data)
             rep.header.rcode = RCODE.NXDOMAIN
-            return srv.PluginDecision(action="override", response=rep.pack())
+            return plugin_base.PluginDecision(action="override", response=rep.pack())
 
     plugin_base.DNS_CACHE = InMemoryTTLCache()
     set_runtime_snapshot(
@@ -534,9 +529,7 @@ def test_resolve_query_bytes_post_hooks(monkeypatch, set_runtime_snapshot):
     assert DNSRecord.parse(out2).header.rcode == RCODE.NXDOMAIN
 
 
-def test_resolve_query_bytes_search_qualifies_single_label(
-    monkeypatch, set_runtime_snapshot
-):
+def test_resolve_query_bytes_search_qualifies_single_label(monkeypatch, set_runtime_snapshot):
     """Brief: Single-label queries are search-qualified before upstream forwarding.
 
     Inputs:
@@ -579,9 +572,7 @@ def test_resolve_query_bytes_search_qualifies_single_label(
     assert seen["qname"] == "lemur.zaa"
 
 
-def test_resolve_query_bytes_search_does_not_qualify_dnskey(
-    monkeypatch, set_runtime_snapshot
-):
+def test_resolve_query_bytes_search_does_not_qualify_dnskey(monkeypatch, set_runtime_snapshot):
     """Brief: DNSSEC qtypes are excluded from search-domain qualification.
 
     Inputs:

@@ -33,9 +33,7 @@ def test__handle_conn_breaks_on_short_body(monkeypatch) -> None:
 
     class _Writer:
         def __init__(self):
-            self.transport = type(
-                "T", (), {"set_write_buffer_limits": lambda self, n: None}
-            )()
+            self.transport = type("T", (), {"set_write_buffer_limits": lambda self, n: None})()
             self._peer = ("9.9.9.9", 1234)
             self.written = []
             self.closed = False
@@ -781,9 +779,9 @@ def test__tcphandler_streams_axfr(monkeypatch) -> None:
         # Content does not matter for _TCPHandler; any non-empty wire is fine.
         return [b"\x00" * 12, b"\x01" * 12]
 
-    import foghorn.servers.server as srv_mod
+    import foghorn.plugins.resolve.zone_records as zr_mod
 
-    monkeypatch.setattr(srv_mod, "iter_axfr_messages", fake_iter_axfr_messages)
+    monkeypatch.setattr(zr_mod, "iter_axfr_messages", fake_iter_axfr_messages)
 
     sock = _Sock()
     tcp_server_mod._TCPHandler(sock, ("1.2.3.4", 5353), None)

@@ -122,11 +122,7 @@ class _TCPHandler(socketserver.BaseRequestHandler):
     conn_limiter: _ThreadedConnLimiter | None = None
 
     def handle(self) -> None:
-        peer_ip = (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else "0.0.0.0"
-        )
+        peer_ip = self.client_address[0] if isinstance(self.client_address, tuple) else "0.0.0.0"
         limiter = getattr(self, "conn_limiter", None)
         acquired = True
         if limiter is not None:
@@ -137,21 +133,17 @@ class _TCPHandler(socketserver.BaseRequestHandler):
         try:
             from dnslib import QTYPE, DNSRecord
 
-            from foghorn.servers import server as _server_mod
+            from foghorn.plugins.resolve.zone_records import iter_axfr_messages
 
             sock = self.request  # type: ignore
             # Bound idle reads to avoid permanent hangs under slow clients.
             try:
-                idle_timeout = float(
-                    getattr(self, "idle_timeout_seconds", 15.0) or 15.0
-                )
+                idle_timeout = float(getattr(self, "idle_timeout_seconds", 15.0) or 15.0)
             except Exception:
                 idle_timeout = 15.0
             sock.settimeout(max(0.1, idle_timeout))
             try:
-                max_queries = int(
-                    getattr(self, "max_queries_per_connection", 100) or 100
-                )
+                max_queries = int(getattr(self, "max_queries_per_connection", 100) or 100)
             except Exception:
                 max_queries = 100
             max_queries = max(1, max_queries)
@@ -187,19 +179,17 @@ class _TCPHandler(socketserver.BaseRequestHandler):
                     # Stream AXFR/IXFR messages using the shared helper so TCP
                     # and DoT use the same zone-transfer semantics.
                     try:
-                        messages = _server_mod.iter_axfr_messages(
+                        messages = iter_axfr_messages(
                             req,
                             peer_ip,
                             body,
                         )
                     except TypeError:
-                        messages = _server_mod.iter_axfr_messages(req)
+                        messages = iter_axfr_messages(req)
                     for wire in messages:
                         if not wire:
                             continue
-                        if not sendall_framed(
-                            sock, wire, client_ip=peer_ip, log=logger
-                        ):
+                        if not sendall_framed(sock, wire, client_ip=peer_ip, log=logger):
                             break
                     # AXFR/IXFR consumes this connection; do not process
                     # additional queries on the same TCP stream.
@@ -268,9 +258,7 @@ def serve_tcp_threaded(
     handler_cls = _TCPHandler
     handler_cls.resolver = staticmethod(resolver)  # type: ignore
     handler_cls.idle_timeout_seconds = float(idle_timeout_seconds or 15.0)
-    handler_cls.max_queries_per_connection = max(
-        1, int(max_queries_per_connection or 100)
-    )
+    handler_cls.max_queries_per_connection = max(1, int(max_queries_per_connection or 100))
     handler_cls.overload_response = normalize_overload_response(
         overload_response, default=OVERLOAD_RESPONSE_DROP
     )
@@ -448,8 +436,7 @@ async def _handle_conn(
                 await writer.wait_closed()
             except Exception:
                 warn_suppressed_exception(
-                    "TCP asyncio: writer close failed after overload reject "
-                    "for client_ip=%s",
+                    "TCP asyncio: writer close failed after overload reject " "for client_ip=%s",
                     client_ip,
                     logger=logger,
                 )
@@ -469,9 +456,7 @@ async def _handle_conn(
                 break
             if ln > int(MAX_DNS_TCP_MESSAGE_BYTES):
                 break
-            query = await asyncio.wait_for(
-                _read_exact(reader, ln), timeout=idle_timeout
-            )
+            query = await asyncio.wait_for(_read_exact(reader, ln), timeout=idle_timeout)
             if len(query) != ln:
                 break
 
@@ -484,7 +469,7 @@ async def _handle_conn(
                     DNSRecord,
                 )
 
-                from foghorn.servers import server as _server_mod
+                from foghorn.plugins.resolve.zone_records import iter_axfr_messages
 
                 req = DNSRecord.parse(query)
                 if getattr(req, "questions", None):
@@ -498,19 +483,17 @@ async def _handle_conn(
             if is_transfer and req is not None:
                 try:
                     try:
-                        messages = _server_mod.iter_axfr_messages(
+                        messages = iter_axfr_messages(
                             req,
                             client_ip,
                             query,
                         )
                     except TypeError:
-                        messages = _server_mod.iter_axfr_messages(req)
+                        messages = iter_axfr_messages(req)
                     for wire in messages:
                         if not wire:
                             continue
-                        if not await write_framed(
-                            writer, wire, client_ip=client_ip, log=logger
-                        ):
+                        if not await write_framed(writer, wire, client_ip=client_ip, log=logger):
                             break
                 except (
                     Exception
@@ -534,13 +517,9 @@ async def _handle_conn(
                 break
 
             query_count += 1
-            if not await write_framed(
-                writer, response, client_ip=client_ip, log=logger
-            ):
+            if not await write_framed(writer, response, client_ip=client_ip, log=logger):
                 break
-    except (
-        asyncio.TimeoutError
-    ):  # pragma: no cover - defensive: idle timeout closes connection
+    except asyncio.TimeoutError:  # pragma: no cover - defensive: idle timeout closes connection
         logger.debug("TCP asyncio: idle timeout for client_ip=%s", client_ip)
     except (
         ConnectionError,

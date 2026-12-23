@@ -421,12 +421,8 @@ class RateLimit(BasePlugin):
             minimum=0,
         )
         # Clamp prefix bounds explicitly.
-        self.bucket_network_prefix_v4 = max(
-            0, min(32, int(self.bucket_network_prefix_v4))
-        )
-        self.bucket_network_prefix_v6 = max(
-            0, min(128, int(self.bucket_network_prefix_v6))
-        )
+        self.bucket_network_prefix_v4 = max(0, min(32, int(self.bucket_network_prefix_v4)))
+        self.bucket_network_prefix_v6 = max(0, min(128, int(self.bucket_network_prefix_v6)))
         self.limit_recalc_windows = self._parse_int_config(
             "limit_recalc_windows",
             10,
@@ -479,24 +475,14 @@ class RateLimit(BasePlugin):
             20,
             minimum=1,
         )
-        self.min_enforce_rps = self._parse_float_config(
-            "min_enforce_rps", 50.0, minimum=0.0
-        )
+        self.min_enforce_rps = self._parse_float_config("min_enforce_rps", 50.0, minimum=0.0)
         self.min_burst_threshold = self._parse_float_config(
             "min_burst_threshold", float(self.min_enforce_rps), minimum=0.0
         )
-        self.warmup_max_rps = self._parse_float_config(
-            "warmup_max_rps", 0.0, minimum=0.0
-        )
-        self.max_enforce_rps = self._parse_float_config(
-            "max_enforce_rps", 5000.0, minimum=0.0
-        )
-        self.global_max_rps = self._parse_float_config(
-            "global_max_rps", 0.0, minimum=0.0
-        )
-        bootstrap_default = (
-            float(self.global_max_rps) if "global_max_rps" in self.config else 50.0
-        )
+        self.warmup_max_rps = self._parse_float_config("warmup_max_rps", 0.0, minimum=0.0)
+        self.max_enforce_rps = self._parse_float_config("max_enforce_rps", 5000.0, minimum=0.0)
+        self.global_max_rps = self._parse_float_config("global_max_rps", 0.0, minimum=0.0)
+        bootstrap_default = float(self.global_max_rps) if "global_max_rps" in self.config else 50.0
         self.bootstrap_rps = self._parse_float_config(
             "bootstrap_rps",
             float(bootstrap_default),
@@ -538,9 +524,7 @@ class RateLimit(BasePlugin):
         self._deny_episode_lock = threading.Lock()
 
         # Deny policy configuration
-        deny_resp = str(
-            self.config.get("deny_response", "nxdomain") or "nxdomain"
-        ).lower()
+        deny_resp = str(self.config.get("deny_response", "nxdomain") or "nxdomain").lower()
         valid_deny = {
             "nxdomain",
             "refused",
@@ -969,13 +953,7 @@ class RateLimit(BasePlugin):
             (str(_GLOBAL_RPS_DB_KEY),),
         )
         row = cursor.fetchone()
-        if (
-            not row
-            or row[0] is None
-            or row[1] is None
-            or row[2] is None
-            or row[3] is None
-        ):
+        if not row or row[0] is None or row[1] is None or row[2] is None or row[3] is None:
             cursor.execute(
                 "INSERT OR REPLACE INTO rate_profiles (key, avg_rps, max_rps, samples, last_update) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -1031,9 +1009,7 @@ class RateLimit(BasePlugin):
 
         try:
             window_floor = max(0.0, float(window_rps))
-        except (
-            Exception
-        ):  # pragma: no cover - defensive: tolerate invalid window_rps values
+        except Exception:  # pragma: no cover - defensive: tolerate invalid window_rps values
             window_floor = 0.0
         cursor.execute(
             "SELECT MAX(rps) FROM rate_profile_windows WHERE key=? AND last_update=?",
@@ -1043,8 +1019,7 @@ class RateLimit(BasePlugin):
         existing_window_rps = float(row[0]) if row and row[0] is not None else None
         if existing_window_rps is None:
             cursor.execute(
-                "INSERT INTO rate_profile_windows (key, rps, last_update) "
-                "VALUES (?, ?, ?)",
+                "INSERT INTO rate_profile_windows (key, rps, last_update) " "VALUES (?, ?, ?)",
                 (str(_GLOBAL_RPS_DB_KEY), float(window_floor), int(now_i)),
             )
         elif float(existing_window_rps) < float(window_floor):
@@ -1097,9 +1072,7 @@ class RateLimit(BasePlugin):
                         "DELETE FROM rate_profiles WHERE last_update < ?",
                         (int(cutoff),),
                     )
-                except (
-                    Exception
-                ):  # pragma: no cover - defensive: TTL pruning is best-effort
+                except Exception:  # pragma: no cover - defensive: TTL pruning is best-effort
                     pass
             try:
                 history_ttl = max(
@@ -1115,9 +1088,7 @@ class RateLimit(BasePlugin):
                         "DELETE FROM rate_profile_windows WHERE last_update < ?",
                         (int(history_cutoff),),
                     )
-                except (
-                    Exception
-                ):  # pragma: no cover - defensive: history pruning is best-effort
+                except Exception:  # pragma: no cover - defensive: history pruning is best-effort
                     pass
 
             # Row-count bound.
@@ -1125,9 +1096,7 @@ class RateLimit(BasePlugin):
                 max_rows = int(getattr(self, "max_profiles", 10000) or 10000)
             except Exception:
                 max_rows = 10000
-            if (
-                max_rows < 1
-            ):  # pragma: no cover - defensive: config model already enforces >=1
+            if max_rows < 1:  # pragma: no cover - defensive: config model already enforces >=1
                 max_rows = 1
 
             try:
@@ -1147,9 +1116,7 @@ class RateLimit(BasePlugin):
                         ")",
                         (int(excess),),
                     )
-                except (
-                    Exception
-                ):  # pragma: no cover - defensive: row-cap pruning is best-effort
+                except Exception:  # pragma: no cover - defensive: row-cap pruning is best-effort
                     pass
 
             try:
@@ -1281,9 +1248,7 @@ class RateLimit(BasePlugin):
                         alpha = float(getattr(self, "alpha_down", self.alpha))
                     new_avg = (1.0 - alpha) * avg_rps + alpha * float(rps)
                     new_max = max(max_rps, float(rps))
-                    new_samples = self._cap_non_global_samples(
-                        cur, str(key), int(samples + 1)
-                    )
+                    new_samples = self._cap_non_global_samples(cur, str(key), int(samples + 1))
                     global_floor_samples = int(new_samples)
                     cur.execute(
                         "UPDATE rate_profiles SET avg_rps=?, max_rps=?, samples=?, last_update=? "
@@ -1306,8 +1271,7 @@ class RateLimit(BasePlugin):
             # Always write per-key RPS to rate_profile_windows for historical aggregation
             # (e.g., computing 1m/5m/10m averages in the admin UI).
             cur.execute(
-                "INSERT INTO rate_profile_windows (key, rps, last_update) "
-                "VALUES (?, ?, ?)",
+                "INSERT INTO rate_profile_windows (key, rps, last_update) " "VALUES (?, ?, ?)",
                 (key, float(rps), int(now_ts)),
             )
             self._conn.commit()
@@ -1372,9 +1336,7 @@ class RateLimit(BasePlugin):
                     )
                     global_row = cur.fetchone()
                     global_samples = (
-                        int(global_row[0])
-                        if global_row and global_row[0] is not None
-                        else None
+                        int(global_row[0]) if global_row and global_row[0] is not None else None
                     )
                 except Exception:
                     global_samples = None
@@ -1489,9 +1451,7 @@ class RateLimit(BasePlugin):
 
         if bool(getattr(self, "_missing_listener_warned", False)):
             return
-        logger.warning(
-            "listener metadata missing; applying UDP prefix bucketing fallback."
-        )
+        logger.warning("listener metadata missing; applying UDP prefix bucketing fallback.")
         self._missing_listener_warned = True
 
     def _seed_profile(self, key: str, rps: float, now_ts: int, samples: int) -> None:
@@ -1648,9 +1608,9 @@ class RateLimit(BasePlugin):
                     self._reset_burst_state(key)
                 else:
                     avg_rps, _max_rps, samples = profile
-                    if int(samples) < int(self.warmup_windows) or float(
-                        avg_rps
-                    ) < float(self.min_enforce_rps):
+                    if int(samples) < int(self.warmup_windows) or float(avg_rps) < float(
+                        self.min_enforce_rps
+                    ):
                         self._reset_burst_state(key)
                     else:
                         self._advance_burst_reset_counter(key, int(missed_windows))
@@ -1692,9 +1652,7 @@ class RateLimit(BasePlugin):
         ):  # pragma: no cover - defensive: key is always populated by internal callers
             return
         count_i = int(count)
-        if (
-            count_i <= 0
-        ):  # pragma: no cover - defensive: internal counter increments are positive
+        if count_i <= 0:  # pragma: no cover - defensive: internal counter increments are positive
             return
         window_i = int(window_id)
         stale_entries: list[tuple[str, int]] = []
@@ -1708,9 +1666,7 @@ class RateLimit(BasePlugin):
             # ID backwards, as this causes stale entry collection to incorrectly
             # include entries from the current (newer) window, leading to
             # duplicate or inconsistent profile updates.
-            if self._active_window_id is not None and int(window_i) < int(
-                self._active_window_id
-            ):
+            if self._active_window_id is not None and int(window_i) < int(self._active_window_id):
                 # Stale data from a late-arriving thread; skip tracking entirely
                 # to avoid corrupting the active window state.
                 return
@@ -1749,9 +1705,7 @@ class RateLimit(BasePlugin):
                 ),
                 1,
             )
-            if existing_entry is not None or len(self._active_window_counts) < int(
-                max_active_keys
-            ):
+            if existing_entry is not None or len(self._active_window_counts) < int(max_active_keys):
                 self._active_window_counts[key_text] = (int(window_i), int(count_i))
 
         if rollover_happened:
@@ -1782,9 +1736,7 @@ class RateLimit(BasePlugin):
         if not stale_entries:
             return
         window_seconds = int(getattr(self, "window_seconds", 10) or 10)
-        if (
-            window_seconds <= 0
-        ):  # pragma: no cover - defensive: config model enforces >=1
+        if window_seconds <= 0:  # pragma: no cover - defensive: config model enforces >=1
             return
         now_ts = int(time.time())
         current_window_id = int(now_ts // float(window_seconds))
@@ -1814,9 +1766,7 @@ class RateLimit(BasePlugin):
                 # If this key already rolled into the current window (for example
                 # via a concurrent self-request), skip flush to avoid duplicate
                 # sample writes for the same completed window.
-                if stored_window_id is not None and int(stored_window_id) >= int(
-                    current_window_id
-                ):
+                if stored_window_id is not None and int(stored_window_id) >= int(current_window_id):
                     should_flush = False
                 else:
                     try:
@@ -1857,17 +1807,13 @@ class RateLimit(BasePlugin):
         """
 
         window_seconds = int(getattr(self, "window_seconds", 10) or 10)
-        if (
-            window_seconds <= 0
-        ):  # pragma: no cover - defensive: config model enforces >=1
+        if window_seconds <= 0:  # pragma: no cover - defensive: config model enforces >=1
             return {}
 
         current_window_id = int(time.time() // float(window_seconds))
         with self._active_window_lock:
             active_window_id = getattr(self, "_active_window_id", None)
-            if active_window_id is None or int(active_window_id) != int(
-                current_window_id
-            ):
+            if active_window_id is None or int(active_window_id) != int(current_window_id):
                 self._active_window_id = int(current_window_id)
                 stale_keys = [
                     stale_key
@@ -1891,8 +1837,7 @@ class RateLimit(BasePlugin):
             rows = rows[: int(limit)]
 
         return {
-            str(key_text): float(int(count)) / float(window_seconds)
-            for key_text, count in rows
+            str(key_text): float(int(count)) / float(window_seconds) for key_text, count in rows
         }
 
     def _get_current_window_rps(self, key: str) -> float:
@@ -2005,8 +1950,7 @@ class RateLimit(BasePlugin):
         if int(getattr(self, "burst_windows", 0) or 0) <= 0:
             return
         ttl = max(
-            self.window_seconds
-            * (max(int(getattr(self, "burst_reset_windows", 20) or 20), 1) + 2),
+            self.window_seconds * (max(int(getattr(self, "burst_reset_windows", 20) or 20), 1) + 2),
             self.window_seconds * 2,
         )
         try:
@@ -2184,8 +2128,8 @@ class RateLimit(BasePlugin):
 
         with self._bucket_limit_lock:
             for key_text, avg_rps in rows:
-                burst_allowed_rps, baseline_allowed_rps = (
-                    self._compute_allowed_rps_thresholds(float(avg_rps))
+                burst_allowed_rps, baseline_allowed_rps = self._compute_allowed_rps_thresholds(
+                    float(avg_rps)
                 )
                 self._cached_bucket_limits[str(key_text)] = (
                     int(window_id),
@@ -2236,8 +2180,8 @@ class RateLimit(BasePlugin):
                 if int(cached_window_id) == int(current_window_id):
                     return float(cached_burst), float(cached_baseline)
 
-            burst_allowed_rps, baseline_allowed_rps = (
-                self._compute_allowed_rps_thresholds(float(avg_rps))
+            burst_allowed_rps, baseline_allowed_rps = self._compute_allowed_rps_thresholds(
+                float(avg_rps)
             )
             self._cached_bucket_limits[str(key)] = (
                 int(current_window_id),
@@ -2245,9 +2189,7 @@ class RateLimit(BasePlugin):
                 float(baseline_allowed_rps),
             )
 
-            max_cached_keys = (
-                max(int(getattr(self, "max_profiles", 10000) or 10000), 1) * 2
-            )
+            max_cached_keys = max(int(getattr(self, "max_profiles", 10000) or 10000), 1) * 2
             if len(self._cached_bucket_limits) > int(max_cached_keys):
                 self._cached_bucket_limits.clear()
 
@@ -2322,9 +2264,7 @@ class RateLimit(BasePlugin):
                         (_GLOBAL_RPS_DB_KEY,),
                     )
                 row = cur.fetchone()
-            if (
-                row
-            ):  # pragma: no cover - defensive: sqlite aggregate fetches should return a row
+            if row:  # pragma: no cover - defensive: sqlite aggregate fetches should return a row
                 buckets = int(row[0] or 0)
                 avg_rps = float(row[1] or 0.0)
                 max_rps = float(row[2] or 0.0)
@@ -2367,9 +2307,7 @@ class RateLimit(BasePlugin):
             stats_window_seconds,
         )
 
-    def _prune_deny_log_state(
-        self, now: float, interval: int, keep_key: str | None = None
-    ) -> None:
+    def _prune_deny_log_state(self, now: float, interval: int, keep_key: str | None = None) -> None:
         """Brief: Prune deny-log throttle maps to bound in-memory key growth.
 
         Inputs:
@@ -2437,20 +2375,14 @@ class RateLimit(BasePlugin):
 
         now = time.time()
         with self._deny_log_lock:
-            self._prune_deny_log_state(
-                now=float(now), interval=int(interval), keep_key=str(key)
-            )
+            self._prune_deny_log_state(now=float(now), interval=int(interval), keep_key=str(key))
             last = self._deny_log_ts.get(key, 0.0)
             if now - last < float(interval):
-                self._deny_log_suppressed[key] = (
-                    self._deny_log_suppressed.get(key, 0) + 1
-                )
+                self._deny_log_suppressed[key] = self._deny_log_suppressed.get(key, 0) + 1
                 return
             suppressed = self._deny_log_suppressed.pop(key, 0)
             self._deny_log_ts[key] = now
-            self._prune_deny_log_state(
-                now=float(now), interval=int(interval), keep_key=str(key)
-            )
+            self._prune_deny_log_state(now=float(now), interval=int(interval), keep_key=str(key))
 
         if suppressed > 0:
             logger.info(
@@ -2543,9 +2475,7 @@ class RateLimit(BasePlugin):
         mode = (getattr(self, "deny_response", "nxdomain") or "nxdomain").lower()
         if mode == "drop":
             # Drop responses are never logged (no response is sent to the client).
-            return self._decision(
-                action="drop", stat="rate_limit", suppress_query_log=True
-            )
+            return self._decision(action="drop", stat="rate_limit", suppress_query_log=True)
         if mode == "nxdomain":
             return self._decision(
                 action="deny",
@@ -2563,9 +2493,7 @@ class RateLimit(BasePlugin):
                     "failed to parse request while building deny response: %s",
                     exc,
                 )
-                return self._decision(
-                    action="deny", stat="rate_limit", suppress_query_log=True
-                )
+                return self._decision(action="deny", stat="rate_limit", suppress_query_log=True)
 
             reply = req.reply()
             if mode == "refused":
@@ -2580,7 +2508,7 @@ class RateLimit(BasePlugin):
             # Add EDE message for rate limit (code 17) when enable_ede is true
             try:
                 from foghorn.servers.dns_runtime_state import DNSRuntimeState
-                from foghorn.servers.server import (
+                from foghorn.servers.server_response_utils import (
                     _attach_ede_option,
                     _echo_client_edns,
                 )
@@ -2687,8 +2615,7 @@ class RateLimit(BasePlugin):
             if global_rps > global_allowed_rps:
                 self._throttled_deny_log(
                     key,
-                    "limiting key=%s current_rps=%.2f global_rps=%.2f "
-                    "global_allowed_rps=%.2f",
+                    "limiting key=%s current_rps=%.2f global_rps=%.2f " "global_allowed_rps=%.2f",
                     key,
                     current_rps,
                     global_rps,
@@ -2786,13 +2713,11 @@ class RateLimit(BasePlugin):
                 )
             burst_allowed_rps = float(baseline_allowed_rps)
         else:
-            burst_allowed_rps, baseline_allowed_rps = (
-                self._get_recalculated_allowed_rps(
-                    key=str(key),
-                    avg_rps=float(avg_rps),
-                    samples=int(samples),
-                    now=float(now),
-                )
+            burst_allowed_rps, baseline_allowed_rps = self._get_recalculated_allowed_rps(
+                key=str(key),
+                avg_rps=float(avg_rps),
+                samples=int(samples),
+                now=float(now),
             )
 
         if int(getattr(self, "burst_windows", 0) or 0) > 0:
@@ -2817,9 +2742,7 @@ class RateLimit(BasePlugin):
             allowed_rps,
         )
         _suppress = self._episode_suppress(key)
-        return self._build_deny_decision(
-            qname, qtype, req, ctx, suppress_query_log=_suppress
-        )
+        return self._build_deny_decision(qname, qtype, req, ctx, suppress_query_log=_suppress)
 
     def get_admin_pages(self) -> list[AdminPageSpec]:
         """Brief: Describe the RateLimit admin page for the web UI.
@@ -3028,44 +2951,30 @@ class RateLimit(BasePlugin):
         settings: dict[str, object] = {
             "mode": str(self._snapshot_setting("mode", "per_client")),
             "window_seconds": int(self._snapshot_setting("window_seconds", 10) or 10),
-            "limit_recalc_windows": int(
-                self._snapshot_setting("limit_recalc_windows", 10) or 10
-            ),
+            "limit_recalc_windows": int(self._snapshot_setting("limit_recalc_windows", 10) or 10),
             "warmup_windows": int(self._snapshot_setting("warmup_windows", 6) or 0),
-            "warmup_max_rps": float(
-                self._snapshot_setting("warmup_max_rps", 0.0) or 0.0
-            ),
+            "warmup_max_rps": float(self._snapshot_setting("warmup_max_rps", 0.0) or 0.0),
             "alpha": float(self._snapshot_setting("alpha", 0.2) or 0.0),
             "alpha_down": float(
                 self._snapshot_setting("alpha_down", getattr(self, "alpha", 0.2)) or 0.0
             ),
             "burst_factor": float(self._snapshot_setting("burst_factor", 3.0) or 0.0),
             "burst_windows": int(self._snapshot_setting("burst_windows", 6) or 0),
-            "burst_reset_windows": int(
-                self._snapshot_setting("burst_reset_windows", 20) or 0
-            ),
+            "burst_reset_windows": int(self._snapshot_setting("burst_reset_windows", 20) or 0),
             "bootstrap_rps": float(self._snapshot_setting("bootstrap_rps", 0.0) or 0.0),
-            "min_enforce_rps": float(
-                self._snapshot_setting("min_enforce_rps", 50.0) or 0.0
-            ),
+            "min_enforce_rps": float(self._snapshot_setting("min_enforce_rps", 50.0) or 0.0),
             "min_burst_threshold": float(
                 self._snapshot_setting(
                     "min_burst_threshold", getattr(self, "min_enforce_rps", 50.0)
                 )
                 or 0.0
             ),
-            "max_enforce_rps": float(
-                self._snapshot_setting("max_enforce_rps", 5000.0) or 0.0
-            ),
-            "global_max_rps": float(
-                self._snapshot_setting("global_max_rps", 0.0) or 0.0
-            ),
+            "max_enforce_rps": float(self._snapshot_setting("max_enforce_rps", 5000.0) or 0.0),
+            "global_max_rps": float(self._snapshot_setting("global_max_rps", 0.0) or 0.0),
             "stats_log_interval_seconds": int(
                 self._snapshot_setting("stats_log_interval_seconds", 900) or 0
             ),
-            "stats_window_seconds": int(
-                self._snapshot_setting("stats_window_seconds", 0) or 0
-            ),
+            "stats_window_seconds": int(self._snapshot_setting("stats_window_seconds", 0) or 0),
             "assume_udp_when_listener_missing": bool(
                 self._snapshot_setting("assume_udp_when_listener_missing", True)
             ),

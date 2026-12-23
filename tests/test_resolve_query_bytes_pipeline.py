@@ -8,10 +8,13 @@ Outputs:
   - None
 """
 
+import random
+
 import pytest
 from dnslib import EDNS0, QTYPE, RCODE, RR, A, DNSRecord
 
 import foghorn.servers.server as server_mod
+import foghorn.servers.server_resolve_upstream as sru_mod
 from foghorn.plugins.cache.in_memory_ttl import InMemoryTTLCache
 from foghorn.plugins.resolve import base as plugin_base
 from foghorn.plugins.resolve.base import BasePlugin, PluginContext, PluginDecision
@@ -410,7 +413,7 @@ def test_resolve_query_bytes_skips_backup_when_any_primary_healthy(
     chosen = {"host": None}
     r_ok = q.reply()
 
-    monkeypatch.setattr(server_mod.random, "random", lambda: 1.0)
+    monkeypatch.setattr(random, "random", lambda: 1.0)
 
     def _forward_capture(
         req,
@@ -469,7 +472,7 @@ def test_resolve_query_bytes_uses_primary_after_backoff_expires_with_backup_pres
     chosen = {"host": None}
     r_ok = q.reply()
 
-    monkeypatch.setattr(server_mod.random, "random", lambda: 1.0)
+    monkeypatch.setattr(random, "random", lambda: 1.0)
 
     def _forward_capture(
         req,
@@ -528,7 +531,7 @@ def test_resolve_query_bytes_probes_unhealthy_primary_by_probe_percent(
     chosen = {"host": None}
     r_ok = q.reply()
 
-    monkeypatch.setattr(server_mod.random, "random", lambda: 0.0)
+    monkeypatch.setattr(random, "random", lambda: 0.0)
 
     def _forward_capture(
         req,
@@ -706,7 +709,7 @@ def test_resolve_query_bytes_random_strategy_shuffles_candidates(
         r = q.reply()
         return r.pack(), candidates[0], "ok"
 
-    monkeypatch.setattr(server_mod.random, "shuffle", _shuffle_reverse)
+    monkeypatch.setattr(random, "shuffle", _shuffle_reverse)
     monkeypatch.setattr(server_mod, "send_query_with_failover", _forward_capture)
     set_runtime_snapshot(
         plugins=[],
@@ -964,14 +967,12 @@ def test_resolve_query_bytes_recursive_mode_uses_recursive_resolver(
             r.add_answer(RR("rec.example.", QTYPE.A, rdata=A("192.0.2.1"), ttl=60))
             return r.pack(), "fake-auth:53"
 
-    # Patch RecursiveResolver used inside foghorn.servers.server._resolve_core
-    monkeypatch.setattr(server_mod, "RecursiveResolver", _FakeRecursiveResolver)
+    # Patch RecursiveResolver used inside server_resolve_upstream._resolve_upstream
+    monkeypatch.setattr(sru_mod, "RecursiveResolver", _FakeRecursiveResolver)
 
     # Blow up if the forwarder path is accidentally used in recursive mode.
     def _boom_send_recursive(*_a, **_k):  # noqa: ANN001
-        raise AssertionError(
-            "send_query_with_failover should not be called in recursive mode"
-        )
+        raise AssertionError("send_query_with_failover should not be called in recursive mode")
 
     monkeypatch.setattr(server_mod, "send_query_with_failover", _boom_send_recursive)
 
@@ -1026,37 +1027,6 @@ def test_resolve_query_bytes_master_mode_refuses_without_forwarding(
     )
 
     q = DNSRecord.question("no-forward.example.", "A")
-    resp = resolve_query_bytes(q.pack(), "127.0.0.1")
-    out = DNSRecord.parse(resp)
-    assert out.header.rcode == RCODE.REFUSED
-
-
-def test_resolve_query_bytes_none_alias_behaves_like_master(
-    monkeypatch: pytest.MonkeyPatch,
-    set_runtime_snapshot,
-) -> None:
-    """Brief: resolver mode alias 'none' behaves like master.
-
-    Inputs:
-      - monkeypatch: pytest monkeypatch fixture.
-
-    Outputs:
-      - None; asserts REFUSED and no upstream calls.
-    """
-
-    def _boom_send(*_a, **_k):  # noqa: ANN001
-        raise AssertionError("send_query_with_failover should not be called")
-
-    monkeypatch.setattr(server_mod, "send_query_with_failover", _boom_send)
-
-    plugin_base.DNS_CACHE = InMemoryTTLCache()
-    set_runtime_snapshot(
-        plugins=[],
-        resolver_mode="none",
-        upstream_addrs=[{"host": "8.8.8.8", "port": 53}],
-    )
-
-    q = DNSRecord.question("no-forward-alias.example.", "A")
     resp = resolve_query_bytes(q.pack(), "127.0.0.1")
     out = DNSRecord.parse(resp)
     assert out.header.rcode == RCODE.REFUSED
@@ -1273,9 +1243,7 @@ def test_resolve_query_bytes_ecs_untrusted_inbound_is_ignored(
     ):
         forwarded["ecs"] = parse_ecs_from_request(req)
         r = req.reply()
-        r.add_answer(
-            RR("ecs-untrusted.example.", QTYPE.A, rdata=A("192.0.2.20"), ttl=60)
-        )
+        r.add_answer(RR("ecs-untrusted.example.", QTYPE.A, rdata=A("192.0.2.20"), ttl=60))
         return r.pack(), {"host": "8.8.8.8", "port": 53}, "ok"
 
     monkeypatch.setattr(server_mod, "send_query_with_failover", _forward_capture)
@@ -1327,13 +1295,9 @@ def test_resolve_query_bytes_ecs_synth_bypasses_cache(
     q = DNSRecord.question("ecs-synth-cache.example.", "A")
     q.add_ar(EDNS0(udp_len=1232))
     cache_reply = q.reply()
-    cache_reply.add_answer(
-        RR("ecs-synth-cache.example.", QTYPE.A, rdata=A("192.0.2.30"), ttl=60)
-    )
+    cache_reply.add_answer(RR("ecs-synth-cache.example.", QTYPE.A, rdata=A("192.0.2.30"), ttl=60))
     plugin_base.DNS_CACHE = InMemoryTTLCache()
-    plugin_base.DNS_CACHE.set(
-        ("ecs-synth-cache.example", QTYPE.A), 60, cache_reply.pack()
-    )
+    plugin_base.DNS_CACHE.set(("ecs-synth-cache.example", QTYPE.A), 60, cache_reply.pack())
 
     upstream_calls = {"n": 0, "ecs": None}
 
@@ -1349,9 +1313,7 @@ def test_resolve_query_bytes_ecs_synth_bypasses_cache(
         upstream_calls["n"] += 1
         upstream_calls["ecs"] = parse_ecs_from_request(req)
         r = req.reply()
-        r.add_answer(
-            RR("ecs-synth-cache.example.", QTYPE.A, rdata=A("192.0.2.31"), ttl=60)
-        )
+        r.add_answer(RR("ecs-synth-cache.example.", QTYPE.A, rdata=A("192.0.2.31"), ttl=60))
         return r.pack(), {"host": "8.8.8.8", "port": 53}, "ok"
 
     monkeypatch.setattr(server_mod, "send_query_with_failover", _forward_capture)
@@ -1403,9 +1365,7 @@ def test_resolve_query_bytes_ecs_result_metadata_in_query_log(
         on_attempt_result=None,
     ):
         r = req.reply()
-        r.add_answer(
-            RR("ecs-result-meta.example.", QTYPE.A, rdata=A("192.0.2.40"), ttl=60)
-        )
+        r.add_answer(RR("ecs-result-meta.example.", QTYPE.A, rdata=A("192.0.2.40"), ttl=60))
         return r.pack(), {"host": "8.8.8.8", "port": 53}, "ok"
 
     monkeypatch.setattr(server_mod, "send_query_with_failover", _forward_ok)
@@ -1428,9 +1388,7 @@ def test_resolve_query_bytes_ecs_result_metadata_in_query_log(
     out = DNSRecord.parse(resp)
     assert out.header.rcode == RCODE.NOERROR
 
-    result_entries = [
-        payload for name, payload in stats.calls if name == "record_query_result"
-    ]
+    result_entries = [payload for name, payload in stats.calls if name == "record_query_result"]
     assert result_entries
     _args, kwargs = result_entries[-1]
     result = kwargs.get("result", {})
@@ -1568,14 +1526,7 @@ def test_pipeline_stage_parse_formerr_on_empty_question(set_runtime_snapshot) ->
     """
 
     set_runtime_snapshot(plugins=[])
-    query = (
-        b"\xbe\xef"
-        + b"\x01\x00"
-        + b"\x00\x00"
-        + b"\x00\x00"
-        + b"\x00\x00"
-        + b"\x00\x00"
-    )
+    query = b"\xbe\xef" + b"\x01\x00" + b"\x00\x00" + b"\x00\x00" + b"\x00\x00" + b"\x00\x00"
     ctx = _make_ctx(query)
     early = server_mod._stage_parse(ctx)
     assert early is not None

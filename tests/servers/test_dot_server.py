@@ -460,7 +460,7 @@ def test_handle_conn_axfr_streams_messages_and_skips_empty(
             return axfr_query
         return b""
 
-    import foghorn.servers.server as server_mod
+    import foghorn.plugins.resolve.zone_records as zr_mod
 
     seen_ips: list[str] = []
 
@@ -472,7 +472,7 @@ def test_handle_conn_axfr_streams_messages_and_skips_empty(
         raise AssertionError("resolver should not run for AXFR")
 
     monkeypatch.setattr(dot_server_mod, "_read_exact", fake_read_exact)
-    monkeypatch.setattr(server_mod, "iter_axfr_messages", fake_iter_axfr_messages)
+    monkeypatch.setattr(zr_mod, "iter_axfr_messages", fake_iter_axfr_messages)
 
     writer = _FakeWriter()
 
@@ -517,7 +517,7 @@ def test_handle_conn_axfr_legacy_iter_signature_fallback(
             return axfr_query
         return b""
 
-    import foghorn.servers.server as server_mod
+    import foghorn.plugins.resolve.zone_records as zr_mod
 
     fallback_calls = {"n": 0}
 
@@ -526,7 +526,7 @@ def test_handle_conn_axfr_legacy_iter_signature_fallback(
         return [b"\x02" * 12]
 
     monkeypatch.setattr(dot_server_mod, "_read_exact", fake_read_exact)
-    monkeypatch.setattr(server_mod, "iter_axfr_messages", legacy_iter_axfr_messages)
+    monkeypatch.setattr(zr_mod, "iter_axfr_messages", legacy_iter_axfr_messages)
 
     writer = _FakeWriter()
 
@@ -665,9 +665,7 @@ def test_serve_dot_uses_executor_factory_and_bound_port_in_on_listen(
     import foghorn.servers.executors as executors_mod
 
     expected_executor = object()
-    monkeypatch.setattr(
-        executors_mod, "get_resolver_executor", lambda: expected_executor
-    )
+    monkeypatch.setattr(executors_mod, "get_resolver_executor", lambda: expected_executor)
 
     captured: dict[str, object] = {}
 

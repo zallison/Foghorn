@@ -500,20 +500,14 @@ class AxfrUpstreamConfig(BaseModel):
 
     host: str = Field(..., description="Upstream authoritative server hostname or IP.")
     port: int = Field(default=53, ge=1, le=65535, description="TCP port.")
-    timeout_ms: int = Field(
-        default=5000, ge=0, description="Transfer timeout in milliseconds."
-    )
+    timeout_ms: int = Field(default=5000, ge=0, description="Transfer timeout in milliseconds.")
     transport: str = Field(default="tcp", description="Transport: 'tcp' or 'dot'.")
     server_name: str | None = Field(default=None, description="TLS SNI name for DoT.")
-    verify: bool = Field(
-        default=True, description="TLS certificate verification for DoT."
-    )
+    verify: bool = Field(default=True, description="TLS certificate verification for DoT.")
     ca_file: str | None = Field(default=None, description="CA bundle path for DoT.")
     tsig: dict[str, str] | None = Field(
         default=None,
-        description=(
-            "Optional TSIG credentials for AXFR requests " "(name/secret/algorithm)."
-        ),
+        description=("Optional TSIG credentials for AXFR requests " "(name/secret/algorithm)."),
     )
 
     model_config = ConfigDict(extra="forbid")
@@ -955,16 +949,12 @@ class ZoneRecordsConfig(BaseModel):
     watchdog_max_directories: int = Field(
         default=256,
         ge=1,
-        description=(
-            "Maximum number of parent directories watched by watchdog observers."
-        ),
+        description=("Maximum number of parent directories watched by watchdog observers."),
     )
     watchdog_snapshot_max_entries: int = Field(
         default=4096,
         ge=1,
-        description=(
-            "Maximum number of per-file stat entries stored in polling snapshots."
-        ),
+        description=("Maximum number of per-file stat entries stored in polling snapshots."),
     )
     ttl: int = Field(default=300, ge=0)
     nxdomain_zones: list[str] | None = Field(
@@ -1453,9 +1443,7 @@ def _schedule_notify_axfr_refresh(zone_name: str, upstream: dict) -> None:
                             if pending:
                                 state["pending"] = False
                                 now_inner = time.time()
-                                next_allowed_at = float(
-                                    state.get("next_allowed_at", now_inner)
-                                )
+                                next_allowed_at = float(state.get("next_allowed_at", now_inner))
                                 delay_next = max(0.0, next_allowed_at - now_inner)
                             else:
                                 delay_next = 0.0
@@ -1584,12 +1572,15 @@ def _build_notify_response(
         )
 
     try:
-        from foghorn.servers import server as server_mod
+        from foghorn.servers.server_response_utils import (
+            _attach_ede_option,
+            _echo_client_edns,
+        )
 
         if req is not None:
-            server_mod._echo_client_edns(req, reply)
+            _echo_client_edns(req, reply)
         if req is not None and ede_code is not None:
-            server_mod._attach_ede_option(
+            _attach_ede_option(
                 req,
                 reply,
                 int(ede_code),
@@ -1600,10 +1591,10 @@ def _build_notify_response(
 
     wire = reply.pack()
     try:
-        from foghorn.servers import server as server_mod
+        from foghorn.servers.server_response_utils import _set_response_id
 
         if req is not None:
-            wire = server_mod._set_response_id(wire, req.header.id)
+            wire = _set_response_id(wire, req.header.id)
     except Exception:
         pass
     return wire
@@ -1843,19 +1834,13 @@ class ZoneRecords(BasePlugin):
             self._inline_records = []
 
         # Normalize zone suffix list for NXDOMAIN behaviour.
-        self._nxdomain_zones = helpers.normalize_zone_suffixes(
-            self.config.get("nxdomain_zones")
-        )
+        self._nxdomain_zones = helpers.normalize_zone_suffixes(self.config.get("nxdomain_zones"))
         self._any_query_enabled = bool(self.config.get("any_query_enabled", False))
-        _any_answer_rrset_limit_raw = as_int(
-            self.config.get("any_answer_rrset_limit", 16)
-        )
+        _any_answer_rrset_limit_raw = as_int(self.config.get("any_answer_rrset_limit", 16))
         if _any_answer_rrset_limit_raw is None:
             _any_answer_rrset_limit_raw = 16
         self._any_answer_rrset_limit = max(1, _any_answer_rrset_limit_raw)
-        _any_answer_record_limit_raw = as_int(
-            self.config.get("any_answer_record_limit", 64)
-        )
+        _any_answer_record_limit_raw = as_int(self.config.get("any_answer_record_limit", 64))
         if _any_answer_record_limit_raw is None:
             _any_answer_record_limit_raw = 64
         self._any_answer_record_limit = max(1, _any_answer_record_limit_raw)
@@ -1902,9 +1887,7 @@ class ZoneRecords(BasePlugin):
         )
         if _axfr_notify_rate_limit_raw is None:
             _axfr_notify_rate_limit_raw = 60
-        self._axfr_notify_rate_limit_per_target_per_minute = max(
-            1, _axfr_notify_rate_limit_raw
-        )
+        self._axfr_notify_rate_limit_per_target_per_minute = max(1, _axfr_notify_rate_limit_raw)
         notify_delay = as_int(self.config.get("axfr_notify_scheduled"))
         if notify_delay is not None and notify_delay < 0:
             notify_delay = None
@@ -1952,9 +1935,7 @@ class ZoneRecords(BasePlugin):
             update_helpers.get_default_tsig_key_source_loaders()
         )
         if dns_update_cfg:
-            self._dns_update_file_paths = update_helpers.collect_update_file_paths(
-                dns_update_cfg
-            )
+            self._dns_update_file_paths = update_helpers.collect_update_file_paths(dns_update_cfg)
         else:
             self._dns_update_file_paths = []
         self._dns_update_timestamps: dict[str, float] = {}
@@ -1979,9 +1960,7 @@ class ZoneRecords(BasePlugin):
         self._axfr_poll_min_interval = _axfr_poll_min_interval_raw
 
         # Watchdog configuration
-        _watchdog_min_interval_raw = as_float(
-            self.config.get("watchdog_min_interval_seconds", 1.0)
-        )
+        _watchdog_min_interval_raw = as_float(self.config.get("watchdog_min_interval_seconds", 1.0))
         if _watchdog_min_interval_raw is None:
             _watchdog_min_interval_raw = 1.0
         self._watchdog_min_interval = _watchdog_min_interval_raw
@@ -1999,9 +1978,7 @@ class ZoneRecords(BasePlugin):
         if _watchdog_max_files_raw is None:
             _watchdog_max_files_raw = 4096
         self._watchdog_max_files = max(1, _watchdog_max_files_raw)
-        _watchdog_max_directories_raw = as_int(
-            self.config.get("watchdog_max_directories", 256)
-        )
+        _watchdog_max_directories_raw = as_int(self.config.get("watchdog_max_directories", 256))
         if _watchdog_max_directories_raw is None:
             _watchdog_max_directories_raw = 256
         self._watchdog_max_directories = max(1, _watchdog_max_directories_raw)
@@ -2073,9 +2050,7 @@ class ZoneRecords(BasePlugin):
         owner = ip_to_reverse_owner(client_ip)
         if owner is None:
             return None
-        values = resolver._get_reverse_ptr_values(
-            self, owner, int(QTYPE.PTR), blocking=False
-        )
+        values = resolver._get_reverse_ptr_values(self, owner, int(QTYPE.PTR), blocking=False)
         if not values:
             return None
         host = min(str(value) for value in values)
@@ -2139,9 +2114,7 @@ class ZoneRecords(BasePlugin):
                 qtype_val = None
             return int(qtype_val) if isinstance(qtype_val, int) else None
 
-        def _iter_pipe_records(
-            source_label: str, lines: list[str]
-        ) -> list[tuple[str, int, str]]:
+        def _iter_pipe_records(source_label: str, lines: list[str]) -> list[tuple[str, int, str]]:
             out: list[tuple[str, int, str]] = []
             for raw_line in lines or []:
                 try:
@@ -2184,9 +2157,7 @@ class ZoneRecords(BasePlugin):
         for owner, qcode, value in _iter_pipe_records(
             "inline-config-records", [str(x) for x in inline]
         ):
-            sources_map.setdefault((owner, qcode, value), set()).add(
-                "inline-config-records"
-            )
+            sources_map.setdefault((owner, qcode, value), set()).add("inline-config-records")
 
         # Safe concurrent read from mappings when a watcher may be reloading.
         lock = getattr(self, "_records_lock", None)
@@ -2223,9 +2194,7 @@ class ZoneRecords(BasePlugin):
 
             owner_norm = dns_names.normalize_name(owner)
 
-            zone = helpers.find_zone_for_name(
-                owner_norm, zone_soa, zone_index=zone_suffix_index
-            )
+            zone = helpers.find_zone_for_name(owner_norm, zone_soa, zone_index=zone_suffix_index)
             try:
                 qtype_name = QTYPE.get(int(qcode), str(qcode))
             except Exception:
@@ -2233,9 +2202,7 @@ class ZoneRecords(BasePlugin):
 
             for v in list(values or []):
                 value_text = str(v)
-                sources = sorted(
-                    list(sources_map.get((owner_norm, int(qcode), value_text), set()))
-                )
+                sources = sorted(list(sources_map.get((owner_norm, int(qcode), value_text), set())))
                 rows.append(
                     {
                         "zone": str(zone) if zone is not None else None,
@@ -2250,17 +2217,13 @@ class ZoneRecords(BasePlugin):
         summary: dict[str, object] = {
             "zones": len(zones),
             "rrsets": len(records_map),
-            "records": int(
-                sum(len(entry[1] or []) for _k, entry in records_map.items())
-            ),
+            "records": int(sum(len(entry[1] or []) for _k, entry in records_map.items())),
             "owners": len(name_index),
         }
         dns_update_cfg = getattr(self, "_dns_update_config", None)
         if isinstance(dns_update_cfg, dict):
             persistence_cfg = dns_update_cfg.get("persistence")
-            if isinstance(persistence_cfg, dict) and bool(
-                persistence_cfg.get("enabled", False)
-            ):
+            if isinstance(persistence_cfg, dict) and bool(persistence_cfg.get("enabled", False)):
                 journal_state_dir = getattr(self, "_dns_update_journal_state_dir", None)
                 per_zone_state: dict[str, dict[str, object]] = {}
                 zones_raw = dns_update_cfg.get("zones")
@@ -2277,9 +2240,7 @@ class ZoneRecords(BasePlugin):
                 except Exception:
                     load_manifest = None
                 for zone in configured_zones:
-                    seq = int(
-                        getattr(self, "_dynamic_last_seq_by_zone", {}).get(zone, 0) or 0
-                    )
+                    seq = int(getattr(self, "_dynamic_last_seq_by_zone", {}).get(zone, 0) or 0)
                     zone_state: dict[str, object] = {"last_seq": seq}
                     if journal_state_dir and callable(load_manifest):
                         try:
@@ -2300,21 +2261,11 @@ class ZoneRecords(BasePlugin):
                     "replay_duration_seconds": float(
                         getattr(self, "_dns_update_replay_duration_seconds", 0.0) or 0.0
                     ),
-                    "replay_entries": int(
-                        getattr(self, "_dns_update_replay_entries", 0) or 0
-                    ),
-                    "compactions": int(
-                        getattr(self, "_dns_update_compact_count", 0) or 0
-                    ),
-                    "rate_limit_hits": int(
-                        getattr(self, "_dns_update_rate_limit_hits", 0) or 0
-                    ),
-                    "notify_sent": int(
-                        getattr(self, "_dns_update_notify_sent", 0) or 0
-                    ),
-                    "notify_failed": int(
-                        getattr(self, "_dns_update_notify_failed", 0) or 0
-                    ),
+                    "replay_entries": int(getattr(self, "_dns_update_replay_entries", 0) or 0),
+                    "compactions": int(getattr(self, "_dns_update_compact_count", 0) or 0),
+                    "rate_limit_hits": int(getattr(self, "_dns_update_rate_limit_hits", 0) or 0),
+                    "notify_sent": int(getattr(self, "_dns_update_notify_sent", 0) or 0),
+                    "notify_failed": int(getattr(self, "_dns_update_notify_failed", 0) or 0),
                     "zones": per_zone_state,
                 }
 
@@ -2578,9 +2529,7 @@ class ZoneRecords(BasePlugin):
         if not isinstance(dns_update_cfg, dict):
             return None
         persistence_cfg = dns_update_cfg.get("persistence", {})
-        if not isinstance(persistence_cfg, dict) or not bool(
-            persistence_cfg.get("enabled", False)
-        ):
+        if not isinstance(persistence_cfg, dict) or not bool(persistence_cfg.get("enabled", False)):
             return None
         state_dir = persistence_cfg.get("state_dir")
         if not state_dir:
@@ -2657,9 +2606,7 @@ class ZoneRecords(BasePlugin):
             if file_path is not None and str(file_path).strip():
                 chosen = os.path.expanduser(str(file_path).strip())
                 if chosen not in allowed_paths:
-                    raise ValueError(
-                        "file_path is not allowed by admin_editable_file_paths"
-                    )
+                    raise ValueError("file_path is not allowed by admin_editable_file_paths")
                 target_path = chosen
             else:
                 target_path = str(allowed_paths[0])
@@ -2694,9 +2641,7 @@ class ZoneRecords(BasePlugin):
             with open(target_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(out_lines).rstrip("\n") + "\n")
 
-        source_label = (
-            str(target_path) if target_path is not None else "admin-temporary"
-        )
+        source_label = str(target_path) if target_path is not None else "admin-temporary"
         zone_apex = self._admin_resolve_commit_apex(owner_norm)
         journal_writer = self._admin_optional_journal_writer(zone_apex)
         actor = {
@@ -2812,9 +2757,7 @@ class ZoneRecords(BasePlugin):
             if file_path is not None and str(file_path).strip():
                 chosen = os.path.expanduser(str(file_path).strip())
                 if chosen not in allowed_paths:
-                    raise ValueError(
-                        "file_path is not allowed by admin_editable_file_paths"
-                    )
+                    raise ValueError("file_path is not allowed by admin_editable_file_paths")
                 target_path = chosen
             else:
                 target_path = str(allowed_paths[0])
@@ -2845,9 +2788,7 @@ class ZoneRecords(BasePlugin):
                         continue
                     out_lines.append(raw_line)
                 with open(target_path, "w", encoding="utf-8") as f:
-                    f.write(
-                        "\n".join(out_lines).rstrip("\n") + ("\n" if out_lines else "")
-                    )
+                    f.write("\n".join(out_lines).rstrip("\n") + ("\n" if out_lines else ""))
 
         actions: list[dict[str, object]]
         if qtype_i is None:
@@ -2996,9 +2937,7 @@ class ZoneRecords(BasePlugin):
             )
         self._name_index = name_index
         wildcard_owners = [
-            owner
-            for owner in name_index
-            if helpers.is_wildcard_domain_pattern(str(owner))
+            owner for owner in name_index if helpers.is_wildcard_domain_pattern(str(owner))
         ]
         self._wildcard_owners = helpers.sort_wildcard_patterns(wildcard_owners)
 
@@ -3067,9 +3006,7 @@ class ZoneRecords(BasePlugin):
                 replay_entries += max(0, int(last_seq))
             self.records = merged_records
             self._rebuild_indexes_from_records()
-        self._dns_update_replay_duration_seconds = max(
-            0.0, float(time.time() - replay_started_at)
-        )
+        self._dns_update_replay_duration_seconds = max(0.0, float(time.time() - replay_started_at))
         self._dns_update_replay_entries = int(replay_entries)
         logger.info(
             "DNS UPDATE journal replay: %d zones, %d entries, " "%.3fs (state_dir=%s)",
@@ -3079,9 +3016,7 @@ class ZoneRecords(BasePlugin):
             state_dir,
         )
 
-    def compact_dns_update_journals(
-        self, zone_apex: str | None = None
-    ) -> dict[str, bool]:
+    def compact_dns_update_journals(self, zone_apex: str | None = None) -> dict[str, bool]:
         """Brief: Manually compact DNS UPDATE journals for one or all configured zones.
 
         Inputs:
@@ -3096,9 +3031,7 @@ class ZoneRecords(BasePlugin):
         if not isinstance(dns_update_cfg, dict):
             return result
         persistence_cfg = dns_update_cfg.get("persistence", {})
-        if not isinstance(persistence_cfg, dict) or not bool(
-            persistence_cfg.get("enabled", False)
-        ):
+        if not isinstance(persistence_cfg, dict) or not bool(persistence_cfg.get("enabled", False)):
             return result
         state_dir = getattr(self, "_dns_update_journal_state_dir", None)
         if not state_dir:

@@ -160,7 +160,7 @@ async def _handle_conn(
     try:
         from dnslib import QTYPE, DNSRecord
 
-        from foghorn.servers import server as _server_mod
+        from foghorn.plugins.resolve.zone_records import iter_axfr_messages
 
         while True:
             if query_count >= max(1, int(max_queries)):
@@ -171,9 +171,7 @@ async def _handle_conn(
             ln = int.from_bytes(hdr, byteorder="big")
             if ln <= 0:  # pragma: no cover - network error
                 break
-            query = await asyncio.wait_for(
-                _read_exact(reader, ln), timeout=idle_timeout
-            )
+            query = await asyncio.wait_for(_read_exact(reader, ln), timeout=idle_timeout)
             if len(query) != ln:  # pragma: no cover - network error
                 break
 
@@ -191,15 +189,13 @@ async def _handle_conn(
 
             if is_transfer and req is not None:
                 try:
-                    messages = _server_mod.iter_axfr_messages(req, client_ip, query)
+                    messages = iter_axfr_messages(req, client_ip, query)
                 except TypeError:
-                    messages = _server_mod.iter_axfr_messages(req)
+                    messages = iter_axfr_messages(req)
                 for wire in messages:
                     if not wire:
                         continue
-                    if not await write_framed(
-                        writer, wire, client_ip=client_ip, log=logger
-                    ):
+                    if not await write_framed(writer, wire, client_ip=client_ip, log=logger):
                         break
                 break
 
@@ -211,9 +207,7 @@ async def _handle_conn(
             if not response:
                 break
             query_count += 1
-            if not await write_framed(
-                writer, response, client_ip=client_ip, log=logger
-            ):
+            if not await write_framed(writer, response, client_ip=client_ip, log=logger):
                 break
     except TimeoutError:  # pragma: no cover - defensive: idle timeout closes connection
         logger.debug("DoT handler idle timeout for client %s", client_ip)

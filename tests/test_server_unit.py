@@ -13,7 +13,8 @@ from dnslib import QTYPE, RCODE, RR, A, DNSRecord
 
 from foghorn.plugins.cache.in_memory_ttl import InMemoryTTLCache
 from foghorn.plugins.resolve import base as plugin_base
-from foghorn.servers.server import compute_effective_ttl, send_query_with_failover
+from foghorn.servers.server import send_query_with_failover
+from foghorn.servers.server_response_utils import compute_effective_ttl
 from foghorn.servers.udp_server import DNSUDPHandler, _set_response_id
 
 

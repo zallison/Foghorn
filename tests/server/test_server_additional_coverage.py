@@ -153,7 +153,7 @@ def test_ensure_edns_request_does_not_add_opt_when_missing() -> None:
       - None; asserts no OPT RR is injected.
     """
 
-    from foghorn.servers.server import _ensure_edns_request
+    from foghorn.servers.server_response_utils import _ensure_edns_request
 
     req = DNSRecord.question("edns.example", "A")
     assert not any(rr.rtype == QTYPE.OPT for rr in (req.ar or []))
@@ -176,7 +176,7 @@ def test_ensure_edns_request_preserves_client_do_bit() -> None:
 
     from dnslib import EDNS0
 
-    from foghorn.servers.server import _ensure_edns_request
+    from foghorn.servers.server_response_utils import _ensure_edns_request
 
     req = DNSRecord.question("edns-do.example", "A")
     req.add_ar(EDNS0(udp_len=1232, flags="do"))
@@ -189,9 +189,7 @@ def test_ensure_edns_request_preserves_client_do_bit() -> None:
     assert bool(flags & 0x8000) is True
 
 
-def test_handle_pre_deny_records_stats_and_query_result(
-    monkeypatch, set_runtime_snapshot
-):
+def test_handle_pre_deny_records_stats_and_query_result(monkeypatch, set_runtime_snapshot):
     """Brief: pre-resolve deny path records stats and NXDOMAIN.
 
     Inputs:
@@ -201,7 +199,7 @@ def test_handle_pre_deny_records_stats_and_query_result(
       - None; asserts NXDOMAIN and key stats calls are present.
     """
 
-    from foghorn.servers.server import PluginDecision
+    from foghorn.plugins.resolve.base import PluginDecision
 
     class _PreDeny:
         def pre_resolve(self, qname, qtype, data, ctx):
@@ -213,13 +211,9 @@ def test_handle_pre_deny_records_stats_and_query_result(
     q = DNSRecord.question("predeny-stats.example", "A")
 
     def _forbidden_send_query_with_failover(*_a, **_kw):
-        raise AssertionError(
-            "send_query_with_failover should not be called for pre-plugin deny"
-        )
+        raise AssertionError("send_query_with_failover should not be called for pre-plugin deny")
 
-    monkeypatch.setattr(
-        srv, "send_query_with_failover", _forbidden_send_query_with_failover
-    )
+    monkeypatch.setattr(srv, "send_query_with_failover", _forbidden_send_query_with_failover)
 
     stats = _Stats()
     set_runtime_snapshot(
@@ -241,9 +235,7 @@ def test_handle_pre_deny_records_stats_and_query_result(
     assert "record_query_result" in kinds
 
 
-def test_handle_pre_override_records_stats_and_query_result(
-    monkeypatch, set_runtime_snapshot
-):
+def test_handle_pre_override_records_stats_and_query_result(monkeypatch, set_runtime_snapshot):
     """Brief: pre-resolve override path records stats and uses override reply.
 
     Inputs:
@@ -253,7 +245,7 @@ def test_handle_pre_override_records_stats_and_query_result(
       - None; asserts stats calls present for override path.
     """
 
-    from foghorn.servers.server import PluginDecision
+    from foghorn.plugins.resolve.base import PluginDecision
 
     class _PreOverride:
         def pre_resolve(self, qname, qtype, data, ctx):
@@ -271,9 +263,7 @@ def test_handle_pre_override_records_stats_and_query_result(
             "send_query_with_failover should not be called for pre-plugin override"
         )
 
-    monkeypatch.setattr(
-        srv, "send_query_with_failover", _forbidden_send_query_with_failover
-    )
+    monkeypatch.setattr(srv, "send_query_with_failover", _forbidden_send_query_with_failover)
 
     stats = _Stats()
     set_runtime_snapshot(
@@ -322,9 +312,7 @@ def test_handle_no_upstreams_with_stats_records_query_result(set_runtime_snapsho
     assert "record_query_result" in kinds
 
 
-def test_handle_all_failed_with_stats_records_upstream_rcode(
-    monkeypatch, set_runtime_snapshot
-):
+def test_handle_all_failed_with_stats_records_upstream_rcode(monkeypatch, set_runtime_snapshot):
     """Brief: All-upstreams-failed path records upstream result and upstream rcode.
 
     Inputs:
@@ -418,9 +406,7 @@ def test_handle_upstream_success_records_query_result_upstream_id_and_url(
 
 
 # ---- DNSSEC validate branches ----
-def testfoghorn_dnssec_dnssec_validate_upstream_ad_pass(
-    monkeypatch, set_runtime_snapshot
-):
+def testfoghorn_dnssec_dnssec_validate_upstream_ad_pass(monkeypatch, set_runtime_snapshot):
 
     base_q = DNSRecord.question("ad.example", "A")
     ok = _mk_ok_reply(base_q, ad=1)
@@ -488,9 +474,7 @@ def testfoghorn_dnssec_dnssec_validate_local_true(monkeypatch, set_runtime_snaps
     assert DNSRecord.parse(s1.sent[-1][0]).header.rcode == RCODE.NOERROR
 
 
-def test_resolve_core_dnssec_upstream_ad_shared_helper(
-    monkeypatch, set_runtime_snapshot
-):
+def test_resolve_core_dnssec_upstream_ad_shared_helper(monkeypatch, set_runtime_snapshot):
     """Brief: _resolve_core uses the shared DNSSEC helper for upstream_ad.
 
     Inputs:
@@ -532,9 +516,7 @@ def test_resolve_core_dnssec_upstream_ad_shared_helper(
     assert "record_dnssec_status" in kinds
 
 
-def test_no_upstreams_with_client_edns_preserves_opt_payload(
-    monkeypatch, set_runtime_snapshot
-):
+def test_no_upstreams_with_client_edns_preserves_opt_payload(monkeypatch, set_runtime_snapshot):
     """Brief: SERVFAIL/no-upstreams path echoes client EDNS OPT and payload size.
 
     Inputs:
@@ -620,7 +602,7 @@ def test_handle_pre_plugin_deny_with_client_edns_produces_nxdomain_with_opt(
         def pre_resolve(self, qname, qtype, data, ctx):  # noqa: D401
             """Inputs: qname/qtype/wire/ctx. Outputs: deny decision."""
 
-            return srv.PluginDecision(action="deny")
+            return plugin_base.PluginDecision(action="deny")
 
         def post_resolve(self, qname, qtype, data, ctx):  # noqa: D401
             """Inputs: qname/qtype/wire/ctx. Outputs: no-op decision."""
@@ -1017,10 +999,7 @@ def test_is_source_ip_trusted_for_ecs_branches() -> None:
 
     assert srv._is_source_ip_trusted_for_ecs("10.0.0.1", []) is False
     assert srv._is_source_ip_trusted_for_ecs("not-an-ip", ["10.0.0.0/8"]) is False
-    assert (
-        srv._is_source_ip_trusted_for_ecs("10.1.2.3", ["bad-cidr", "10.0.0.0/8"])
-        is True
-    )
+    assert srv._is_source_ip_trusted_for_ecs("10.1.2.3", ["bad-cidr", "10.0.0.0/8"]) is True
     assert srv._is_source_ip_trusted_for_ecs("1.2.3.4", ["10.0.0.0/8"]) is False
 
 
@@ -1112,9 +1091,7 @@ def test_record_suppressed_query_log_drop_candidate_branches() -> None:
 
         record_suppressed_query_log_drop_candidate = 42
 
-    srv._record_suppressed_query_log_drop_candidate(
-        _NonCallable(), rcode="NOERROR", status="ok"
-    )
+    srv._record_suppressed_query_log_drop_candidate(_NonCallable(), rcode="NOERROR", status="ok")
 
     calls: list[tuple[str | None, str | None]] = []
 
@@ -1133,9 +1110,7 @@ def test_record_suppressed_query_log_drop_candidate_branches() -> None:
         ) -> None:
             calls.append((rcode, status))
 
-    srv._record_suppressed_query_log_drop_candidate(
-        _GoodStats(), rcode="NOERROR", status="ok"
-    )
+    srv._record_suppressed_query_log_drop_candidate(_GoodStats(), rcode="NOERROR", status="ok")
     assert calls == [("NOERROR", "ok")]
 
     class _RaisingStats:
@@ -1170,6 +1145,4 @@ def test_record_suppressed_query_log_drop_candidate_branches() -> None:
         def __getattr__(self, name: str) -> object:
             raise RuntimeError("boom")
 
-    srv._record_suppressed_query_log_drop_candidate(
-        _BoomGetattr(), rcode=None, status=None
-    )
+    srv._record_suppressed_query_log_drop_candidate(_BoomGetattr(), rcode=None, status=None)

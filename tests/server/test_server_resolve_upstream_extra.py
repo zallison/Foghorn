@@ -16,7 +16,6 @@ from types import SimpleNamespace
 import pytest
 from dnslib import DNSRecord, RCODE
 
-import foghorn.servers.server as server_mod
 import foghorn.servers.server_resolve_upstream as sru_mod
 from foghorn.servers.dns_runtime_state import DNSRuntimeState
 
@@ -142,13 +141,6 @@ def test_master_mode_returns_refused_without_forwarding() -> None:
     assert ede_t == "forwarding disabled (resolver.mode=master)"
     assert early is None
 
-    # The legacy "none" mode is an alias for master.
-    reply2, _, reason2, _, _, _, _, _ = _call(
-        _handler(resolver_mode="none"), _boom_send
-    )
-    assert reason2 == "no_forwarding"
-    assert DNSRecord.parse(reply2).header.rcode == RCODE.REFUSED
-
 
 def test_recursive_mode_uses_recursive_resolver(monkeypatch) -> None:
     """Brief: Recursive mode delegates to RecursiveResolver.resolve().
@@ -167,7 +159,7 @@ def test_recursive_mode_uses_recursive_resolver(monkeypatch) -> None:
         def resolve(self, req):
             return b"recursive-wire", "root-a"
 
-    monkeypatch.setattr(server_mod, "RecursiveResolver", _FakeRecursiveResolver)
+    monkeypatch.setattr(sru_mod, "RecursiveResolver", _FakeRecursiveResolver)
     handler = _handler(resolver_mode="recursive")
     reply, used, reason, url, uid, _, _, early = _call(handler, _boom_send)
     assert reply == b"recursive-wire"
@@ -201,7 +193,7 @@ def test_recursive_mode_snap_cfg_failure_falls_back(monkeypatch) -> None:
         def resolve(self, req):
             return b"wire", None
 
-    monkeypatch.setattr(server_mod, "RecursiveResolver", _FakeRecursiveResolver)
+    monkeypatch.setattr(sru_mod, "RecursiveResolver", _FakeRecursiveResolver)
     handler = _handler(resolver_mode="recursive")
     reply, _, reason, _, _, _, _, _ = _call(handler, _boom_send, snap=_BadSnap())
     assert reply == b"wire"

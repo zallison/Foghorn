@@ -13,6 +13,7 @@ import asyncio
 import base64
 import http.client
 import json
+import os
 import sys
 import time
 import types
@@ -359,9 +360,7 @@ def test_admin_fallback_disabled_returns_none(monkeypatch: Any, tmp_path) -> Non
     assert handle is None
 
 
-def test_admin_fallback_logs_with_limit_and_static_files(
-    monkeypatch: Any, tmp_path
-) -> None:
+def test_admin_fallback_logs_with_limit_and_static_files(monkeypatch: Any, tmp_path) -> None:
     """Brief: Threaded admin HTTP /logs handles limit and serves static files with path protection.
 
     Inputs:
@@ -659,18 +658,14 @@ def test_admin_fallback_config_raw_and_save(monkeypatch: Any, tmp_path) -> None:
     def fake_kill(pid: int, sig: int) -> None:
         kill_calls["args"] = (pid, sig)
 
-    monkeypatch.setattr(web_mod.os, "kill", fake_kill)
+    monkeypatch.setattr(os, "kill", fake_kill)
 
     # Create a temporary config file.
     cfg_path = tmp_path / "config.yaml"
 
     # Use a schema-valid v2 config so /config/save can parse + validate it.
     initial_yaml = (
-        "upstreams:\n"
-        "  endpoints:\n"
-        "  - host: 8.8.8.8\n"
-        "server:\n"
-        "  listen: {}\n"
+        "upstreams:\n" "  endpoints:\n" "  - host: 8.8.8.8\n" "server:\n" "  listen: {}\n"
     )
     cfg_path.write_text(initial_yaml, encoding="utf-8")
 
@@ -1119,13 +1114,9 @@ def test_admin_prefers_uvicorn_when_asyncio_ok(monkeypatch: Any) -> None:
 
     def fail_admin_threaded(*_a: Any, **_kw: Any) -> None:
         used_fallback["used"] = True
-        raise AssertionError(
-            "threaded admin fallback should not be used when asyncio works"
-        )
+        raise AssertionError("threaded admin fallback should not be used when asyncio works")
 
-    monkeypatch.setattr(
-        web_mod, "_start_admin_server_threaded", fail_admin_threaded, raising=True
-    )
+    monkeypatch.setattr(web_mod, "_start_admin_server_threaded", fail_admin_threaded, raising=True)
 
     class DummyConfig:
         def __init__(self, *a: Any, **kw: Any) -> None:
@@ -1246,13 +1237,9 @@ def test_doh_prefers_uvicorn_when_asyncio_ok(monkeypatch: Any) -> None:
 
     def fail_threaded_start(*_a: Any, **_kw: Any) -> None:
         used_fallback["used"] = True
-        raise AssertionError(
-            "threaded DoH fallback should not be used when asyncio works"
-        )
+        raise AssertionError("threaded DoH fallback should not be used when asyncio works")
 
-    monkeypatch.setattr(
-        doh_mod, "_start_doh_server_threaded", fail_threaded_start, raising=True
-    )
+    monkeypatch.setattr(doh_mod, "_start_doh_server_threaded", fail_threaded_start, raising=True)
 
     # Provide a dummy uvicorn implementation that does not touch real sockets.
     class DummyConfig:

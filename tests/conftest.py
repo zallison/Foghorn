@@ -26,13 +26,9 @@ if SRC_DIR not in sys.path:
 try:
     # Alias old module paths to their new locations under the examples package.
     _examples_mod = importlib.import_module("foghorn.plugins.resolve.examples.examples")
-    _dns_prefetch_mod = importlib.import_module(
-        "foghorn.plugins.resolve.examples.dns_prefetch"
-    )
+    _dns_prefetch_mod = importlib.import_module("foghorn.plugins.resolve.examples.dns_prefetch")
     _greylist_mod = importlib.import_module("foghorn.plugins.resolve.examples.greylist")
-    _ndf_mod = importlib.import_module(
-        "foghorn.plugins.resolve.examples.new_domain_filter"
-    )
+    _ndf_mod = importlib.import_module("foghorn.plugins.resolve.examples.new_domain_filter")
 
     sys.modules.setdefault(
         "foghorn.plugins.resolve.examples",
@@ -97,6 +93,35 @@ def clear_dns_cache_between_tests():
     except Exception:  # pragma: no cover
         pass  # pragma: no cover
     yield
+
+
+@pytest.fixture(autouse=True)
+def clear_upstream_health_between_tests():
+    """
+    Brief: Reset shared upstream health/probe state between tests.
+
+    Inputs:
+      - None
+
+    Outputs:
+      - None
+
+    Notes:
+      - DNSRuntimeState keeps upstream health as class-level mutable state.
+        Tests exercising failure paths mark upstreams down with backoff
+        (down_until in the future); without a reset that state leaks into
+        later tests, whose upstream selection then filters the marked
+        upstreams out and sees an empty candidate list. Clearing before each
+        test keeps selection deterministic and order-independent.
+    """
+    try:
+        from foghorn.servers.dns_runtime_state import DNSRuntimeState
+
+        DNSRuntimeState.upstream_health.clear()
+        DNSRuntimeState.upstream_probe_percent = None
+        DNSRuntimeState._upstream_rr_index = 0
+    except Exception:  # pragma: no cover
+        pass  # pragma: no cover
 
 
 @pytest.fixture(autouse=True)
@@ -244,9 +269,7 @@ def close_plugin_watchdogs_after_tests(monkeypatch):
     try:
         from foghorn.plugins.resolve.etc_hosts import EtcHosts
 
-        monkeypatch.setattr(
-            EtcHosts, "setup", _wrap_instance_setup(EtcHosts.setup), raising=True
-        )
+        monkeypatch.setattr(EtcHosts, "setup", _wrap_instance_setup(EtcHosts.setup), raising=True)
     except Exception:  # pragma: no cover - import/environment edge
         pass
 

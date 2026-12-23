@@ -169,9 +169,7 @@ def test_sender_matches_upstream_covers_input_validation_and_matching(
         lambda _host: {"198.51.100.7"},
         raising=True,
     )
-    assert (
-        mod._sender_matches_upstream("198.51.100.7", {"host": "notify.example"}) is True
-    )
+    assert mod._sender_matches_upstream("198.51.100.7", {"host": "notify.example"}) is True
 
 
 def test_resolve_notify_sender_upstream_from_candidates_handles_cache_and_empty_inputs(
@@ -390,10 +388,7 @@ def test_resolve_notify_sender_for_zone_normalizes_zone_and_filters_entries(
     assert captured["upstreams"] == [{"host": "198.51.100.9"}]
     assert captured["scope"] == "zone:example.com"
     assert mod._resolve_notify_sender_for_zone(plugin, ".", "192.0.2.5") is None
-    assert (
-        mod._resolve_notify_sender_for_zone(plugin, "missing.example", "192.0.2.5")
-        is None
-    )
+    assert mod._resolve_notify_sender_for_zone(plugin, "missing.example", "192.0.2.5") is None
 
 
 def test_zone_has_axfr_config_handles_invalid_entries() -> None:
@@ -412,9 +407,7 @@ def test_zone_has_axfr_config_handles_invalid_entries() -> None:
     assert mod._zone_has_axfr_config(plugin, ".") is False
 
 
-def test_get_zone_notify_min_refresh_seconds_normalizes_and_handles_bad_values() -> (
-    None
-):
+def test_get_zone_notify_min_refresh_seconds_normalizes_and_handles_bad_values() -> None:
     """Brief: Zone min-refresh helper clamps negatives and handles parse failures.
 
     Inputs:
@@ -434,16 +427,10 @@ def test_get_zone_notify_min_refresh_seconds_normalizes_and_handles_bad_values()
     assert mod._get_zone_notify_min_refresh_seconds(plugin_ok, "example.com") == 2.5
     assert mod._get_zone_notify_min_refresh_seconds(plugin_ok, "missing.example") == 0.0
 
-    plugin_negative = _Plugin(
-        axfr_zones=[{"zone": "example.com", "minimum_reload_time": -9}]
-    )
-    assert (
-        mod._get_zone_notify_min_refresh_seconds(plugin_negative, "example.com") == 0.0
-    )
+    plugin_negative = _Plugin(axfr_zones=[{"zone": "example.com", "minimum_reload_time": -9}])
+    assert mod._get_zone_notify_min_refresh_seconds(plugin_negative, "example.com") == 0.0
 
-    plugin_bad = _Plugin(
-        axfr_zones=[{"zone": "example.com", "minimum_reload_time": "bad"}]
-    )
+    plugin_bad = _Plugin(axfr_zones=[{"zone": "example.com", "minimum_reload_time": "bad"}])
     assert mod._get_zone_notify_min_refresh_seconds(plugin_bad, "example.com") == 0.0
 
 
@@ -498,7 +485,7 @@ def test_build_notify_response_uses_server_helpers_when_available(
       - None
     """
 
-    import foghorn.servers.server as server_mod
+    import foghorn.servers.server_response_utils as server_response_utils
 
     req = DNSRecord(DNSHeader(id=22), q=DNSQuestion("example.com", QTYPE.SOA))
     req.header.opcode = OPCODE.NOTIFY
@@ -508,18 +495,16 @@ def test_build_notify_response_uses_server_helpers_when_available(
     def _echo(_req: DNSRecord, _reply: DNSRecord) -> None:
         calls["echo"] = True
 
-    def _attach(
-        _req: DNSRecord, _reply: DNSRecord, code: int, text: str | None
-    ) -> None:
+    def _attach(_req: DNSRecord, _reply: DNSRecord, code: int, text: str | None) -> None:
         calls["ede"] = (code, text)
 
     def _set_id(wire: bytes, req_id: int) -> bytes:
         calls["set_id"] = req_id
         return wire
 
-    monkeypatch.setattr(server_mod, "_echo_client_edns", _echo, raising=True)
-    monkeypatch.setattr(server_mod, "_attach_ede_option", _attach, raising=True)
-    monkeypatch.setattr(server_mod, "_set_response_id", _set_id, raising=True)
+    monkeypatch.setattr(server_response_utils, "_echo_client_edns", _echo, raising=True)
+    monkeypatch.setattr(server_response_utils, "_attach_ede_option", _attach, raising=True)
+    monkeypatch.setattr(server_response_utils, "_set_response_id", _set_id, raising=True)
 
     response_wire = mod._build_notify_response(
         req.pack(),
@@ -599,9 +584,7 @@ def test_handle_notify_opcode_uses_fallback_qname_and_skips_global_when_zone_has
     ctx = PluginContext(client_ip="192.0.2.2", listener="tcp")
     req = DNSRecord(DNSHeader(id=9, opcode=OPCODE.NOTIFY)).pack()  # no questions
 
-    monkeypatch.setattr(
-        mod, "_notify_sender_is_rate_limited", lambda _ip: False, raising=True
-    )
+    monkeypatch.setattr(mod, "_notify_sender_is_rate_limited", lambda _ip: False, raising=True)
     monkeypatch.setattr(
         mod,
         "_resolve_notify_sender_for_zone",
@@ -615,9 +598,7 @@ def test_handle_notify_opcode_uses_fallback_qname_and_skips_global_when_zone_has
         global_calls["n"] += 1
         return {"host": "198.51.100.99"}
 
-    monkeypatch.setattr(
-        mod, "_resolve_notify_sender_upstream", _global_lookup, raising=True
-    )
+    monkeypatch.setattr(mod, "_resolve_notify_sender_upstream", _global_lookup, raising=True)
 
     decision = mod._handle_notify_opcode(
         plugin,
@@ -652,9 +633,7 @@ def test_handle_notify_opcode_uses_global_fallback_and_initializes_metadata(
     req.header.opcode = OPCODE.NOTIFY
     upstream = {"host": "198.51.100.7", "port": 53}
 
-    monkeypatch.setattr(
-        mod, "_notify_sender_is_rate_limited", lambda _ip: False, raising=True
-    )
+    monkeypatch.setattr(mod, "_notify_sender_is_rate_limited", lambda _ip: False, raising=True)
     monkeypatch.setattr(
         mod,
         "_resolve_notify_sender_for_zone",
@@ -708,9 +687,7 @@ def test_handle_notify_opcode_refuses_rate_limited_sender(
     ctx = PluginContext(client_ip="192.0.2.7", listener="tcp")
     req = DNSRecord.question("example.com", "SOA")
     req.header.opcode = OPCODE.NOTIFY
-    monkeypatch.setattr(
-        mod, "_notify_sender_is_rate_limited", lambda _ip: True, raising=True
-    )
+    monkeypatch.setattr(mod, "_notify_sender_is_rate_limited", lambda _ip: True, raising=True)
 
     decision = mod._handle_notify_opcode(
         plugin,

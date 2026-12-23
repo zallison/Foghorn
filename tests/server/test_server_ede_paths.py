@@ -14,6 +14,7 @@ import pytest
 from dnslib import EDNS0, OPCODE, QTYPE, RCODE, DNSRecord, EDNSOption
 
 import foghorn.servers.server as srv
+from foghorn.plugins.resolve import base as plugin_base
 
 
 def _make_edns_query(name: str = "ede.example", qtype: str = "A") -> DNSRecord:
@@ -69,7 +70,7 @@ class _PreDenyDefault:
     def pre_resolve(self, qname, qtype, data, ctx):
         """Inputs: qname/qtype/wire/ctx. Outputs: deny decision without hints."""
 
-        return srv.PluginDecision(action="deny")
+        return plugin_base.PluginDecision(action="deny")
 
     def post_resolve(self, qname, qtype, data, ctx):  # pragma: no cover - unused
         return None
@@ -79,7 +80,7 @@ class _PreDenyRateLimit:
     def pre_resolve(self, qname, qtype, data, ctx):
         """Inputs: qname/qtype/wire/ctx. Outputs: deny decision with rate_limit stat."""
 
-        return srv.PluginDecision(action="deny", stat="rate_limit")
+        return plugin_base.PluginDecision(action="deny", stat="rate_limit")
 
     def post_resolve(self, qname, qtype, data, ctx):  # pragma: no cover - unused
         return None
@@ -89,7 +90,7 @@ class _PreDenyOverrideEde:
     def pre_resolve(self, qname, qtype, data, ctx):
         """Inputs: qname/qtype/wire/ctx. Outputs: deny decision with custom EDE."""
 
-        return srv.PluginDecision(
+        return plugin_base.PluginDecision(
             action="deny",
             ede_code=0,
             ede_text="custom pre failure",
@@ -143,9 +144,7 @@ def _setup_shared(
         (_PreDenyOverrideEde, (0, "custom pre failure")),
     ],
 )
-def test_pre_deny_nxdomain_attaches_expected_ede(
-    plugin_cls, expected, set_runtime_snapshot
-):
+def test_pre_deny_nxdomain_attaches_expected_ede(plugin_cls, expected, set_runtime_snapshot):
     """Brief: Pre-resolve deny decisions attach appropriate EDE options.
 
     Inputs:
@@ -182,7 +181,7 @@ class _PostDenyDefault:
     def post_resolve(self, qname, qtype, data, ctx):
         """Inputs: qname/qtype/wire/ctx. Outputs: deny decision without hints."""
 
-        return srv.PluginDecision(action="deny")
+        return plugin_base.PluginDecision(action="deny")
 
 
 class _PostDenyOverrideEde:
@@ -196,7 +195,7 @@ class _PostDenyOverrideEde:
     def post_resolve(self, qname, qtype, data, ctx):
         """Inputs: qname/qtype/wire/ctx. Outputs: deny decision with custom EDE."""
 
-        return srv.PluginDecision(
+        return plugin_base.PluginDecision(
             action="deny",
             ede_code=0,
             ede_text="custom post failure",
@@ -361,9 +360,7 @@ def test_post_resolve_exception_fail_closed_servfail(monkeypatch, set_runtime_sn
     assert "_PostRaises" in text
 
 
-def test_all_upstreams_failed_servfail_has_network_error_ede(
-    monkeypatch, set_runtime_snapshot
-):
+def test_all_upstreams_failed_servfail_has_network_error_ede(monkeypatch, set_runtime_snapshot):
     """Brief: All-upstreams-failed SERVFAIL carries a Network Error EDE.
 
     Inputs:
@@ -404,9 +401,7 @@ def test_all_upstreams_failed_servfail_has_network_error_ede(
     assert "all upstreams failed" in text
 
 
-def test_resolve_core_outer_exception_attaches_other_ede(
-    monkeypatch, set_runtime_snapshot
-):
+def test_resolve_core_outer_exception_attaches_other_ede(monkeypatch, set_runtime_snapshot):
     """Brief: _resolve_core outer exception path attaches a generic Other EDE.
 
     Inputs:
@@ -427,7 +422,7 @@ def test_resolve_core_outer_exception_attaches_other_ede(
 
         raise Boom("boom")
 
-    monkeypatch.setattr(srv.PluginContext, "__init__", boom_init)
+    monkeypatch.setattr(plugin_base.PluginContext, "__init__", boom_init)
 
     q = _make_edns_query("ede-outer-exc.example")
     result = srv._resolve_core(q.pack(), "127.0.0.1")
@@ -602,9 +597,7 @@ def test_notify_unknown_sender_over_tcp_is_refused_with_ede(
     # EDE text may indicate Blocked or other description; just verify code is correct
 
 
-def test_notify_known_sender_logs_and_acks_noerror(
-    caplog, set_runtime_snapshot
-) -> None:
+def test_notify_known_sender_logs_and_acks_noerror(caplog, set_runtime_snapshot) -> None:
     """Brief: Non-UDP NOTIFY from a configured upstream is logged and acknowledged.
 
     Inputs:
@@ -729,9 +722,7 @@ def test_notify_known_sender_triggers_axfr_refresh(
     assert calls["axfr"] >= 2
 
 
-def test_notify_sends_axfr_to_correct_upstream(
-    monkeypatch, tmp_path, set_runtime_snapshot
-) -> None:
+def test_notify_sends_axfr_to_correct_upstream(monkeypatch, tmp_path, set_runtime_snapshot) -> None:
     """Brief: NOTIFY triggers AXFR to the upstream specified in zone config.
 
     Inputs:

@@ -208,9 +208,7 @@ def test_bootstrap_enforcement_does_not_apply_burst_factor(tmp_path, monkeypatch
 
     with closing(plugin._conn):
         _set_time(monkeypatch, 0.0)
-        decisions = [
-            plugin.pre_resolve("example.com", QTYPE.A, b"", ctx) for _ in range(12)
-        ]
+        decisions = [plugin.pre_resolve("example.com", QTYPE.A, b"", ctx) for _ in range(12)]
 
     assert all(decision is None for decision in decisions[:10])
     assert decisions[10] is not None
@@ -581,12 +579,8 @@ def test_rate_limit_config_validates_bucket_network_prefix_ranges():
       - None: asserts v4 in [0,32] and v6 in [0,128].
     """
 
-    rate_limit_module.RateLimitConfig(
-        bucket_network_prefix_v4=0, bucket_network_prefix_v6=0
-    )
-    rate_limit_module.RateLimitConfig(
-        bucket_network_prefix_v4=32, bucket_network_prefix_v6=128
-    )
+    rate_limit_module.RateLimitConfig(bucket_network_prefix_v4=0, bucket_network_prefix_v6=0)
+    rate_limit_module.RateLimitConfig(bucket_network_prefix_v4=32, bucket_network_prefix_v6=128)
 
     with pytest.raises(ValidationError):
         rate_limit_module.RateLimitConfig(bucket_network_prefix_v4=-1)
@@ -798,9 +792,7 @@ def test_min_burst_threshold_defaults_and_override(tmp_path):
         max_enforce_rps=0.0,
     )
     plugin_override.setup()
-    burst_override, _base_override = plugin_override._compute_allowed_rps_thresholds(
-        1.0
-    )
+    burst_override, _base_override = plugin_override._compute_allowed_rps_thresholds(1.0)
     assert plugin_override.min_burst_threshold == pytest.approx(4.0)
     assert burst_override == pytest.approx(4.0)
 
@@ -1126,9 +1118,7 @@ def test_build_deny_decision_ip_mode_and_fallback(tmp_path):
 
     req_aaaa = DNSRecord.question("example.com", "AAAA")
     wire_aaaa = req_aaaa.pack()
-    decision_aaaa = plugin._build_deny_decision(
-        "example.com", QTYPE.AAAA, wire_aaaa, ctx
-    )
+    decision_aaaa = plugin._build_deny_decision("example.com", QTYPE.AAAA, wire_aaaa, ctx)
     assert decision_aaaa.action == "override"
 
     req_mx = DNSRecord.question("example.com", "MX")
@@ -1139,9 +1129,7 @@ def test_build_deny_decision_ip_mode_and_fallback(tmp_path):
     # When no IPs are configured, IP mode falls back to a simple deny.
     plugin2 = RateLimit(db_path=str(db), deny_response="ip")
     plugin2.setup()
-    decision_fallback = plugin2._build_deny_decision(
-        "example.com", QTYPE.A, wire_a, ctx
-    )
+    decision_fallback = plugin2._build_deny_decision("example.com", QTYPE.A, wire_a, ctx)
     assert decision_fallback.action == "deny"
 
 
@@ -1815,10 +1803,7 @@ def test_prefix_normalization_and_validator_passthrough_branches():
 
     payload = {"other": 1}
     assert rate_limit_module.RateLimitConfig._reject_removed_keys("raw") == "raw"
-    assert (
-        rate_limit_module.RateLimitConfig._normalize_bucket_network_prefix_v4(payload)
-        is payload
-    )
+    assert rate_limit_module.RateLimitConfig._normalize_bucket_network_prefix_v4(payload) is payload
 
 
 def test_rate_limit_config_defaults_bootstrap_to_explicit_global_max():
@@ -2200,8 +2185,7 @@ def test_throttled_deny_log_prunes_stale_suppressed_entries(tmp_path, monkeypatc
     plugin._throttled_deny_log("keep", "deny key=%s", "keep")
 
     assert any(
-        "suppressed %d similar" in str(msg) and args and args[0] == "keep"
-        for msg, args in records
+        "suppressed %d similar" in str(msg) and args and args[0] == "keep" for msg, args in records
     )
     assert "stale" not in plugin._deny_log_ts
     assert "stale" not in plugin._deny_log_suppressed
@@ -2221,19 +2205,19 @@ def test_build_deny_decision_ede_and_ip_fallback_paths(tmp_path, monkeypatch):
     plugin = RateLimit(db_path=str(tmp_path / "rl-ede.db"), deny_response="refused")
     plugin.setup()
 
-    import foghorn.servers.server as server_mod
+    import foghorn.servers.server_response_utils as server_response_utils
     from foghorn.servers.dns_runtime_state import DNSRuntimeState
 
     calls: dict[str, object] = {}
     monkeypatch.setattr(DNSRuntimeState, "enable_ede", True, raising=False)
     monkeypatch.setattr(
-        server_mod,
+        server_response_utils,
         "_echo_client_edns",
         lambda _req, _reply: calls.setdefault("echo", True),
         raising=True,
     )
     monkeypatch.setattr(
-        server_mod,
+        server_response_utils,
         "_attach_ede_option",
         lambda _req, _reply, code, text: calls.setdefault("ede", (code, text)),
         raising=True,
@@ -2386,9 +2370,7 @@ def test_db_apply_zero_windows_covers_validation_and_decay_branches(tmp_path):
     assert samples_after_bad == 4
 
     plugin._db_apply_zero_windows("decay", windows=0, now_ts=130)
-    avg_after_zero, _max_after_zero, samples_after_zero = plugin._db_get_profile(
-        "decay"
-    )
+    avg_after_zero, _max_after_zero, samples_after_zero = plugin._db_get_profile("decay")
     assert avg_after_zero == pytest.approx(2.0)
     assert samples_after_zero == 4
 
@@ -2406,9 +2388,7 @@ def test_db_apply_zero_windows_caps_non_global_samples_to_global(tmp_path):
     plugin = RateLimit(db_path=str(tmp_path / "rl-zero-windows-cap.db"))
     plugin.setup()
 
-    plugin._seed_profile(
-        rate_limit_module._GLOBAL_RPS_DB_KEY, rps=10.0, now_ts=0, samples=5
-    )
+    plugin._seed_profile(rate_limit_module._GLOBAL_RPS_DB_KEY, rps=10.0, now_ts=0, samples=5)
     plugin._seed_profile("client-cap", rps=8.0, now_ts=0, samples=2)
     plugin.alpha_down = 0.5
     plugin._db_apply_zero_windows("client-cap", windows=10, now_ts=100)
@@ -2429,9 +2409,7 @@ def test_db_update_profile_caps_non_global_samples_to_global(tmp_path):
     plugin = RateLimit(db_path=str(tmp_path / "rl-update-cap.db"))
     plugin.setup()
 
-    plugin._seed_profile(
-        rate_limit_module._GLOBAL_RPS_DB_KEY, rps=10.0, now_ts=0, samples=5
-    )
+    plugin._seed_profile(rate_limit_module._GLOBAL_RPS_DB_KEY, rps=10.0, now_ts=0, samples=5)
     plugin._seed_profile("client-update-cap", rps=8.0, now_ts=0, samples=20)
     plugin._db_update_profile("client-update-cap", rps=3.0, now_ts=200)
     _avg_cap, _max_cap, samples_cap = plugin._db_get_profile("client-update-cap")
@@ -2819,10 +2797,7 @@ def test_rate_limit_config_validator_non_mapping_and_explicit_bootstrap_branches
     """
 
     payload = ["not-a-mapping"]
-    assert (
-        rate_limit_module.RateLimitConfig._normalize_bucket_network_prefix_v4(payload)
-        is payload
-    )
+    assert rate_limit_module.RateLimitConfig._normalize_bucket_network_prefix_v4(payload) is payload
 
     cfg = rate_limit_module.RateLimitConfig(global_max_rps=123.0, bootstrap_rps=7.0)
     assert cfg.bootstrap_rps == pytest.approx(7.0)
@@ -2881,9 +2856,7 @@ def test_increment_and_active_window_rollover_uncovered_branches(tmp_path, monke
     monkeypatch.setattr(
         plugin,
         "_flush_completed_active_window_keys",
-        lambda *, stale_entries, exclude_keys: captured_stale_entries.append(
-            list(stale_entries)
-        ),
+        lambda *, stale_entries, exclude_keys: captured_stale_entries.append(list(stale_entries)),
     )
     plugin._active_window_id = 3
     plugin._active_window_counts = {"mismatch": (5, 2)}
@@ -2984,9 +2957,7 @@ def test_pre_resolve_uncovered_warmup_and_burst_selection_paths(tmp_path, monkey
         max_enforce_rps=0.0,
     )
     plugin_warmup_cap_no_max.setup()
-    assert (
-        plugin_warmup_cap_no_max.pre_resolve("example.com", QTYPE.A, b"", ctx) is None
-    )
+    assert plugin_warmup_cap_no_max.pre_resolve("example.com", QTYPE.A, b"", ctx) is None
 
     plugin_profile_warmup = RateLimit(
         db_path=str(tmp_path / "rl-profile-warmup.db"),
@@ -3244,9 +3215,7 @@ def test_global_max_rps_never_lower_than_per_key_max_rps(tmp_path, monkeypatch):
     plugin.shutdown()
 
 
-def test_global_max_rps_invariant_with_simulated_late_thread_race(
-    tmp_path, monkeypatch
-):
+def test_global_max_rps_invariant_with_simulated_late_thread_race(tmp_path, monkeypatch):
     """Brief: Global max_rps invariant holds even when simulating late-thread race.
 
     Inputs:
@@ -3449,9 +3418,7 @@ def test_admin_list_profile_keys_covers_paging_filter_and_global_skip_branches(
     plugin = RateLimit(db_path=str(tmp_path / "rl-admin-list.db"))
     plugin.setup()
 
-    plugin._seed_profile(
-        rate_limit_module._GLOBAL_RPS_DB_KEY, rps=1.0, now_ts=1, samples=1
-    )
+    plugin._seed_profile(rate_limit_module._GLOBAL_RPS_DB_KEY, rps=1.0, now_ts=1, samples=1)
     plugin._seed_profile("Alpha-Key", rps=2.0, now_ts=2, samples=2)
     plugin._seed_profile("beta-key", rps=3.0, now_ts=3, samples=3)
 

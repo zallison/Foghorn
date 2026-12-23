@@ -13,6 +13,7 @@ from foghorn.plugins.resolve import base as plugin_base
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from .dns_runtime_state import DNSRuntimeState
+from .recursive_resolver import RecursiveResolver
 from .server_opcode import _ResolveCoreResult
 from .server_response_utils import (
     _attach_ede_option,
@@ -78,16 +79,8 @@ def _resolve_upstream(
     # Decide between forwarding, recursion, and authoritative-only (no
     # forwarding) based on resolver_mode.
     resolver_mode = str(getattr(handler, "resolver_mode", "forward")).lower()
-    # Backward-compatible alias: "none" historically meant authoritative-only
-    # mode (no forwarding), which is now called "master".
-    if resolver_mode == "none":
-        resolver_mode = "master"
 
     if resolver_mode == "recursive":
-        # Prefer the symbol exported by foghorn.servers.server so tests can
-        # monkeypatch RecursiveResolver on that module.
-        from foghorn.servers.server import RecursiveResolver
-
         # In recursive mode we bypass configured upstreams and instead walk
         # from the root using RecursiveResolver. We still honour the
         # dnssec_mode when constructing the query (RD bit and EDNS DO bit
@@ -142,9 +135,7 @@ def _resolve_upstream(
                 )
                 raw_allow = resolver_cfg_snap.get("destination_allowlist") or []
                 if isinstance(raw_allow, list):
-                    destination_allowlist = [
-                        str(x).strip() for x in raw_allow if str(x).strip()
-                    ]
+                    destination_allowlist = [str(x).strip() for x in raw_allow if str(x).strip()]
         except Exception:
             allow_private_destinations = True
             destination_allowlist = []
@@ -195,12 +186,8 @@ def _resolve_upstream(
         try:
             health_cfg = getattr(handler, "upstream_health", None)
             probe_percent = float(getattr(health_cfg, "probe_percent", 1.0) or 1.0)
-            probe_min_percent = float(
-                getattr(health_cfg, "probe_min_percent", 1.0) or 1.0
-            )
-            probe_max_percent = float(
-                getattr(health_cfg, "probe_max_percent", 50.0) or 50.0
-            )
+            probe_min_percent = float(getattr(health_cfg, "probe_min_percent", 1.0) or 1.0)
+            probe_max_percent = float(getattr(health_cfg, "probe_max_percent", 50.0) or 50.0)
             probe_increase = float(getattr(health_cfg, "probe_increase", 1.0) or 1.0)
             probe_decrease = float(getattr(health_cfg, "probe_decrease", 2.0) or 2.0)
             max_recheck = float(getattr(health_cfg, "max_recheck", 300.0) or 300.0)
@@ -295,12 +282,8 @@ def _resolve_upstream(
                     return False
             return True if saw_primary else True
 
-        primary_selected, primary_healthy_count = _select_upstreams_with_probe(
-            primary_upstreams
-        )
-        backup_selected, _backup_healthy_count = _select_upstreams_with_probe(
-            backup_upstreams
-        )
+        primary_selected, primary_healthy_count = _select_upstreams_with_probe(primary_upstreams)
+        backup_selected, _backup_healthy_count = _select_upstreams_with_probe(backup_upstreams)
         # Backup upstreams are only considered when all primaries are
         # degraded (or none configured). Otherwise failover stays within
         # the primary list order.
@@ -337,9 +320,7 @@ def _resolve_upstream(
             if mode in ("ignore", "passthrough", "validate") and upstreams:
                 edns_helper = type("_H", (), {})()
                 edns_helper.dnssec_mode = getattr(handler, "dnssec_mode", "ignore")
-                edns_helper.edns_udp_payload = getattr(
-                    handler, "edns_udp_payload", 1232
-                )
+                edns_helper.edns_udp_payload = getattr(handler, "edns_udp_payload", 1232)
                 ensure = getattr(handler, "_ensure_edns", None)
                 if callable(ensure):
                     ensure(edns_helper, req)
@@ -360,17 +341,12 @@ def _resolve_upstream(
             max_concurrent = int(
                 getattr(handler, "upstream_max_concurrent", 1) or 1
             )  # pragma: no cover - defensive/metrics path excluded from coverage
-        except (
-            Exception
-        ):  # pragma: no cover - defensive/metrics path excluded from coverage
+        except Exception:  # pragma: no cover - defensive/metrics path excluded from coverage
             max_concurrent = 1
-        if (
-            max_concurrent < 1
-        ):  # pragma: no cover - defensive/metrics path excluded from coverage
+        if max_concurrent < 1:  # pragma: no cover - defensive/metrics path excluded from coverage
             max_concurrent = 1
         client_tsig_passthrough = bool(
-            request_result_meta.get("tsig_passthrough")
-            and request_result_meta.get("tsig_had")
+            request_result_meta.get("tsig_passthrough") and request_result_meta.get("tsig_had")
         )
         outbound_wire = None
         if client_tsig_passthrough and isinstance(data, (bytes, bytearray)):
@@ -496,9 +472,7 @@ def _resolve_upstream(
                     if url:
                         upstream_id = url
                     else:
-                        upstream_id = (
-                            f"{host}:{port}" if host or port else host or "unknown"
-                        )
+                        upstream_id = f"{host}:{port}" if host or port else host or "unknown"
                 status = str(reason or "all_failed")
                 result_ctx = {
                     "source": "upstream",
