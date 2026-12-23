@@ -21,7 +21,7 @@ import ipaddress
 import logging
 import threading
 from concurrent.futures import Executor
-from typing import Callable
+from typing import Any, Callable
 
 from foghorn.servers.overload_response import (
     build_overload_dns_response,
@@ -156,7 +156,7 @@ class _UDPProtocol(asyncio.DatagramProtocol):
 
         self._transport: asyncio.DatagramTransport | None = None
 
-    def _sendto_safe(self, data: bytes, addr) -> bool:
+    def _sendto_safe(self, data: bytes, addr: tuple[Any, ...]) -> bool:
         """Brief: Delegate to shared sendto_safe for this protocol transport.
 
         Inputs:
@@ -259,7 +259,9 @@ class _UDPProtocol(asyncio.DatagramProtocol):
             return None, None
         return str(best_net), int(best_limit)
 
-    def datagram_received(self, data: bytes, addr) -> None:  # noqa: D401
+    def datagram_received(
+        self, data: bytes, addr: tuple[Any, ...]
+    ) -> None:  # noqa: D401
         """Brief: Handle one UDP datagram.
 
         Inputs:
@@ -314,7 +316,7 @@ class _UDPProtocol(asyncio.DatagramProtocol):
         loop.create_task(self._handle_one(data, addr, client_ip, bucket_key))
 
     async def _handle_one(
-        self, data: bytes, addr, client_ip: str, bucket_key: str | None
+        self, data: bytes, addr: tuple[Any, ...], client_ip: str, bucket_key: str | None
     ) -> None:
         """Brief: Resolve a single datagram and reply (best-effort).
 

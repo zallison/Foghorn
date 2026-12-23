@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from dnslib import RCODE, DNSRecord
 
@@ -31,8 +31,8 @@ def _try_cache_hit(
     tsig_ctx: dict[str, Any],
     ecs_cache_bypass: bool,
     cache_local: object,
-    schedule_cache_refresh,
-    qtype_label_fn,
+    schedule_cache_refresh: Callable[[bytes, str], None],
+    qtype_label_fn: Callable[[object], str],
 ) -> _ResolveCoreResult | None:
     """Brief: Attempt cache lookup with SWR; return hit result or None on miss.
 

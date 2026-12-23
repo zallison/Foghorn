@@ -62,7 +62,7 @@ VENV ?= ./venv
 ## :Variables:Helpers:
 ##################
 # Print ALL make variables (debug / introspection only)
-.PHONY: vars-print-all-all
+.PHONY: vars-print-all-all type mypy
 vars-print-all-all:
 	@$(foreach v,$(sort $(.VARIABLES)),$(info $(v) = $($(v))))
 
@@ -409,3 +409,10 @@ help:
 
 
 # EOF
+
+# Static typing (advisory while the baseline is still noisy).
+type: env-dev
+	@echo "=== Running mypy (advisory) ==="
+	${VENV}/bin/mypy
+
+mypy: type

@@ -5,7 +5,7 @@ import hashlib
 import logging
 import os
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from dnslib import QTYPE, RR, TXT, DNSHeader, DNSRecord
 from pydantic import BaseModel, Field, ConfigDict
@@ -207,7 +207,7 @@ class FileOverDns(BasePlugin):
     target_qtypes = ("TXT",)
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[FileOverDnsConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -219,7 +219,7 @@ class FileOverDns(BasePlugin):
 
         return FileOverDnsConfig
 
-    def __init__(self, **config):
+    def __init__(self, **config: Any) -> None:
         """Brief: Initialize FileOverDns and normalise configuration.
 
         Inputs:

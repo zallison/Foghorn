@@ -58,6 +58,7 @@ dev = [
    "isort",
    "pytest",
    "pytest-cov",
+   "mypy",
    "ruff",
    "twine",
 ]
@@ -109,23 +110,38 @@ profile = "black"
 # example-plugin deps that may not be installed. Ignoring missing imports for
 # these keeps mypy focused on Foghorn's own code instead of failing on their
 # imports; every other import is still type-checked.
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src/foghorn"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = false
+check_untyped_defs = false
+disallow_untyped_defs = false
+
+# Third-party modules that ship no type stubs / py.typed marker, plus optional
+# example-plugin deps that may not be installed. Ignoring missing imports for
+# these keeps mypy focused on Foghorn's own code instead of failing on their
+# imports; every other import is still type-checked.
+
 [[tool.mypy.overrides]]
-module = [
-  "dnslib",
-  "dnslib.*",
-  "yaml",
-  "yaml.*",
-  "paramiko",
-  "paramiko.*",
-  "jsonschema",
-  "jsonschema.*",
-  "publicsuffix2",
-  "publicsuffix2.*",
-  "docker",
-  "docker.*",
-  "whois",
-  "whois.*",
-  "pythonwhois",
-  "pythonwhois.*",
-]
-ignore_missing_imports = true
+  module = [
+	"dnslib",
+	"dnslib.*",
+	"yaml",
+	"yaml.*",
+	"paramiko",
+	"paramiko.*",
+	"jsonschema",
+	"jsonschema.*",
+	"publicsuffix2",
+	"publicsuffix2.*",
+	"docker",
+	"docker.*",
+	"whois",
+	"whois.*",
+	"pythonwhois",
+	"pythonwhois.*",
+  ]
+  ignore_missing_imports = true

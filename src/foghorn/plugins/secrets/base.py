@@ -18,7 +18,7 @@ from __future__ import annotations
 import builtins
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 SECRET_TYPES = frozenset({"tls", "tsig", "token", "credentials", "dnssec", "gnupg"})
 
@@ -111,7 +111,7 @@ def nonsecret_entry_meta(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def secret_aliases(*aliases: str):
+def secret_aliases(*aliases: str) -> Callable[[type], type]:
     """Brief: Decorator to set discovery aliases on a SecretsStore subclass.
 
     Inputs:

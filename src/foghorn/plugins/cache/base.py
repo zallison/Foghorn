@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 
-def cache_aliases(*aliases: str):
+def cache_aliases(*aliases: str) -> Callable[[type], type]:
     """Brief: Decorator to set aliases on a cache plugin class for discovery.
 
     Inputs:

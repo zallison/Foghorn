@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from foghorn.utils.human_units import coerce_config_human_units
@@ -473,7 +473,7 @@ def _bootstrap_secrets_router_for_vars(
     cfg: Dict[str, Any],
     *,
     plain_variables: Dict[str, Any],
-    expand_obj,
+    expand_obj: Callable[[Any, Dict[str, None]], Any],
 ) -> Any:
     """Brief: Load secrets backends for vars secret-ref resolution.
 

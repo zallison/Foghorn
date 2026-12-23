@@ -59,7 +59,7 @@ class GreylistExample(BasePlugin):
     """
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[GreylistConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -94,7 +94,7 @@ class GreylistExample(BasePlugin):
             cache_plugin=self.config.get("cache"),
         )
 
-    def start(self, **config) -> None:
+    def start(self, **config: object) -> None:
         """Brief: Backward-compatible alias that delegates initialization to setup().
 
         Inputs:
@@ -109,7 +109,7 @@ class GreylistExample(BasePlugin):
             self.config = merged_config
         self.setup()
 
-    def _db_init(self):
+    def _db_init(self) -> None:
         """
         Initializes the sqlite3 database.
         """
@@ -156,7 +156,7 @@ class GreylistExample(BasePlugin):
         row = cur.fetchone()
         return row[0] if row else None
 
-    def _db_upsert_first_seen(self, domain: str, now: int):
+    def _db_upsert_first_seen(self, domain: str, now: int) -> None:
         """
         Inserts the first seen timestamp for a domain in the database.
 

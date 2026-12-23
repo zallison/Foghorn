@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from .edns_utils import (
     parse_ecs_from_request,
@@ -72,10 +72,10 @@ def _apply_ecs_processing(
     client_ip: str,
     listener: str | None,
     secure: bool | None,
-    is_listener_trusted_for_ecs,
-    is_source_ip_trusted_for_ecs,
-    synthesize_ecs_for_source_ip,
-    build_request_result_meta,
+    is_listener_trusted_for_ecs: Callable[..., bool],
+    is_source_ip_trusted_for_ecs: Callable[..., bool],
+    synthesize_ecs_for_source_ip: Callable[..., dict[str, Any] | None],
+    build_request_result_meta: Callable[..., dict[str, Any]],
 ) -> tuple[
     dict[str, Any] | None,
     bool,

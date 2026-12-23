@@ -11,8 +11,8 @@ import re
 import sqlite3
 import threading
 import time
-from datetime import UTC, datetime
-from typing import Any, Dict, Iterator, List, Literal, Optional, Set, Tuple, Union
+from datetime import UTC, datetime, tzinfo
+from typing import Any, Dict, Iterator, List, Literal, Optional, Set, Tuple, Union, cast
 from zoneinfo import ZoneInfo
 
 from dnslib import AAAA as RDATA_AAAA
@@ -431,7 +431,7 @@ class Filter(BasePlugin):
     """
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[FilterConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -443,7 +443,7 @@ class Filter(BasePlugin):
 
         return FilterConfig
 
-    def setup(self):
+    def setup(self) -> None:
         """
         Initializes the Filter.  Config has been read.
 
@@ -936,7 +936,7 @@ class Filter(BasePlugin):
 
         return dns_names.normalize_name(domain)
 
-    def add_to_cache(self, key: Any, allowed: bool):
+    def add_to_cache(self, key: Any, allowed: bool) -> None:
         """Brief: Add a pre-resolve decision to the TTL cache.
 
         Inputs:
@@ -1118,7 +1118,7 @@ class Filter(BasePlugin):
         return datetime.now(UTC).astimezone(self._time_tz)
 
     @staticmethod
-    def _resolve_time_timezone(tz_name: object):
+    def _resolve_time_timezone(tz_name: object) -> tzinfo:
         """Brief: Resolve the IANA/system timezone used by time rules.
 
         Inputs:
@@ -1137,7 +1137,7 @@ class Filter(BasePlugin):
                 raise ValueError(
                     f"Invalid timezone {tz_name!r} for filter time rules: {exc}"
                 ) from exc
-        return datetime.now(UTC).astimezone().tzinfo
+        return cast(tzinfo, datetime.now(UTC).astimezone().tzinfo)
 
     @staticmethod
     def _prev_isoweekday(weekday: int) -> int:

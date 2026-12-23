@@ -26,3 +26,17 @@ repos:
     rev: 25.1.0
     hooks:
       - id: black
+
+  # Advisory type check: runs mypy from the project venv but never blocks a
+  # commit (the typing baseline is still in flight). To promote it to a
+  # blocking gate, drop the "|| true"; to keep it off every commit, add
+  # "stages: [manual]" so it only runs when invoked explicitly.
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (advisory)
+        language: system
+        entry: bash -c './venv/bin/mypy || true'
+        pass_filenames: false
+        always_run: true
+        verbose: true

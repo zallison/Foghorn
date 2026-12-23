@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from dnslib import QTYPE, RCODE, DNSRecord
 
@@ -37,10 +37,10 @@ def _finalize_resolved_response(
     upstream_url: str,
     ede_code_for_logs: int | None,
     ede_text_for_logs: str | None,
-    classify_dnssec_status_for_response,
-    apply_dnssec_ad_bit,
-    is_signed_authoritative_response,
-    qtype_label_fn,
+    classify_dnssec_status_for_response: Callable[..., str | None],
+    apply_dnssec_ad_bit: Callable[..., bytes],
+    is_signed_authoritative_response: Callable[[bytes], bool],
+    qtype_label_fn: Callable[[object], str],
 ) -> _ResolveCoreResult:
     """Brief: DNSSEC classify, cache store, sign/bind cookies, record stats.
 

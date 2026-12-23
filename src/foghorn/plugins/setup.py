@@ -24,6 +24,7 @@ import ipaddress
 import logging
 import socket
 import threading
+from types import TracebackType
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from dnslib import QTYPE, DNSRecord
@@ -356,7 +357,14 @@ def _runtime_resolver_context() -> "_SetupDNSResolverContext | None":
         return ctx
 
 
-def _runtime_patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+def _runtime_patched_getaddrinfo(
+    host: Optional[str],
+    port: str | int | None,
+    family: int = 0,
+    type: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+) -> List[Tuple]:
     """Brief: Process-wide getaddrinfo: plugins, then upstreams, then system."""
 
     orig = None
@@ -392,7 +400,7 @@ def _runtime_patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0)
         _plugin_dns_pop()
 
 
-def _runtime_patched_gethostbyname(host):
+def _runtime_patched_gethostbyname(host: str) -> str:
     """Brief: Process-wide gethostbyname using plugin-first DNS."""
 
     orig = None
@@ -427,7 +435,9 @@ def _runtime_patched_gethostbyname(host):
         _plugin_dns_pop()
 
 
-def _runtime_patched_gethostbyname_ex(host):
+def _runtime_patched_gethostbyname_ex(
+    host: str,
+) -> Tuple[str, List[str], List[str]]:
     """Brief: Process-wide gethostbyname_ex using plugin-first DNS."""
 
     orig = None
@@ -642,7 +652,7 @@ class _SetupDNSResolverContext:
     def _as_getaddrinfo(
         self,
         host: str,
-        port,
+        port: str | int | None,
         family: int,
         type: int,
         proto: int,
@@ -701,7 +711,14 @@ class _SetupDNSResolverContext:
           - _SetupDNSResolverContext self.
         """
 
-        def _patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        def _patched_getaddrinfo(
+            host: Optional[str],
+            port: str | int | None,
+            family: int = 0,
+            type: int = 0,
+            proto: int = 0,
+            flags: int = 0,
+        ) -> List[Tuple]:
             if host is None or _plugin_dns_busy():
                 return self._orig_getaddrinfo(host, port, family, type, proto, flags)
             host_text = str(host)
@@ -733,7 +750,7 @@ class _SetupDNSResolverContext:
             finally:
                 _plugin_dns_pop()
 
-        def _patched_gethostbyname(host):
+        def _patched_gethostbyname(host: Optional[str]) -> str:
             host_text = str(host or "")
             if _plugin_dns_busy():
                 return self._orig_gethostbyname(host_text)
@@ -753,7 +770,9 @@ class _SetupDNSResolverContext:
             finally:
                 _plugin_dns_pop()
 
-        def _patched_gethostbyname_ex(host):
+        def _patched_gethostbyname_ex(
+            host: Optional[str],
+        ) -> Tuple[str, List[str], List[str]]:
             host_text = str(host or "")
             if _plugin_dns_busy():
                 return self._orig_gethostbyname_ex(host_text)
@@ -773,12 +792,17 @@ class _SetupDNSResolverContext:
             finally:
                 _plugin_dns_pop()
 
-        socket.getaddrinfo = _patched_getaddrinfo
+        socket.getaddrinfo = _patched_getaddrinfo  # type: ignore[assignment]
         socket.gethostbyname = _patched_gethostbyname
         socket.gethostbyname_ex = _patched_gethostbyname_ex
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:
+    def __exit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
         """Brief: Restore original socket DNS functions.
 
         Inputs:

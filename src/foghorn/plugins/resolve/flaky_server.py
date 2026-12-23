@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import random
 import secrets
-from typing import List, Optional, Union
+from typing import Any, List, Optional, Union
 
 from dnslib import QTYPE, RCODE, DNSRecord
 from pydantic import BaseModel, Field, ConfigDict
@@ -119,7 +119,7 @@ class FlakyServer(BasePlugin):
     pre_priority: int = 15
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[FlakyServerConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -131,7 +131,7 @@ class FlakyServer(BasePlugin):
 
         return FlakyServerConfig
 
-    def __init__(self, **config) -> None:
+    def __init__(self, **config: Any) -> None:
         """Brief: Parse and normalize configuration for flakiness decisions.
 
         Inputs:

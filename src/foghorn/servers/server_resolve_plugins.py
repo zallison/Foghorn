@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from dnslib import RCODE, DNSRecord
 
@@ -74,13 +74,13 @@ def _run_pre_plugins(
     stats: object | None,
     t0: float | None,
     request_result_meta: dict[str, Any],
-    get_ordered_plugins,
-    resolve_plugin_label,
-    qtype_label_fn,
-    record_suppressed_query_log_drop_candidate,
-    classify_dnssec_status_for_response,
-    apply_dnssec_ad_bit,
-    is_signed_authoritative_response,
+    get_ordered_plugins: Callable[..., tuple[list[object], list[object]]],
+    resolve_plugin_label: Callable[..., str],
+    qtype_label_fn: Callable[[object], str],
+    record_suppressed_query_log_drop_candidate: Callable[..., None],
+    classify_dnssec_status_for_response: Callable[..., str | None],
+    apply_dnssec_ad_bit: Callable[..., bytes],
+    is_signed_authoritative_response: Callable[[bytes], bool],
 ) -> tuple[list[object], list[object], _ResolveCoreResult | None]:
     """Brief: Run ordered pre_resolve plugins; may short-circuit drop/deny.
 
@@ -450,7 +450,7 @@ def _run_post_plugins(
     post_plugins: list[object],
     upstream_id: str | None,
     stats: object | None,
-    record_suppressed_query_log_drop_candidate,
+    record_suppressed_query_log_drop_candidate: Callable[..., None],
 ) -> tuple[bytes, _ResolveCoreResult | None]:
     """Brief: Run ordered post_resolve plugins; may drop or rewrite wire.
 
