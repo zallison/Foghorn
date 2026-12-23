@@ -16,13 +16,6 @@ from collections.abc import Callable
 from hashlib import sha256
 from typing import Any
 
-# Backward-compatible export: some tests and third-party code monkeypatch
-# foghorn.main.DNSServer to avoid starting a real server.
-try:  # pragma: no cover - simple import surface for tests
-    from dnslib.server import DNSServer  # type: ignore
-except Exception:  # pragma: no cover - defensive
-    DNSServer = object  # type: ignore[assignment]
-
 from foghorn.stats.meta import FOGHORN_VERSION
 
 from .cli_actions import (
@@ -117,8 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         ...     time.sleep(0.1) # Give server time to start
     """
     parser = _build_main_arg_parser()
-    normalized_argv = _normalize_legacy_cli_argv(argv)
-    args = parser.parse_args(normalized_argv)
+    raw_argv = list(argv) if argv is not None else list(sys.argv[1:])
+    args = parser.parse_args(_expand_legacy_config_flag(raw_argv))
     # Normalize -c/--config and positional config path onto args.config.
     resolve_cli_config_path(args)
 
@@ -189,9 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             remove_token_file(token_file_path)
         except Exception:
-            logger.debug(
-                "Failed to remove token file %s", token_file_path, exc_info=True
-            )
+            logger.debug("Failed to remove token file %s", token_file_path, exc_info=True)
 
     try:
         write_pid_file(pid_file_path)
@@ -216,9 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     runtime_state = RuntimeState(startup_complete=False)
     listener_failures: dict[str, str] = {}
 
-    def _record_listener_error(
-        name: str, exc: Exception | str, *, fatal: bool = True
-    ) -> None:
+    def _record_listener_error(name: str, exc: Exception | str, *, fatal: bool = True) -> None:
         """Brief: Record listener errors in runtime state and fatal-error tracker.
 
         Inputs:
@@ -296,9 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     _configure_bg_executor_from_limits(limits_cfg=limits_cfg, logger=logger)
 
     try:
-        cache_plugin = _load_cache_plugin_from_cfg(
-            cfg=cfg, server_cfg=server_cfg, logger=logger
-        )
+        cache_plugin = _load_cache_plugin_from_cfg(server_cfg=server_cfg, logger=logger)
     except BackendUnavailableError as exc:
         logger.critical("Startup aborted: %s", exc)
         return 1
@@ -324,9 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     plugins = load_plugins(cfg.get("plugins", []))
-    logger.info(
-        "Loaded %d plugins: %s", len(plugins), [p.__class__.__name__ for p in plugins]
-    )
+    logger.info("Loaded %d plugins: %s", len(plugins), [p.__class__.__name__ for p in plugins])
 
     # Warn (or abort, when server.require_rate_limit is set) if exposed
     # listeners lack rate limiting
@@ -369,14 +354,12 @@ def main(argv: list[str] | None = None) -> int:
         logger_obj=logger,
     )
     try:
-        stats_collector, stats_reporter, stats_persistence_store = (
-            _initialize_statistics_subsystem(
-                cfg=cfg,
-                logging_cfg=logging_cfg,
-                args=args,
-                logger=logger,
-                plugins_provider=lambda: plugins,
-            )
+        stats_collector, stats_reporter, stats_persistence_store = _initialize_statistics_subsystem(
+            cfg=cfg,
+            logging_cfg=logging_cfg,
+            args=args,
+            logger=logger,
+            plugins_provider=lambda: plugins,
         )
     except BackendUnavailableError as exc:
         logger.critical("Startup aborted: %s", exc)
@@ -393,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # Initialize webserver log buffer (shared with admin HTTP API).
-    web_cfg, web_enabled = _resolve_web_config(cfg=cfg, server_cfg=server_cfg)
+    web_cfg, web_enabled = _resolve_web_config(server_cfg=server_cfg)
 
     if web_enabled:
         buffer_size = int((web_cfg.get("logs") or {}).get("buffer_size", 500))
@@ -502,9 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             enabled = bool(s_cfg.get("enabled", False))
             reset_flag = bool(
                 sig_label == "SIGUSR1" and s_cfg.get("sigusr1_resets_stats", False)
-            ) or bool(
-                sig_label == "SIGUSR2" and s_cfg.get("sigusr2_resets_stats", False)
-            )
+            ) or bool(sig_label == "SIGUSR2" and s_cfg.get("sigusr2_resets_stats", False))
 
             if enabled and reset_flag:
                 if stats_collector is not None:
@@ -516,32 +497,24 @@ def main(argv: list[str] | None = None) -> int:
                     ) as e:  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
                         log.error("%s: error during statistics reset: %s", sig_label, e)
                 else:
-                    log.info(
-                        "%s: no statistics collector active, skipping reset", sig_label
-                    )
+                    log.info("%s: no statistics collector active, skipping reset", sig_label)
             else:
                 expected_flag = (
-                    "sigusr1_resets_stats"
-                    if sig_label == "SIGUSR1"
-                    else "sigusr2_resets_stats"
+                    "sigusr1_resets_stats" if sig_label == "SIGUSR1" else "sigusr2_resets_stats"
                 )
                 log.info(
                     "%s: statistics reset skipped (disabled or %s not set)",
                     sig_label,
                     expected_flag,
                 )
-        except (
-            Exception
-        ) as e:  # pragma: no cover - defensive: do not block plugin notifications
+        except Exception as e:  # pragma: no cover - defensive: do not block plugin notifications
             log.error(
                 "%s: unexpected error checking statistics reset config: %s",
                 sig_label,
                 e,
             )
 
-        # Invoke plugin handlers. Plugins may expose a unified
-        # handle_sigusr(sig_label) hook; older plugins may still expose the
-        # legacy handle_sigusr2() hook.
+        # Invoke the unified handle_sigusr(sig_label) hook on each plugin.
         #
         # Errors are logged but do not abort other handlers.
         count = 0
@@ -551,16 +524,6 @@ def main(argv: list[str] | None = None) -> int:
                 if callable(handler):
                     handler(sig_label)
                     count += 1
-                    continue
-
-                # Backward-compatible fallback.
-                # Only SIGUSR2 maps to legacy handle_sigusr2(). SIGUSR1 should
-                # not invoke the SIGUSR2 hook.
-                if sig_label == "SIGUSR2":
-                    legacy = getattr(p, "handle_sigusr2", None)
-                    if callable(legacy):
-                        legacy()
-                        count += 1
             except (
                 Exception
             ) as e:  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
@@ -686,9 +649,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     # DNSSEC config (ignore|passthrough|validate).
-    dnssec_mode, edns_payload, dnssec_validation = _parse_dnssec_settings(
-        server_cfg=server_cfg
-    )
+    dnssec_mode, edns_payload, dnssec_validation = _parse_dnssec_settings(server_cfg=server_cfg)
 
     # Canonical feature gates live under server.features with legacy fallback.
     features = resolve_server_feature_flags(server_cfg)
@@ -699,9 +660,7 @@ def main(argv: list[str] | None = None) -> int:
     cookies_mode = str(features["cookies_mode"] or "learn")
     cookies_secret = features.get("cookies_secret")
     cookies_secret_old = features.get("cookies_secret_old")
-    cookies_lifetime_seconds = int(
-        features.get("cookies_lifetime_seconds", 86400) or 86400
-    )
+    cookies_lifetime_seconds = int(features.get("cookies_lifetime_seconds", 86400) or 86400)
     tsig_enabled = bool(features.get("tsig_enabled", False))
     tsig_mode = str(features.get("tsig_mode", "optional") or "optional")
     tsig_keys = list(features.get("tsig_keys") or [])
@@ -935,9 +894,7 @@ def main(argv: list[str] | None = None) -> int:
             max_query_bytes = 4096
 
         max_inflight_by_cidr = udp_cfg.get("max_inflight_by_cidr")
-        if max_inflight_by_cidr is not None and not isinstance(
-            max_inflight_by_cidr, list
-        ):
+        if max_inflight_by_cidr is not None and not isinstance(max_inflight_by_cidr, list):
             max_inflight_by_cidr = None
 
         # Log startup info
@@ -1002,9 +959,7 @@ def main(argv: list[str] | None = None) -> int:
             # Threaded UDP (legacy fallback).
             from foghorn.security_limits import is_loopback_host
 
-            allow_unsafe = bool(
-                limits_cfg.get("allow_unsafe_threaded_listeners", False)
-            )
+            allow_unsafe = bool(limits_cfg.get("allow_unsafe_threaded_listeners", False))
             if not is_loopback_host(uhost) and not allow_unsafe:
                 logger.error(
                     "Refusing to start threaded UDP listener on non-loopback host %s. "
@@ -1023,9 +978,7 @@ def main(argv: list[str] | None = None) -> int:
             # resolver threads under flood.
             DNSUDPHandler.max_inflight = max_inflight
             DNSUDPHandler.max_inflight_per_ip = max_inflight_per_ip
-            DNSUDPHandler.overload_response = str(
-                udp_cfg.get("overload_response", "servfail")
-            )
+            DNSUDPHandler.overload_response = str(udp_cfg.get("overload_response", "servfail"))
 
             server = _socketserver.ThreadingUDPServer((uhost, uport), DNSUDPHandler)
             server.daemon_threads = True
@@ -1072,9 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
         tport = int(tcp_cfg.get("port", 53))
 
         def _start_tcp_threaded() -> None:
-            allow_unsafe = bool(
-                limits_cfg.get("allow_unsafe_threaded_listeners", False)
-            )
+            allow_unsafe = bool(limits_cfg.get("allow_unsafe_threaded_listeners", False))
             if not is_loopback_host(thost) and not allow_unsafe:
                 raise RuntimeError(
                     "Refusing to start threaded TCP listener on non-loopback host. "
@@ -1086,15 +1037,11 @@ def main(argv: list[str] | None = None) -> int:
                     tport,
                     _resolve_tcp,
                     max_connections=int(tcp_cfg.get("max_connections", 1024) or 1024),
-                    max_connections_per_ip=int(
-                        tcp_cfg.get("max_connections_per_ip", 64) or 64
-                    ),
+                    max_connections_per_ip=int(tcp_cfg.get("max_connections_per_ip", 64) or 64),
                     max_queries_per_connection=int(
                         tcp_cfg.get("max_queries_per_connection", 100) or 100
                     ),
-                    idle_timeout_seconds=float(
-                        tcp_cfg.get("idle_timeout_seconds", 15.0) or 15.0
-                    ),
+                    idle_timeout_seconds=float(tcp_cfg.get("idle_timeout_seconds", 15.0) or 15.0),
                     overload_response=str(tcp_cfg.get("overload_response", "drop")),
                 )
             except Exception as exc:
@@ -1109,15 +1056,11 @@ def main(argv: list[str] | None = None) -> int:
                     tport,
                     _resolve_tcp,
                     max_connections=int(tcp_cfg.get("max_connections", 1024) or 1024),
-                    max_connections_per_ip=int(
-                        tcp_cfg.get("max_connections_per_ip", 64) or 64
-                    ),
+                    max_connections_per_ip=int(tcp_cfg.get("max_connections_per_ip", 64) or 64),
                     max_queries_per_connection=int(
                         tcp_cfg.get("max_queries_per_connection", 100) or 100
                     ),
-                    idle_timeout_seconds=float(
-                        tcp_cfg.get("idle_timeout_seconds", 15.0) or 15.0
-                    ),
+                    idle_timeout_seconds=float(tcp_cfg.get("idle_timeout_seconds", 15.0) or 15.0),
                     overload_response=str(tcp_cfg.get("overload_response", "drop")),
                 ),
                 name="foghorn-tcp",
@@ -1126,9 +1069,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             logger.info("Starting TCP listener on %s:%d (threaded)", thost, tport)
-            allow_unsafe = bool(
-                limits_cfg.get("allow_unsafe_threaded_listeners", False)
-            )
+            allow_unsafe = bool(limits_cfg.get("allow_unsafe_threaded_listeners", False))
             if not is_loopback_host(thost) and not allow_unsafe:
                 logger.error(
                     "Refusing to start threaded TCP listener on non-loopback host %s. "
@@ -1197,15 +1138,11 @@ def main(argv: list[str] | None = None) -> int:
                     cert_file=cert_file,
                     key_file=key_file,
                     max_connections=int(dot_cfg.get("max_connections", 1024) or 1024),
-                    max_connections_per_ip=int(
-                        dot_cfg.get("max_connections_per_ip", 64) or 64
-                    ),
+                    max_connections_per_ip=int(dot_cfg.get("max_connections_per_ip", 64) or 64),
                     max_queries_per_connection=int(
                         dot_cfg.get("max_queries_per_connection", 100) or 100
                     ),
-                    idle_timeout_seconds=float(
-                        dot_cfg.get("idle_timeout_seconds", 15.0) or 15.0
-                    ),
+                    idle_timeout_seconds=float(dot_cfg.get("idle_timeout_seconds", 15.0) or 15.0),
                     overload_response=str(dot_cfg.get("overload_response", "drop")),
                 ),
                 name="foghorn-dot",
@@ -1236,8 +1173,8 @@ def main(argv: list[str] | None = None) -> int:
                             doh_cfg[key] = expanded[key]
             except Exception:
                 logger.debug("DoH TLS secrets materialization skipped", exc_info=True)
-        cert_file = doh_cfg.get("cert_file")
-        key_file = doh_cfg.get("key_file")
+        doh_cert_file = doh_cfg.get("cert_file")
+        doh_key_file = doh_cfg.get("key_file")
         logger.info("Starting DoH listener on %s:%d", h, p)
 
         # Threaded DoH fallback uses stdlib HTTP server (no DoS/DDoS hardening).
@@ -1263,8 +1200,8 @@ def main(argv: list[str] | None = None) -> int:
                 h,
                 p,
                 _resolve_doh,
-                cert_file=cert_file,
-                key_file=key_file,
+                cert_file=doh_cert_file,
+                key_file=doh_key_file,
                 use_asyncio=use_asyncio,
                 allow_threaded_fallback=allow_threaded_fallback,
             )
@@ -1281,9 +1218,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if doh_handle is None:
             _record_listener_error("doh", "start_doh_server returned None")
-            logger.error(
-                "Fatal: listen.doh.enabled=true but start_doh_server returned None"
-            )
+            logger.error("Fatal: listen.doh.enabled=true but start_doh_server returned None")
             return 1
 
         runtime_state.set_listener("doh", enabled=True, thread=doh_handle)
@@ -1556,9 +1491,7 @@ def _log_startup_banner(logger: logging.Logger, *, config_path: str) -> None:
     ):  # pragma: nocover - best effort: startup hash computation must not block process boot
         logger.debug("Failed to compute config sha256", exc_info=True)
     cfg_size_str = (
-        f"{cfg_size} bytes ({_format_bytes(cfg_size)})"
-        if cfg_size is not None
-        else "unknown"
+        f"{cfg_size} bytes ({_format_bytes(cfg_size)})" if cfg_size is not None else "unknown"
     )
 
     hostname = socket.gethostname()
@@ -1715,9 +1648,7 @@ def _log_startup_security_warnings(
             )
 
     if axfr_enabled:
-        normalized_allowlist = [
-            str(x).strip().lower() for x in (axfr_allow_clients or [])
-        ]
+        normalized_allowlist = [str(x).strip().lower() for x in (axfr_allow_clients or [])]
         if not normalized_allowlist:
             logger.warning(
                 "AXFR/IXFR is enabled without server.axfr.allow_clients; configure a client allowlist to avoid zone data exposure",
@@ -1856,11 +1787,7 @@ def _build_effective_persistence_cfg(
         else:
             # Accept a flattened layout where backend-specific options
             # live alongside id/backend.
-            conf = {
-                k: v
-                for k, v in entry.items()
-                if k not in {"id", "name", "backend", "config"}
-            }
+            conf = {k: v for k, v in entry.items() if k not in {"id", "name", "backend", "config"}}
 
         # Propagate the global logging.async flag to backends that do
         # not opt out explicitly via async_logging.
@@ -2128,9 +2055,7 @@ def _initialize_statistics_subsystem(
                     stats_persistence_store.__class__.__name__,
                 )
                 retention_cfg = logging_cfg.get("query_log_retention")
-                retention_max_records = logging_cfg.get(
-                    "query_log_retention_max_records"
-                )
+                retention_max_records = logging_cfg.get("query_log_retention_max_records")
                 retention_days = logging_cfg.get("query_log_retention_days")
                 retention_max_bytes = logging_cfg.get("query_log_retention_max_bytes")
                 has_retention_limit = bool(
@@ -2199,9 +2124,7 @@ def _initialize_statistics_subsystem(
         ignore_single_host = bool(ignore_cfg.get("ignore_single_host", False))
 
         client_host_provider = (
-            _build_client_host_provider(plugins_provider)
-            if plugins_provider is not None
-            else None
+            _build_client_host_provider(plugins_provider) if plugins_provider is not None else None
         )
 
         stats_collector = StatsCollector(
@@ -2231,12 +2154,8 @@ def _initialize_statistics_subsystem(
             max_unique_domains=int(stats_cfg.get("max_unique_domains", 50000) or 50000),
             max_store_clients=int(stats_cfg.get("max_store_clients", 50000) or 50000),
             max_store_domains=int(stats_cfg.get("max_store_domains", 50000) or 50000),
-            max_store_subdomains=int(
-                stats_cfg.get("max_store_subdomains", 50000) or 50000
-            ),
-            max_store_qtype_qnames=int(
-                stats_cfg.get("max_store_qtype_qnames", 50000) or 50000
-            ),
+            max_store_subdomains=int(stats_cfg.get("max_store_subdomains", 50000) or 50000),
+            max_store_qtype_qnames=int(stats_cfg.get("max_store_qtype_qnames", 50000) or 50000),
             client_host_provider=client_host_provider,
         )
 
@@ -2410,9 +2329,7 @@ def _initialize_runtime_snapshot(
 
         udp_max_response_bytes = None
         try:
-            raw_udp_max = (
-                udp_cfg.get("max_response_bytes") if isinstance(udp_cfg, dict) else None
-            )
+            raw_udp_max = udp_cfg.get("max_response_bytes") if isinstance(udp_cfg, dict) else None
             if raw_udp_max is not None:
                 udp_max_response_bytes = int(raw_udp_max)
         except Exception:
@@ -2489,9 +2406,7 @@ def _initialize_runtime_snapshot(
             non_proper_tld_mode=str(non_proper_tld_mode),
             axfr_enabled=bool(axfr_enabled),
             axfr_allow_clients=list(axfr_allow_clients or []),
-            axfr_max_zone_rrs=(
-                int(axfr_max_zone_rrs) if axfr_max_zone_rrs is not None else None
-            ),
+            axfr_max_zone_rrs=(int(axfr_max_zone_rrs) if axfr_max_zone_rrs is not None else None),
             axfr_max_concurrent_transfers=max(1, int(axfr_max_concurrent_transfers)),
             axfr_rate_limit_per_client_per_second=max(
                 0.0, float(axfr_rate_limit_per_client_per_second)
@@ -2588,60 +2503,49 @@ def _configure_dnssec_validation_resolver(
     return True
 
 
-def _normalize_legacy_cli_argv(argv: list[str] | None) -> list[str] | None:
-    """Brief: Map legacy `--config PATH` invocations to `serve PATH`.
+def _expand_legacy_config_flag(argv: list[str]) -> list[str]:
+    """Brief: Expand a legacy top-level `--config PATH` into `serve PATH`.
 
     Inputs:
-      - argv: Raw argv list (excluding program name), or None for sys.argv.
+      - argv: Raw argv list (excluding program name). Never mutated.
 
     Outputs:
-      - list[str] | None: Normalized argv, or None when argv was None so
-        argparse reads sys.argv (also normalized via a rewritten copy when
-        legacy flags are present on sys.argv).
+      - list[str]: A new argv list. When no explicit action token is present
+        and a top-level `--config`/`-c` flag carries a path, that flag is
+        removed and `serve <path>` is prepended; otherwise a copy of argv is
+        returned unchanged so argparse reports the error itself.
 
     Notes:
       - Legacy form: foghorn --config config.yaml [...flags]
       - New form:    foghorn serve config.yaml [...flags]
-      - When an explicit action is already present, argv is returned unchanged.
+      - Pure: the caller passes the result straight to argparse; sys.argv is
+        never rewritten and no exception is swallowed.
+      - When an explicit action token is already present, argv is unchanged.
     """
 
     actions = {"serve", "init", "status", "config", "service", "reload", "token"}
-
-    def _rewrite(values: list[str]) -> list[str]:
-        if any(v in actions for v in values if not str(v).startswith("-")):
-            return values
-        out: list[str] = []
-        i = 0
-        config_path: str | None = None
-        while i < len(values):
-            tok = values[i]
-            if tok in {"--config", "-c"} and i + 1 < len(values):
-                config_path = values[i + 1]
-                i += 2
-                continue
-            if tok.startswith("--config="):
-                config_path = tok.split("=", 1)[1]
-                i += 1
-                continue
-            out.append(tok)
+    values = list(argv)
+    if any(v in actions for v in values if not str(v).startswith("-")):
+        return values
+    out: list[str] = []
+    i = 0
+    config_path: str | None = None
+    while i < len(values):
+        tok = values[i]
+        if tok in {"--config", "-c"} and i + 1 < len(values):
+            config_path = values[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--config="):
+            config_path = tok.split("=", 1)[1]
             i += 1
-        if config_path is None:
-            # No legacy --config and no action: leave as-is so argparse errors.
-            return values
-        return ["serve", str(config_path), *out]
-
-    if argv is None:
-        # Rewrite sys.argv in place for `python -m foghorn.main --config ...`.
-        try:
-            rewritten = _rewrite(list(sys.argv[1:]))
-            if rewritten != list(sys.argv[1:]):
-                sys.argv = [sys.argv[0], *rewritten]
-        except Exception:
-            logging.getLogger("foghorn.main").debug(
-                "Failed to rewrite sys.argv for legacy config flag", exc_info=True
-            )
-        return None
-    return _rewrite(list(argv))
+            continue
+        out.append(tok)
+        i += 1
+    if config_path is None:
+        # No legacy --config and no action: leave as-is so argparse errors.
+        return values
+    return ["serve", str(config_path), *out]
 
 
 def _install_signal_handler(

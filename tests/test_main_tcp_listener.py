@@ -49,14 +49,6 @@ def test_main_tcp_listener_uses_default_bind_host_and_starts(monkeypatch):
         "    use_asyncio: true\n"
     )
 
-    class DummyServer:
-        def __init__(self, *a, **kw):
-            pass
-
-        def serve_forever(self):
-            # Exit main quickly
-            raise KeyboardInterrupt
-
     called = {"tcp_start": 0}
 
     class DummyThread:
@@ -91,7 +83,6 @@ def test_main_tcp_listener_uses_default_bind_host_and_starts(monkeypatch):
 
     fake_threading = _FakeThreadingModule(real_threading, DummyThread)
 
-    monkeypatch.setattr(main_mod, "DNSServer", DummyServer)
     monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
     monkeypatch.setattr(main_mod, "threading", fake_threading)
 
@@ -217,7 +208,6 @@ def test_listen_dns_populates_udp_and_tcp(monkeypatch):
     import socketserver as real_socketserver
 
     monkeypatch.setattr(real_socketserver, "ThreadingUDPServer", DummyUDPServer)
-    monkeypatch.setattr(main_mod, "DNSServer", object)
     monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
     monkeypatch.setattr(main_mod, "start_webserver", lambda *a, **k: None)
     monkeypatch.setattr(tcp_server_mod, "serve_tcp_threaded", fake_serve_tcp_threaded)
@@ -235,9 +225,7 @@ def test_listen_dns_populates_udp_and_tcp(monkeypatch):
     assert tcp_calls["port"] == 5300
 
 
-def test_build_listener_configs_overload_response_backward_compatible_defaults() -> (
-    None
-):
+def test_build_listener_configs_overload_response_backward_compatible_defaults() -> None:
     """Brief: Listener overload_response defaults stay backward-compatible without global override.
 
     Inputs:
@@ -259,9 +247,7 @@ def test_build_listener_configs_overload_response_backward_compatible_defaults()
     assert doh_cfg["overload_response"] == "drop"
 
 
-def test_build_listener_configs_overload_response_global_and_per_listener_override() -> (
-    None
-):
+def test_build_listener_configs_overload_response_global_and_per_listener_override() -> None:
     """Brief: Global overload_response applies to all listeners unless a listener override is set.
 
     Inputs:

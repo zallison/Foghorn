@@ -482,17 +482,11 @@ class BasePlugin:
         # Legacy top-level keys (only used when the nested key is absent).
         if "ignore_ips" not in targets_cfg and config.get("targets_ignore") is not None:
             targets_cfg["ignore_ips"] = config.get("targets_ignore")
-        if (
-            "listeners" not in targets_cfg
-            and config.get("targets_listener") is not None
-        ):
+        if "listeners" not in targets_cfg and config.get("targets_listener") is not None:
             targets_cfg["listeners"] = config.get("targets_listener")
         if "domains" not in targets_cfg and config.get("targets_domains") is not None:
             targets_cfg["domains"] = config.get("targets_domains")
-        if (
-            "domains_mode" not in targets_cfg
-            and config.get("targets_domains_mode") is not None
-        ):
+        if "domains_mode" not in targets_cfg and config.get("targets_domains_mode") is not None:
             targets_cfg["domains_mode"] = config.get("targets_domains_mode")
 
         # Optional client targeting: normalize targets.ips into
@@ -502,11 +496,9 @@ class BasePlugin:
 
         # Optional domain targeting: restrict this plugin to specific qname
         # patterns (exact or suffix-based) using normalized lower-case names.
-        self._targets_domains, self._targets_domains_mode = (
-            self._normalize_domain_targets(
-                targets_cfg.get("domains"),
-                mode=targets_cfg.get("domains_mode", "suffix"),
-            )
+        self._targets_domains, self._targets_domains_mode = self._normalize_domain_targets(
+            targets_cfg.get("domains"),
+            mode=targets_cfg.get("domains_mode", "suffix"),
         )
         if self._targets_domains and self._targets_domains_mode == "any":
             logger.warning(
@@ -517,9 +509,7 @@ class BasePlugin:
         # Optional listener-level targeting: restrict this plugin to specific
         # listeners (udp/tcp/dot/doh). When the normalized set is empty, listener
         # type does not affect targeting ("any").
-        self._targets_listeners = self._normalize_listener_target(
-            targets_cfg.get("listeners")
-        )
+        self._targets_listeners = self._normalize_listener_target(targets_cfg.get("listeners"))
 
         # Optional qtype targeting: normalize configured qtypes into
         # uppercase mnemonic values. Supports legacy "target_qtypes" key for
@@ -630,9 +620,7 @@ class BasePlugin:
             except (
                 OSError
             ):  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
-                plugin_logger.warning(
-                    "Failed to configure file logging for plugin %s", self.name
-                )
+                plugin_logger.warning("Failed to configure file logging for plugin %s", self.name)
 
         syslog_cfg = cfg.get("syslog")
         if syslog_cfg:
@@ -648,18 +636,14 @@ class BasePlugin:
                     address = "/dev/log"
                     facility = logging.handlers.SysLogHandler.LOG_USER
 
-                syslog_handler = logging.handlers.SysLogHandler(
-                    address=address, facility=facility
-                )
+                syslog_handler = logging.handlers.SysLogHandler(address=address, facility=facility)
                 syslog_handler.setFormatter(SyslogFormatter())
                 plugin_logger.addHandler(syslog_handler)
             except (
                 OSError,
                 ValueError,
             ):  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-                plugin_logger.warning(
-                    "Failed to configure syslog for plugin %s", self.name
-                )
+                plugin_logger.warning("Failed to configure syslog for plugin %s", self.name)
 
         plugin_logger.propagate = False
 
@@ -822,9 +806,7 @@ class BasePlugin:
             entries = []
 
         for entry in entries:
-            text = BasePlugin.normalize_qname(
-                entry, lower=True, strip_trailing_dot=True
-            )
+            text = BasePlugin.normalize_qname(entry, lower=True, strip_trailing_dot=True)
             if not text:
                 continue
             domains.append(text)
@@ -880,9 +862,7 @@ class BasePlugin:
             if t in {"unsecure", "insecure"}:
                 out.update({"udp", "tcp"})
                 return
-            logger.warning(
-                "BasePlugin: unknown targets_listener value %r; ignoring", token
-            )
+            logger.warning("BasePlugin: unknown targets_listener value %r; ignoring", token)
 
         listeners: Set[str] = set()
 
@@ -977,9 +957,7 @@ class BasePlugin:
                 # No qname context available; treat as non-targeted when an
                 # explicit domain filter exists.
                 return False
-            qtext = BasePlugin.normalize_qname(
-                qname_val, lower=True, strip_trailing_dot=True
-            )
+            qtext = BasePlugin.normalize_qname(qname_val, lower=True, strip_trailing_dot=True)
             if not qtext:
                 return False
 
@@ -1189,9 +1167,9 @@ class BasePlugin:
         except Exception:
             name = str(opcode)
         name_u = str(name).upper()
-        return int(opcode) in {
-            int(x) for x in op_list if isinstance(x, int)
-        } or name_u in {str(x).upper() for x in op_list if not isinstance(x, int)}
+        return int(opcode) in {int(x) for x in op_list if isinstance(x, int)} or name_u in {
+            str(x).upper() for x in op_list if not isinstance(x, int)
+        }
 
     @staticmethod
     def _normalize_rcode_list(
@@ -1466,20 +1444,12 @@ class BasePlugin:
             "setup_priority": int(getattr(self, "setup_priority", 100) or 100),
             "targets": {
                 "ips": _targets_to_strings(getattr(self, "_target_networks", [])),
-                "ignore_ips": _targets_to_strings(
-                    getattr(self, "_ignore_networks", [])
-                ),
-                "listeners": sorted(
-                    list(getattr(self, "_targets_listeners", set()) or [])
-                ),
+                "ignore_ips": _targets_to_strings(getattr(self, "_ignore_networks", [])),
+                "listeners": sorted(list(getattr(self, "_targets_listeners", set()) or [])),
                 "domains": list(getattr(self, "_targets_domains", []) or []),
-                "domains_mode": str(
-                    getattr(self, "_targets_domains_mode", "any") or "any"
-                ),
+                "domains_mode": str(getattr(self, "_targets_domains_mode", "any") or "any"),
                 "qtypes": list(getattr(self, "_target_qtypes", ["*"]) or ["*"]),
-                "opcodes": list(
-                    getattr(self, "_target_opcodes", ["QUERY"]) or ["QUERY"]
-                ),
+                "opcodes": list(getattr(self, "_target_opcodes", ["QUERY"]) or ["QUERY"]),
                 "rcodes": list(getattr(self, "_target_rcodes", ["*"]) or ["*"]),
             },
         }
@@ -1492,8 +1462,7 @@ class BasePlugin:
         except Exception:
             # Fall back to stringified config when needed.
             payload["config_items"] = [
-                {"key": it.get("key"), "value": str(it.get("value"))}
-                for it in (config_items or [])
+                {"key": it.get("key"), "value": str(it.get("value"))} for it in (config_items or [])
             ]
         return payload
 
@@ -1573,9 +1542,8 @@ class BasePlugin:
           - None
 
         Notes:
-          - This is the preferred unified hook.
-          - For backward compatibility, the main process may still call
-            handle_sigusr2() when handle_sigusr() is not implemented.
+          - This is the unified signal hook; override it to react to
+            SIGUSR1/SIGUSR2 notifications.
 
         Example:
             >>> class P(BasePlugin):
@@ -1585,20 +1553,6 @@ class BasePlugin:
             >>> p.handle_sigusr('SIGUSR1')
             >>> p.last
             'SIGUSR1'
-        """
-        return None
-
-    def handle_sigusr2(self) -> None:
-        """Brief: Legacy SIGUSR2 hook (default implementation is a no-op).
-
-        Inputs:
-          - None
-
-        Outputs:
-          - None
-
-        Notes:
-          - Prefer overriding handle_sigusr(sig_label) instead.
         """
         return None
 
@@ -1713,9 +1667,7 @@ class BasePlugin:
         # qname = str(request.q.qname).rstrip(".")
 
         ip = ipaddr
-        reply = DNSRecord(
-            DNSHeader(id=request.header.id, qr=1, aa=1, ra=1), q=request.q
-        )
+        reply = DNSRecord(DNSHeader(id=request.header.id, qr=1, aa=1, ra=1), q=request.q)
 
         if query_type == QTYPE.A:
             reply.add_answer(

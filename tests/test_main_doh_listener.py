@@ -44,14 +44,6 @@ def test_main_doh_listener_starts(monkeypatch):
         "    use_asyncio: true\n"
     )
 
-    class DummyServer:
-        def __init__(self, *a, **kw):
-            pass
-
-        def serve_forever(self):
-            # Exit quickly
-            raise KeyboardInterrupt
-
     called = {"doh_start": 0}
 
     class DummyThread:
@@ -85,7 +77,6 @@ def test_main_doh_listener_starts(monkeypatch):
 
     fake_threading = _FakeThreadingModule(real_threading, DummyThread)
 
-    monkeypatch.setattr(main_mod, "DNSServer", DummyServer)
     monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
     monkeypatch.setitem(sys.modules, "threading", fake_threading)
 

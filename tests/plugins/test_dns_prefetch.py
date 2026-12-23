@@ -89,7 +89,7 @@ def test_dns_prefetch_setup_starts_thread_once_and_sigusr2_stops(monkeypatch) ->
     assert plugin._thread.daemon is True
 
     assert plugin._stop_event.is_set() is False
-    plugin.handle_sigusr2()
+    plugin.handle_sigusr("SIGUSR2")
     assert plugin._stop_event.is_set() is True
 
 

@@ -30,10 +30,7 @@ def test_env_first_returns_first_non_empty(monkeypatch):
     monkeypatch.setenv("FOGHORN_TEST_A", "")
     monkeypatch.setenv("FOGHORN_TEST_B", "value-b")
     monkeypatch.setenv("FOGHORN_TEST_C", "value-c")
-    assert (
-        main_mod._env_first("FOGHORN_TEST_A", "FOGHORN_TEST_B", "FOGHORN_TEST_C")
-        == "value-b"
-    )
+    assert main_mod._env_first("FOGHORN_TEST_A", "FOGHORN_TEST_B", "FOGHORN_TEST_C") == "value-b"
 
 
 def test_env_first_returns_none_when_unset(monkeypatch):
@@ -93,9 +90,7 @@ def test_detect_docker_container_id_mountinfo_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(os.path, "exists", lambda p: p == "/.dockerenv")
     mountinfo = tmp_path / "mountinfo"
     mountinfo.write_text(
-        "1 2 0:1 / / rw,relatime - overlay /docker/containers/"
-        + "b" * 64
-        + "/overlay\n"
+        "1 2 0:1 / / rw,relatime - overlay /docker/containers/" + "b" * 64 + "/overlay\n"
     )
     real_open = open
 
@@ -302,9 +297,7 @@ def test_build_effective_persistence_cfg_no_logging_block():
 
 def test_build_effective_persistence_cfg_empty_backends():
     assert (
-        main_mod._build_effective_persistence_cfg(
-            cfg={"logging": {"backends": []}}, stats_cfg={}
-        )
+        main_mod._build_effective_persistence_cfg(cfg={"logging": {"backends": []}}, stats_cfg={})
         == {}
     )
 
@@ -449,9 +442,7 @@ def test_validate_backend_connections_ok_and_no_validator():
 
 
 def _args_ns(**kw):
-    return argparse.Namespace(
-        rebuild=kw.get("rebuild", False), var=[], config_extras="error"
-    )
+    return argparse.Namespace(rebuild=kw.get("rebuild", False), var=[], config_extras="error")
 
 
 def test_initialize_statistics_subsystem_disabled():
@@ -745,40 +736,44 @@ def test_configure_dnssec_validation_resolver_optional_path(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# _normalize_legacy_cli_argv
+# _expand_legacy_config_flag
 # ---------------------------------------------------------------------------
 
 
-def test_normalize_legacy_cli_argv_rewrites_config():
-    assert main_mod._normalize_legacy_cli_argv(
-        ["--config", "cfg.yaml", "--verbose"]
-    ) == ["serve", "cfg.yaml", "--verbose"]
+def test_expand_legacy_config_flag_rewrites_config():
+    assert main_mod._expand_legacy_config_flag(["--config", "cfg.yaml", "--verbose"]) == [
+        "serve",
+        "cfg.yaml",
+        "--verbose",
+    ]
 
 
-def test_normalize_legacy_cli_argv_config_equals():
-    assert main_mod._normalize_legacy_cli_argv(["--config=cfg.yaml"]) == [
+def test_expand_legacy_config_flag_config_equals():
+    assert main_mod._expand_legacy_config_flag(["--config=cfg.yaml"]) == [
         "serve",
         "cfg.yaml",
     ]
 
 
-def test_normalize_legacy_cli_argv_action_unchanged():
-    assert main_mod._normalize_legacy_cli_argv(["status", "--config", "cfg.yaml"]) == [
+def test_expand_legacy_config_flag_action_unchanged():
+    assert main_mod._expand_legacy_config_flag(["status", "--config", "cfg.yaml"]) == [
         "status",
         "--config",
         "cfg.yaml",
     ]
 
 
-def test_normalize_legacy_cli_argv_no_config_unchanged():
-    assert main_mod._normalize_legacy_cli_argv(["--verbose"]) == ["--verbose"]
+def test_expand_legacy_config_flag_no_config_unchanged():
+    assert main_mod._expand_legacy_config_flag(["--verbose"]) == ["--verbose"]
 
 
-def test_normalize_legacy_cli_argv_none_rewrites_sys_argv(monkeypatch):
+def test_expand_legacy_config_flag_is_pure(monkeypatch):
+    argv = ["--config", "cfg.yaml"]
     monkeypatch.setattr(sys, "argv", ["foghorn", "--config", "cfg.yaml"])
-    result = main_mod._normalize_legacy_cli_argv(None)
-    assert result is None
-    assert sys.argv == ["foghorn", "serve", "cfg.yaml"]
+    result = main_mod._expand_legacy_config_flag(argv)
+    assert result == ["serve", "cfg.yaml"]
+    assert argv == ["--config", "cfg.yaml"]  # input never mutated
+    assert sys.argv == ["foghorn", "--config", "cfg.yaml"]  # global never touched
 
 
 # ---------------------------------------------------------------------------
@@ -920,9 +915,7 @@ def _patch_common(monkeypatch):
         def stop(self):
             pass
 
-    monkeypatch.setattr(
-        udp_mod, "start_udp_asyncio_threaded", lambda *a, **k: DummyHandle()
-    )
+    monkeypatch.setattr(udp_mod, "start_udp_asyncio_threaded", lambda *a, **k: DummyHandle())
 
 
 def test_main_config_parse_error_returns_1(monkeypatch):
@@ -983,9 +976,7 @@ def test_main_rate_limit_required_returns_1(monkeypatch):
     def boom(**kw):
         raise RateLimitRequiredError("rate limit required")
 
-    monkeypatch.setattr(
-        "foghorn.config.rate_limit_check.check_rate_limit_plugin_config", boom
-    )
+    monkeypatch.setattr("foghorn.config.rate_limit_check.check_rate_limit_plugin_config", boom)
     with patch("builtins.open", mock_open(read_data=_base_yaml())):
         rc = main_mod.main(["--config", "cfg.yaml"])
     assert rc == 1
@@ -1037,9 +1028,7 @@ def test_main_runtime_snapshot_failure_returns_1(monkeypatch):
 
 def test_main_dnssec_validation_failure_returns_1(monkeypatch):
     _patch_common(monkeypatch)
-    monkeypatch.setattr(
-        main_mod, "_configure_dnssec_validation_resolver", lambda **kw: False
-    )
+    monkeypatch.setattr(main_mod, "_configure_dnssec_validation_resolver", lambda **kw: False)
     with patch("builtins.open", mock_open(read_data=_base_yaml())):
         rc = main_mod.main(["--config", "cfg.yaml"])
     assert rc == 1
@@ -1427,8 +1416,8 @@ def test_main_udp_max_inflight_parse_errors(monkeypatch):
     real_build = main_mod._build_listener_configs
 
     def fake_build(*, server_cfg):
-        listen_cfg, udp_cfg, tcp_cfg, dot_cfg, doh_cfg, default_host, default_port = (
-            real_build(server_cfg=server_cfg)
+        listen_cfg, udp_cfg, tcp_cfg, dot_cfg, doh_cfg, default_host, default_port = real_build(
+            server_cfg=server_cfg
         )
         udp_cfg = dict(udp_cfg)
         udp_cfg["max_inflight"] = "not-a-number"
@@ -1508,12 +1497,8 @@ def test_main_tcp_asyncio_path(monkeypatch):
         def join(self, timeout=None) -> None:
             return
 
-    monkeypatch.setattr(
-        lifecycle, "_start_asyncio_server", lambda *a, **k: DummyThread()
-    )
-    monkeypatch.setattr(
-        main_mod, "_start_asyncio_server", lambda *a, **k: DummyThread()
-    )
+    monkeypatch.setattr(lifecycle, "_start_asyncio_server", lambda *a, **k: DummyThread())
+    monkeypatch.setattr(main_mod, "_start_asyncio_server", lambda *a, **k: DummyThread())
     monkeypatch.setattr(main_mod, "_run_keepalive_loop", lambda **kw: 0)
 
     with patch("builtins.open", mock_open(read_data=yaml_data)):
@@ -1551,9 +1536,7 @@ def test_main_dot_missing_cert_returns_1(monkeypatch):
 
     from foghorn.servers.webserver import tls_certs
 
-    monkeypatch.setattr(
-        tls_certs, "ensure_admin_tls_files", lambda *a, **kw: (None, None)
-    )
+    monkeypatch.setattr(tls_certs, "ensure_admin_tls_files", lambda *a, **kw: (None, None))
     with patch("builtins.open", mock_open(read_data=yaml_data)):
         rc = main_mod.main(["--config", "cfg.yaml"])
     assert rc == 1
@@ -1721,22 +1704,9 @@ def test_main_remove_pid_file_exception_continues(monkeypatch):
     assert rc == 0
 
 
-def test_normalize_legacy_cli_argv_sys_argv_rewrite_exception(monkeypatch):
-    class BadArgv:
-        def __getitem__(self, item):
-            raise RuntimeError("argv boom")
-
-    monkeypatch.setattr(sys, "argv", BadArgv())
-    result = main_mod._normalize_legacy_cli_argv(None)
-    assert result is None
-
-
 def test_build_effective_persistence_cfg_non_dict_logging_block():
     assert (
-        main_mod._build_effective_persistence_cfg(
-            cfg={"logging": "not-a-dict"}, stats_cfg={}
-        )
-        == {}
+        main_mod._build_effective_persistence_cfg(cfg={"logging": "not-a-dict"}, stats_cfg={}) == {}
     )
 
 
@@ -1972,10 +1942,7 @@ def test_sigusr1_reload_exception_error(monkeypatch, caplog):
         reload_exc=RuntimeError("reload boom"),
     )
     assert rc == 0
-    assert any(
-        "unexpected error during config reload" in r.getMessage()
-        for r in caplog.records
-    )
+    assert any("unexpected error during config reload" in r.getMessage() for r in caplog.records)
 
 
 def test_sigusr1_stats_reset_skipped_when_disabled(monkeypatch, caplog):
@@ -2036,9 +2003,7 @@ def test_sigusr1_stats_reset_no_collector(monkeypatch, caplog):
         reset_flag=True,
     )
     assert rc == 0
-    assert any(
-        "no statistics collector active" in r.getMessage() for r in caplog.records
-    )
+    assert any("no statistics collector active" in r.getMessage() for r in caplog.records)
 
 
 def test_sigusr1_snap_gen_zero_skips_plugin_refresh(monkeypatch, caplog):
@@ -2089,74 +2054,6 @@ def test_sigusr1_snap_plugins_none_skips_refresh(monkeypatch, caplog):
         snap_plugins=None,
     )
     assert rc == 0
-
-
-def test_sigusr2_legacy_handle_sigusr2_hook(monkeypatch, caplog):
-    import signal as _signal
-
-    class LegacyPlugin:
-        def __init__(self):
-            self.seen = []
-
-        def handle_sigusr2(self):
-            self.seen.append("SIGUSR2")
-
-        def post_setup(self):
-            return None
-
-    plugins = [LegacyPlugin()]
-
-    captured = {"handler": None}
-
-    def fake_signal(sig, handler):
-        if sig == _signal.SIGUSR2:
-            captured["handler"] = handler
-
-    import time
-
-    class DummyAliveThread:
-        def is_alive(self) -> bool:
-            return True
-
-        def join(self, timeout=None) -> None:
-            return None
-
-    class DummyUDPHandle:
-        def __init__(self) -> None:
-            self.thread = DummyAliveThread()
-
-        def stop(self) -> None:
-            return None
-
-    from foghorn.servers import udp_asyncio_server as udp_asyncio_mod
-
-    called = {"sent": False}
-
-    def _sleep_once(_sec: float) -> None:
-        assert captured["handler"] is not None
-        if not called["sent"]:
-            called["sent"] = True
-            captured["handler"](None, None)
-            return
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(main_mod, "load_plugins", lambda specs: plugins)
-    monkeypatch.setattr(
-        udp_asyncio_mod,
-        "start_udp_asyncio_threaded",
-        lambda *_a, **_kw: DummyUDPHandle(),
-    )
-    monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
-    monkeypatch.setattr(main_mod, "start_webserver", lambda *a, **k: None)
-    monkeypatch.setattr(main_mod.signal, "signal", fake_signal)
-    monkeypatch.setattr(time, "sleep", _sleep_once)
-
-    with patch("builtins.open", mock_open(read_data=_usr_yaml(stats_enabled=False))):
-        caplog.set_level(logging.INFO)
-        rc = main_mod.main(["--config", "cfg.yaml"])
-
-    assert rc == 0
-    assert plugins[0].seen == ["SIGUSR2"]
 
 
 def test_sigusr2_plugin_handler_error_continues(monkeypatch, caplog):
@@ -2339,7 +2236,5 @@ def test_sigusr1_stats_reset_error_continues(monkeypatch, caplog):
         rc = main_mod.main(["--config", "cfg.yaml"])
 
     assert rc == 0
-    assert any(
-        "error during statistics reset" in r.getMessage() for r in caplog.records
-    )
+    assert any("error during statistics reset" in r.getMessage() for r in caplog.records)
     assert plugins[0].seen == ["SIGUSR1"]

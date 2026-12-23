@@ -50,7 +50,7 @@ def test_sigusr2_resets_stats_when_configured(monkeypatch, caplog):
         def __init__(self, **kw):
             self.called = False
 
-        def handle_sigusr2(self):
+        def handle_sigusr(self, sig_label):
             self.called = True
 
         def post_setup(self) -> None:
@@ -129,11 +129,8 @@ def test_sigusr2_resets_stats_when_configured(monkeypatch, caplog):
     assert rc == 0
     assert all(p.called for p in dummy_plugins)
     # Ensure reset log occurred
-    assert any(
-        "SIGUSR2: statistics reset completed" in r.message for r in caplog.records
-    )
+    assert any("SIGUSR2: statistics reset completed" in r.message for r in caplog.records)
     # Ensure plugin invocation count still logged
     assert any(
-        "SIGUSR2: invoked signal handler hook on 2 plugins" in r.message
-        for r in caplog.records
+        "SIGUSR2: invoked signal handler hook on 2 plugins" in r.message for r in caplog.records
     )

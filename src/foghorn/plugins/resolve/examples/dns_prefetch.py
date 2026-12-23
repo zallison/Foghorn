@@ -86,9 +86,7 @@ class DnsPrefetch(BasePlugin):
         self._config_model = DnsPrefetchConfig(**(self.config or {}))  # type: ignore[arg-type]
         self.interval_seconds: float = float(self._config_model.interval_seconds)
         self.prefetch_top_n: int = int(self._config_model.prefetch_top_n)
-        self.max_consecutive_misses: int = int(
-            self._config_model.max_consecutive_misses
-        )
+        self.max_consecutive_misses: int = int(self._config_model.max_consecutive_misses)
         self.qtypes: List[str] = list(self._config_model.qtypes or ["A", "AAAA"])
 
         # Per-domain tracking of observed cache hit counts and consecutive
@@ -120,7 +118,7 @@ class DnsPrefetch(BasePlugin):
 
         Outputs:
           - None; spawns a daemon thread which runs until process exit or
-            handle_sigusr2() requests stop.
+            handle_sigusr("SIGUSR2") requests stop.
         """
 
         if self.interval_seconds <= 0:
@@ -137,15 +135,18 @@ class DnsPrefetch(BasePlugin):
         )
         self._thread.start()
 
-    def handle_sigusr2(self) -> None:
+    def handle_sigusr(self, sig_label: str) -> None:
         """Brief: Stop the background prefetch loop on SIGUSR2 notifications.
 
         Inputs:
-          - None.
+          - sig_label: Signal label; only "SIGUSR2" stops the worker thread.
 
         Outputs:
           - None; best-effort signal to stop the worker thread.
         """
+
+        if sig_label != "SIGUSR2":
+            return
 
         try:
             self._stop_event.set()

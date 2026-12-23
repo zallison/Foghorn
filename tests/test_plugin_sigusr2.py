@@ -1,5 +1,5 @@
 """
-Brief: Tests that SIGUSR2 calls handle_sigusr2 on active plugins.
+Brief: Tests that SIGUSR2 calls handle_sigusr on active plugins.
 
 Inputs:
   - monkeypatch, caplog
@@ -16,7 +16,7 @@ import foghorn.main as main_mod
 
 def test_sigusr2_calls_plugin_handlers(monkeypatch, caplog):
     """
-    Brief: Verify that sending SIGUSR2 triggers handle_sigusr2 on each active plugin.
+    Brief: Verify that sending SIGUSR2 triggers handle_sigusr on each active plugin.
 
     Inputs:
       - monkeypatch/caplog
@@ -46,7 +46,7 @@ def test_sigusr2_calls_plugin_handlers(monkeypatch, caplog):
         def __init__(self, **kw):
             self.called = False
 
-        def handle_sigusr2(self):
+        def handle_sigusr(self, sig_label):
             self.called = True
 
         def post_setup(self):
@@ -110,6 +110,5 @@ def test_sigusr2_calls_plugin_handlers(monkeypatch, caplog):
     assert all(p.called for p in dummy_plugins)
     # Ensure log mentions invocation count
     assert any(
-        "SIGUSR2: invoked signal handler hook on 2 plugins" in r.message
-        for r in caplog.records
+        "SIGUSR2: invoked signal handler hook on 2 plugins" in r.message for r in caplog.records
     )

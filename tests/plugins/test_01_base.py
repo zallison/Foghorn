@@ -333,8 +333,8 @@ def test_parse_priority_value_valid_and_clamped(caplog):
     assert any("pre_priority above 255" in r.message for r in caplog.records)
 
 
-def test_base_plugin_handle_sigusr2_default_noop():
-    """Brief: Default handle_sigusr2 implementation is a no-op that returns None.
+def test_base_plugin_handle_sigusr_default_noop():
+    """Brief: Default handle_sigusr implementation is a no-op that returns None.
 
     Inputs:
       - None.
@@ -343,7 +343,7 @@ def test_base_plugin_handle_sigusr2_default_noop():
       - None; asserts method returns None and does not raise.
     """
     plugin = BasePlugin()
-    assert plugin.handle_sigusr2() is None
+    assert plugin.handle_sigusr("SIGUSR1") is None
 
 
 def test_base_plugin_setup_default_noop():

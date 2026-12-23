@@ -89,9 +89,7 @@ def test_validate_backend_connections_unreachable_cache_is_fatal(caplog):
             stats_persistence_store=None,
         )
     assert ok is False
-    criticals = [
-        r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL
-    ]
+    criticals = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
     assert any("cache" in msg and "_Unreachable" in msg for msg in criticals)
 
 
@@ -112,9 +110,7 @@ def test_validate_backend_connections_exception_is_fatal(caplog):
             stats_persistence_store=_Exploding(),
         )
     assert ok is False
-    criticals = [
-        r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL
-    ]
+    criticals = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
     assert any("stats_store" in msg and "_Exploding" in msg for msg in criticals)
 
 
@@ -155,8 +151,7 @@ def test_load_cache_plugin_from_cfg_raises_when_configured(monkeypatch):
     monkeypatch.setattr(registry, "load_cache_plugin", boom)
     with pytest.raises(BackendUnavailableError) as excinfo:
         main_mod._load_cache_plugin_from_cfg(
-            cfg={"cache": {"module": "redis"}},
-            server_cfg={},
+            server_cfg={"cache": {"module": "redis"}},
             logger=logging.getLogger("test"),
         )
     assert "cache" in str(excinfo.value)
@@ -173,9 +168,7 @@ def test_load_cache_plugin_from_cfg_default_when_unconfigured():
 
     from foghorn.plugins.cache.in_memory_ttl import InMemoryTTLCache
 
-    plugin = main_mod._load_cache_plugin_from_cfg(
-        cfg={}, server_cfg={}, logger=logging.getLogger("test")
-    )
+    plugin = main_mod._load_cache_plugin_from_cfg(server_cfg={}, logger=logging.getLogger("test"))
     assert isinstance(plugin, InMemoryTTLCache)
 
 
@@ -271,9 +264,7 @@ def test_main_aborts_when_configured_redis_cache_offline(monkeypatch, caplog):
         rc = main_mod.main(["--config", "cfg.yaml"])
 
     assert rc == 1
-    criticals = [
-        r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL
-    ]
+    criticals = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
     assert any("RedisCache" in msg and "cache" in msg for msg in criticals)
 
 
@@ -326,7 +317,5 @@ def test_main_aborts_when_configured_postgres_store_offline(monkeypatch, caplog)
         rc = main_mod.main(["--config", "cfg.yaml"])
 
     assert rc == 1
-    criticals = [
-        r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL
-    ]
+    criticals = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
     assert any("stats_store" in msg for msg in criticals)

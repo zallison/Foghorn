@@ -363,19 +363,13 @@ def test_run_shutdown_plugins_calls_shutdown_and_continues_on_error(caplog):
     resolver_obj = ResolverLike()
 
     caplog.set_level(logging.INFO, logger="foghorn.main.shutdown")
-    run_shutdown_plugins(
-        [cache_obj, query_log_obj, resolver_obj, None, query_log_obj, object()]
-    )
+    run_shutdown_plugins([cache_obj, query_log_obj, resolver_obj, None, query_log_obj, object()])
 
     assert cache_obj.calls == 1
     assert query_log_obj.calls == 1
     assert resolver_obj.calls == 1
-    assert any(
-        "Running shutdown for plugin cache_like" in r.message for r in caplog.records
-    )
-    assert any(
-        "Shutdown for plugin query_log_like failed" in r.message for r in caplog.records
-    )
+    assert any("Running shutdown for plugin cache_like" in r.message for r in caplog.records)
+    assert any("Shutdown for plugin query_log_like failed" in r.message for r in caplog.records)
 
 
 def test_main_runs_shutdown_hooks_for_cache_querylog_and_resolve(monkeypatch):
@@ -456,9 +450,7 @@ def test_main_runs_shutdown_hooks_for_cache_querylog_and_resolve(monkeypatch):
     monkeypatch.setattr(main_mod, "run_setup_plugins", lambda _plugins, **_kw: None)
     monkeypatch.setattr(main_mod, "run_shutdown_plugins", fake_run_shutdown_plugins)
     monkeypatch.setattr(main_mod, "load_plugins", lambda _specs: [resolver_obj])
-    monkeypatch.setattr(
-        main_mod, "_load_cache_plugin_from_cfg", lambda **_kw: cache_obj
-    )
+    monkeypatch.setattr(main_mod, "_load_cache_plugin_from_cfg", lambda **_kw: cache_obj)
     monkeypatch.setattr(
         main_mod,
         "_install_cache_plugin_global",
@@ -516,9 +508,7 @@ def test_main_returns_one_when_run_setup_plugins_fails(monkeypatch, caplog):
     import socketserver
 
     def forbidden_udp_server(*_a: Any, **_kw: Any) -> None:  # pragma: no cover
-        raise AssertionError(
-            "ThreadingUDPServer should not be constructed when setup fails"
-        )
+        raise AssertionError("ThreadingUDPServer should not be constructed when setup fails")
 
     def boom_run_setup(_plugins: list[Any], **_kwargs: Any) -> None:
         raise RuntimeError("setup failed")
@@ -658,7 +648,7 @@ def test_main_axfr_invalid_values_and_malformed_tsig_entries(monkeypatch) -> Non
 
     Inputs:
       - monkeypatch fixture.
-      - Config with invalid AXFR scalar types and mixed-validity tsig_keys.
+      - Config with invalid AXFR scalar types and mixed-validity tsig keys.
 
     Outputs:
       - None: asserts normalized AXFR values passed into runtime snapshot setup.
@@ -684,16 +674,17 @@ def test_main_axfr_invalid_values_and_malformed_tsig_entries(monkeypatch) -> Non
         # Byte-sized fields are unit-coerced before AXFR parsing; omit invalid
         # values here so this test still covers non-byte AXFR coercions.
         "    require_tsig: true\n"
-        "    tsig_keys:\n"
-        '      - name: "key-valid"\n'
-        '        secret: "secret-valid"\n'
-        '        algorithm: "HMAC-SHA512"\n'
-        '      - name: ""\n'
-        '        secret: "missing-name"\n'
-        '      - name: "missing-secret"\n'
-        '        secret: ""\n'
-        '      - not: "a-tsig-entry"\n'
-        '      - "just-a-string"\n'
+        "    tsig:\n"
+        "      keys:\n"
+        '        - name: "key-valid"\n'
+        '          secret: "secret-valid"\n'
+        '          algorithm: "HMAC-SHA512"\n'
+        '        - name: ""\n'
+        '          secret: "missing-name"\n'
+        '        - name: "missing-secret"\n'
+        '          secret: ""\n'
+        '        - not: "a-tsig-entry"\n'
+        '        - "just-a-string"\n'
         "upstreams:\n"
         "  strategy: failover\n"
         "  max_concurrent: 1\n"
@@ -728,9 +719,7 @@ def test_main_axfr_invalid_values_and_malformed_tsig_entries(monkeypatch) -> Non
     )
 
     with patch("builtins.open", mock_open(read_data=yaml_data)):
-        rc = main_mod.main(
-            ["--config", "axfr-invalid.yaml", "--skip-schema-validation"]
-        )
+        rc = main_mod.main(["--config", "axfr-invalid.yaml", "--skip-schema-validation"])
 
     assert rc == 0
     assert captured["axfr_enabled"] is True
@@ -751,17 +740,15 @@ def test_main_axfr_invalid_values_and_malformed_tsig_entries(monkeypatch) -> Non
     ]
 
 
-def test_main_axfr_tsig_new_shape_and_legacy_alias_are_combined(
-    monkeypatch, tmp_path
-) -> None:
-    """Brief: main() combines server.axfr.tsig and legacy tsig_keys via shared resolver.
+def test_main_axfr_tsig_inline_and_source_keys_are_combined(monkeypatch, tmp_path) -> None:
+    """Brief: main() combines server.axfr.tsig inline keys and file sources.
 
     Inputs:
       - monkeypatch fixture.
       - tmp_path with real config and file-based TSIG source definitions.
 
     Outputs:
-      - None; asserts resolved AXFR TSIG keys include inline, legacy, and file-sourced entries.
+      - None; asserts resolved AXFR TSIG keys include inline and file-sourced entries.
     """
 
     import time as _time
@@ -794,10 +781,6 @@ def test_main_axfr_tsig_new_shape_and_legacy_alias_are_combined(
         "          secret: aW5saW5l\n"
         "      key_sources:\n"
         f"        - type: file\n          path: {source_file}\n"
-        "    tsig_keys:\n"
-        "      - name: legacy.example.\n"
-        "        algorithm: hmac-sha1\n"
-        "        secret: bGVnYWN5\n"
         "upstreams:\n"
         "  strategy: failover\n"
         "  max_concurrent: 1\n"
@@ -842,11 +825,6 @@ def test_main_axfr_tsig_new_shape_and_legacy_alias_are_combined(
             "secret": "aW5saW5l",
         },
         {
-            "name": "legacy.example.",
-            "algorithm": "hmac-sha1",
-            "secret": "bGVnYWN5",
-        },
-        {
             "name": "source.example.",
             "algorithm": "hmac-sha512",
             "secret": "c291cmNl",
@@ -859,7 +837,7 @@ def test_main_axfr_non_positive_limits_are_clamped(monkeypatch) -> None:
 
     Inputs:
       - monkeypatch fixture.
-      - Config with non-positive AXFR limits and empty tsig_keys.
+      - Config with non-positive AXFR limits and empty tsig keys.
 
     Outputs:
       - None: asserts clamped AXFR values passed into runtime snapshot setup.
@@ -887,7 +865,8 @@ def test_main_axfr_non_positive_limits_are_clamped(monkeypatch) -> None:
         "    max_transfer_rate_bytes_per_second: 0\n"
         "    message_max_bytes: 70000\n"
         "    require_tsig: false\n"
-        "    tsig_keys: []\n"
+        "    tsig:\n"
+        "      keys: []\n"
         "upstreams:\n"
         "  strategy: failover\n"
         "  max_concurrent: 1\n"
@@ -922,9 +901,7 @@ def test_main_axfr_non_positive_limits_are_clamped(monkeypatch) -> None:
     )
 
     with patch("builtins.open", mock_open(read_data=yaml_data)):
-        rc = main_mod.main(
-            ["--config", "axfr-non-positive.yaml", "--skip-schema-validation"]
-        )
+        rc = main_mod.main(["--config", "axfr-non-positive.yaml", "--skip-schema-validation"])
 
     assert rc == 0
     assert captured["axfr_enabled"] is True
@@ -1139,9 +1116,7 @@ def test_sigusr1_registration_failure_logs_warning(monkeypatch, caplog):
             raise RuntimeError("no SIGUSR1")
 
     monkeypatch.setattr(socketserver, "ThreadingUDPServer", DummyUDPServer)
-    monkeypatch.setattr(
-        time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt)
-    )
+    monkeypatch.setattr(time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt))
     monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
     monkeypatch.setattr(main_mod.signal, "signal", fake_signal)
     monkeypatch.setattr(
@@ -1227,11 +1202,11 @@ def test_sigusr2_error_paths_more(monkeypatch, caplog):
             return SimpleNamespace(totals={})
 
     class DummyPlugin:
-        def handle_sigusr2(self) -> None:
+        def handle_sigusr(self, sig_label: str) -> None:
             return None
 
     class ErrorPlugin(DummyPlugin):
-        def handle_sigusr2(self) -> None:  # type: ignore[override]
+        def handle_sigusr(self, sig_label: str) -> None:  # type: ignore[override]
             raise RuntimeError("plugin boom")
 
     def fake_load_plugins(_specs):
@@ -1426,9 +1401,7 @@ def test_sigusr2_registration_failure_logs_warning(monkeypatch, caplog):
             raise RuntimeError("no SIGUSR2")
 
     monkeypatch.setattr(socketserver, "ThreadingUDPServer", DummyUDPServer)
-    monkeypatch.setattr(
-        time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt)
-    )
+    monkeypatch.setattr(time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt))
     monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
     monkeypatch.setattr(main_mod.signal, "signal", fake_signal)
     monkeypatch.setattr(
@@ -1519,9 +1492,7 @@ def test_sighup_with_udp_enabled_exits_cleanly(monkeypatch, caplog):
             rc = main_mod.main(["--config", "cfg.yaml"])
 
     assert rc == 0
-    assert any(
-        "Received SIGHUP, initiating shutdown" in r.message for r in caplog.records
-    )
+    assert any("Received SIGHUP, initiating shutdown" in r.message for r in caplog.records)
 
 
 def test_start_without_udp_uses_keepalive_loop(monkeypatch, caplog):
@@ -1562,18 +1533,14 @@ def test_start_without_udp_uses_keepalive_loop(monkeypatch, caplog):
 
     monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
     monkeypatch.setattr(main_mod, "start_webserver", lambda *a, **k: DummyHandle())
-    monkeypatch.setattr(
-        time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt)
-    )
+    monkeypatch.setattr(time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt))
 
     with patch("builtins.open", mock_open(read_data=yaml_data)):
         with caplog.at_level(logging.INFO, logger="foghorn.main"):
             rc = main_mod.main(["--config", "cfg.yaml"])
 
     assert rc == 0
-    assert any(
-        "Starting Foghorn without UDP listener" in r.message for r in caplog.records
-    )
+    assert any("Starting Foghorn without UDP listener" in r.message for r in caplog.records)
 
 
 def test_tcp_permission_error_falls_back_to_threaded(monkeypatch, caplog):
@@ -1647,9 +1614,7 @@ def test_tcp_permission_error_falls_back_to_threaded(monkeypatch, caplog):
     )
     # Patch the underlying tcp_server module so that when main() imports
     # serve_tcp_threaded, it receives our stub.
-    monkeypatch.setattr(
-        "foghorn.servers.tcp_server.serve_tcp_threaded", fake_serve_tcp_threaded
-    )
+    monkeypatch.setattr("foghorn.servers.tcp_server.serve_tcp_threaded", fake_serve_tcp_threaded)
     # Patch asyncio's global new_event_loop so that the instance imported in
     # foghorn.main sees the PermissionError.
     monkeypatch.setattr(_asyncio, "new_event_loop", fake_new_event_loop)
@@ -1900,8 +1865,7 @@ def test_dot_start_logs_info(monkeypatch, caplog):
     assert rc == 0
     assert any("Starting DoT listener on" in r.message for r in caplog.records)
     assert any(
-        "DoT TLS files: cert_file=cert.pem key_file=key.pem" in r.message
-        for r in caplog.records
+        "DoT TLS files: cert_file=cert.pem key_file=key.pem" in r.message for r in caplog.records
     )
 
 
@@ -2130,9 +2094,7 @@ def test_webserver_stop_called_on_shutdown(monkeypatch, caplog):
         return handle
 
     monkeypatch.setattr(socketserver, "ThreadingUDPServer", DummyUDPServer)
-    monkeypatch.setattr(
-        time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt)
-    )
+    monkeypatch.setattr(time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt))
     monkeypatch.setattr(main_mod, "init_logging", lambda cfg: None)
     monkeypatch.setattr(main_mod, "start_webserver", fake_start_webserver)
 
@@ -2433,9 +2395,7 @@ def test_sigterm_sigint_hard_kill_timer_and_early_return(monkeypatch, caplog):
     assert rc == 2
     assert exits["code"] in (2, None)
     assert kills["calls"]
-    assert any(
-        "Hard-kill timeout exceeded after SIGTERM" in r.message for r in caplog.records
-    )
+    assert any("Hard-kill timeout exceeded after SIGTERM" in r.message for r in caplog.records)
 
     # After main() completes, calling the hard-kill callback again should take
     # the fast path where shutdown_complete.is_set() is already True.
@@ -2524,9 +2484,7 @@ def test_udp_teardown_logs_shutdown_close_and_join_errors(monkeypatch, caplog):
     messages = [r.message for r in caplog.records]
     assert any("Error while shutting down UDP server" in m for m in messages)
     assert any("Error while closing UDP server socket" in m for m in messages)
-    assert any(
-        "Error while waiting for UDP server thread to exit" in m for m in messages
-    )
+    assert any("Error while waiting for UDP server thread to exit" in m for m in messages)
 
 
 def test_udp_teardown_outer_exception_logs_unexpected_error(monkeypatch, caplog):
@@ -2603,7 +2561,4 @@ def test_udp_teardown_outer_exception_logs_unexpected_error(monkeypatch, caplog)
             rc = main_mod.main(["--config", "teardown_outer.yaml"])
 
     assert rc == 0
-    assert any(
-        "Unexpected error during UDP server teardown" in r.message
-        for r in caplog.records
-    )
+    assert any("Unexpected error during UDP server teardown" in r.message for r in caplog.records)

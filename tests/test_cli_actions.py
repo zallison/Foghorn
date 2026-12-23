@@ -44,25 +44,24 @@ def _ns(**kwargs) -> Namespace:
     return Namespace(**base)
 
 
-def test_normalize_legacy_config_flag():
-    """Brief: --config PATH rewrites to serve PATH."""
+def test_expand_legacy_config_flag():
+    """Brief: top-level --config PATH expands to serve PATH; argv is pure."""
 
-    assert main_mod._normalize_legacy_cli_argv(["--config", "a.yaml"]) == [
-        "serve",
-        "a.yaml",
-    ]
-    assert main_mod._normalize_legacy_cli_argv(["-v", "X=1", "--config", "a.yaml"]) == [
+    argv = ["--config", "a.yaml"]
+    assert main_mod._expand_legacy_config_flag(argv) == ["serve", "a.yaml"]
+    assert argv == ["--config", "a.yaml"]  # input never mutated
+    assert main_mod._expand_legacy_config_flag(["-v", "X=1", "--config", "a.yaml"]) == [
         "serve",
         "a.yaml",
         "-v",
         "X=1",
     ]
-    assert main_mod._normalize_legacy_cli_argv(["serve", "a.yaml"]) == [
+    assert main_mod._expand_legacy_config_flag(["serve", "a.yaml"]) == [
         "serve",
         "a.yaml",
     ]
     # An explicit token action is never rewritten to serve.
-    assert main_mod._normalize_legacy_cli_argv(["token", "--config", "a.yaml"]) == [
+    assert main_mod._expand_legacy_config_flag(["token", "--config", "a.yaml"]) == [
         "token",
         "--config",
         "a.yaml",
@@ -139,9 +138,7 @@ def test_pid_file_write_read_remove(tmp_path, monkeypatch):
 def test_cmd_init_creates_config_and_dirs(tmp_path, monkeypatch):
     """Brief: init writes default config and data dirs."""
 
-    monkeypatch.setattr(
-        cli, "discover_system_nameservers", lambda: ["1.1.1.1", "9.9.9.9"]
-    )
+    monkeypatch.setattr(cli, "discover_system_nameservers", lambda: ["1.1.1.1", "9.9.9.9"])
     cfg = tmp_path / "my-config.yaml"
     rc = cli.cmd_init(_ns(action="init", config=str(cfg)))
     assert rc == 0
@@ -219,9 +216,7 @@ def test_cmd_config_validate_ok_and_schema_fail(tmp_path, capsys):
     """Brief: validate returns 1 for schema failure; 1 for missing file."""
 
     missing = tmp_path / "missing.yaml"
-    rc = cli.cmd_config(
-        _ns(action="config", subcommand="validate", config=str(missing))
-    )
+    rc = cli.cmd_config(_ns(action="config", subcommand="validate", config=str(missing)))
     assert rc == 1
 
     bad = tmp_path / "bad.yaml"
@@ -582,9 +577,7 @@ def test_nameservers_from_macos_scutil_failure_modes(monkeypatch):
     monkeypatch.setattr("subprocess.run", _raise_timeout)
     assert cli._nameservers_from_macos_scutil() == []
 
-    monkeypatch.setattr(
-        "subprocess.run", lambda *a, **k: _FakeCompleted(1, stderr="boom")
-    )
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: _FakeCompleted(1, stderr="boom"))
     assert cli._nameservers_from_macos_scutil() == []
 
     monkeypatch.setattr("subprocess.run", lambda *a, **k: _FakeCompleted(0, ""))
@@ -858,9 +851,7 @@ def test_cmd_status_health_unreachable(tmp_path, monkeypatch, capsys):
     assert "health: unreachable" in capsys.readouterr().out
 
 
-def test_cmd_status_top_level_http_and_webserver_fallback(
-    tmp_path, monkeypatch, capsys
-):
+def test_cmd_status_top_level_http_and_webserver_fallback(tmp_path, monkeypatch, capsys):
     """Brief: status finds http/webserver config at the config root.
 
     Inputs:
@@ -901,9 +892,7 @@ def test_cmd_status_top_level_http_and_webserver_fallback(
         "http:\n  enabled: true\n  host: localhost\n  port: 5381\n",
         encoding="utf-8",
     )
-    rc = cli.cmd_status(
-        _ns(action="status", config=str(root_http), skip_schema_validation=True)
-    )
+    rc = cli.cmd_status(_ns(action="status", config=str(root_http), skip_schema_validation=True))
     assert rc == 0
     assert opened == ["http://localhost:5381/health"]
     capsys.readouterr()
@@ -915,9 +904,7 @@ def test_cmd_status_top_level_http_and_webserver_fallback(
         "webserver:\n  enabled: true\n",
         encoding="utf-8",
     )
-    rc = cli.cmd_status(
-        _ns(action="status", config=str(root_web), skip_schema_validation=True)
-    )
+    rc = cli.cmd_status(_ns(action="status", config=str(root_web), skip_schema_validation=True))
     assert rc == 0
     assert opened == [
         "http://localhost:5381/health",
@@ -992,9 +979,7 @@ def test_cmd_config_validate_directory_path(tmp_path, capsys):
       - None; asserts rc 1 and "cannot read" on stderr.
     """
 
-    rc = cli.cmd_config(
-        _ns(action="config", subcommand="validate", config=str(tmp_path))
-    )
+    rc = cli.cmd_config(_ns(action="config", subcommand="validate", config=str(tmp_path)))
     assert rc == 1
     assert "cannot read" in capsys.readouterr().err
 
@@ -1400,9 +1385,7 @@ def test_run_systemctl_branches(monkeypatch):
     assert cli._run_systemctl(["daemon-reload"], scope="--user") == 0
     assert seen == [["systemctl", "--user", "daemon-reload"]]
 
-    monkeypatch.setattr(
-        "subprocess.run", lambda cmd, **kwargs: _FakeCompleted(5, stderr="nope")
-    )
+    monkeypatch.setattr("subprocess.run", lambda cmd, **kwargs: _FakeCompleted(5, stderr="nope"))
     assert cli._run_systemctl(["enable", "foghorn.service"]) == 5
 
     def _boom(cmd, **kwargs):
