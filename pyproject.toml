@@ -12,29 +12,29 @@ license-files = ["LICENSE.txt"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-# Core
-  "cachetools",         # function caches. "technically" optional
+  # Core
+  "cachetools",         # function caches
   "dnslib>=0.9.24",     # On-wire DNS primitives <-> python objects
   "jsonschema>=4.17.3", # Validate config
   "pydantic",           # Type checking
   "pyyaml>=6.0.1",      # Read config
   "requests>=2.31.0",   # Various, including DoH and health for the Dockerfile
-# DNSSEC
+  "publicsuffix2",      # Public Suffix List (PSL) aware domain parsing
+  # DNSSEC
   "cryptography",
   "dnspython>=2.6.1",
-# Admin UI and DoH server
+  # Admin UI and DoH server
   "fastapi>=0.111.0",
   "psutil",
   "python-multipart",
   "uvicorn>=0.30.0",
-# SSH utility
+  # SSH utility
   "paramiko",
-# Plugins
+  # Plugins
+  "watchdog", # Multiple plugins
   "docker>=7.0.0",
-  "publicsuffix2",      # Public Suffix List (PSL) aware domain parsing
-  "watchdog",
   "zeroconf",
-# Databases
+  # Databases
   "mariadb",
   "mysql-connector-python",
   "paho-mqtt",
@@ -51,16 +51,16 @@ example_plugins = [
 ]
 
 dev = [
-   "black",
-   "build",
-   "coverage",
-   "httpx",
-   "isort",
-   "pytest",
-   "pytest-cov",
-   "mypy",
-   "ruff",
-   "twine",
+  "black",
+  "build",
+  "coverage",
+  "httpx",
+  "isort",
+  "pytest",
+  "pytest-cov",
+  "ruff",
+  "twine",
+  "mypy",
 ]
 
 [project.scripts]
@@ -92,8 +92,11 @@ filterwarnings = [
 # This ensures everything works in a real environment. This is expensive, so
 # skipped by default.
 markers = [
-	"docker: mark test as requiring docker (deselect with '-m not docker')",
+  "docker: mark test as requiring docker (deselect with '-m not docker')",
 ]
+
+[tool.ruff]
+line-length = 100
 
 [tool.ruff.lint.per-file-ignores]
 # Ignore "import not at top!"
@@ -105,11 +108,13 @@ markers = [
 
 [tool.isort]
 profile = "black"
+line_length = 100
 
-# Third-party modules that ship no type stubs / py.typed marker, plus optional
-# example-plugin deps that may not be installed. Ignoring missing imports for
-# these keeps mypy focused on Foghorn's own code instead of failing on their
-# imports; every other import is still type-checked.
+[tool.black]
+line-length = 100
+
+[pycodestyle]
+max-line-length = 100
 
 [tool.mypy]
 python_version = "3.11"
