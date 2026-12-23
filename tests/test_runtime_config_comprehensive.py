@@ -97,11 +97,10 @@ def test_parse_upstream_health_config_clamp_bounds() -> None:
     assert 0.0 <= result.unknown_after_seconds <= 86400.0
 
 
-def test_parse_upstream_health_config_max_recheck_alias_and_bounds() -> None:
-    """max_recheck supports alias input and enforces configured bounds."""
-    alias_cfg = {"health": {"max_recheck_seconds": 42}}
-    alias_result = parse_upstream_health_config(alias_cfg)
-    assert alias_result.max_recheck == 42.0
+def test_parse_upstream_health_config_max_recheck_rejects_alias_and_clamps() -> None:
+    """Removed max_recheck_seconds alias is rejected; the canonical key is clamped."""
+    with pytest.raises(ValueError, match="renamed"):
+        parse_upstream_health_config({"health": {"max_recheck_seconds": 42}})
 
     clamp_cfg = {"health": {"max_recheck": 100000.0}}
     clamp_result = parse_upstream_health_config(clamp_cfg)
@@ -398,10 +397,10 @@ def test_build_snapshot_axfr_allow_clients_strings() -> None:
     assert snap.axfr_allow_clients == ["1.2.3.4", "5"]
 
 
-def test_resolve_axfr_tsig_keys_combines_new_legacy_and_file_sources(
+def test_resolve_axfr_tsig_keys_combines_inline_and_file_sources(
     tmp_path,
 ) -> None:
-    """server.axfr TSIG resolution merges tsig.keys, legacy tsig_keys, and key_sources."""
+    """server.axfr TSIG resolution merges tsig.keys and key_sources."""
 
     source_file = tmp_path / "axfr-tsig-source.yaml"
     source_file.write_text(
@@ -419,26 +418,33 @@ def test_resolve_axfr_tsig_keys_combines_new_legacy_and_file_sources(
             ],
             "key_sources": [{"type": "file", "path": str(source_file)}],
         },
-        "tsig_keys": [
-            {
-                "name": "legacy.example.",
-                "algorithm": "HMAC-SHA1",
-                "secret": "bGVnYWN5",
-            }
-        ],
     }
 
     resolved = runtime_config_mod.resolve_axfr_tsig_keys(axfr_cfg)
     assert [entry["name"] for entry in resolved] == [
         "new.example.",
-        "legacy.example.",
         "file.example.",
     ]
     assert [entry["algorithm"] for entry in resolved] == [
         "hmac-sha256",
-        "hmac-sha1",
         "hmac-sha512",
     ]
+
+
+def test_resolve_axfr_tsig_keys_rejects_legacy_tsig_keys() -> None:
+    """Brief: Removed tsig_keys alias is rejected with rename guidance.
+
+    Inputs:
+      - axfr_cfg with a top-level tsig_keys list.
+
+    Outputs:
+      - None (assertion that ValueError names the rename to "tsig.keys").
+    """
+
+    with pytest.raises(ValueError, match="renamed"):
+        runtime_config_mod.resolve_axfr_tsig_keys(
+            {"tsig_keys": [{"name": "x.example.", "secret": "bmV3"}]}
+        )
 
 
 def test_build_snapshot_axfr_tsig_key_sources_are_resolved(tmp_path) -> None:
@@ -484,13 +490,9 @@ def test_resolve_axfr_tsig_keys_inherits_feature_keys_when_axfr_empty() -> None:
     expected = [
         {"name": "shared.example.", "secret": "c2hhcmVk", "algorithm": "hmac-sha256"},
     ]
-    assert runtime_config_mod.resolve_axfr_tsig_keys({}, feature_keys=feature_keys) == (
-        expected
-    )
+    assert runtime_config_mod.resolve_axfr_tsig_keys({}, feature_keys=feature_keys) == (expected)
     assert (
-        runtime_config_mod.resolve_axfr_tsig_keys(
-            {"tsig": {}, "tsig_keys": []}, feature_keys=feature_keys
-        )
+        runtime_config_mod.resolve_axfr_tsig_keys({"tsig": {}}, feature_keys=feature_keys)
         == expected
     )
     # No feature keys and no axfr keys stays empty.
@@ -512,9 +514,7 @@ def test_resolve_axfr_tsig_keys_axfr_keys_win_over_feature_keys() -> None:
             "algorithm": "hmac-sha256",
         },
     ]
-    resolved = runtime_config_mod.resolve_axfr_tsig_keys(
-        axfr_cfg, feature_keys=feature_keys
-    )
+    resolved = runtime_config_mod.resolve_axfr_tsig_keys(axfr_cfg, feature_keys=feature_keys)
     assert [entry["name"] for entry in resolved] == ["axfr.example."]
 
 
@@ -645,9 +645,7 @@ def test_default_snapshot_safe_defaults() -> None:
 
 def test_empty_config_snapshot() -> None:
     """Handle completely empty config."""
-    cfg = {
-        "server": {"resolver": {"mode": "recursive"}, "upstreams": {"endpoints": []}}
-    }
+    cfg = {"server": {"resolver": {"mode": "recursive"}, "upstreams": {"endpoints": []}}}
     snap = _build_snapshot(cfg, stats_collector=None, generation=0)
     assert snap.resolver_mode == "recursive"
 
@@ -766,9 +764,7 @@ def test_build_snapshot_configured_cache_validate_failure_fail_closed(
         def validate_connection(self) -> bool:
             return False
 
-    monkeypatch.setattr(
-        cache_registry, "load_cache_plugin", lambda _cfg: _UnreachableCache()
-    )
+    monkeypatch.setattr(cache_registry, "load_cache_plugin", lambda _cfg: _UnreachableCache())
 
     cfg = {
         "server": {
@@ -804,9 +800,7 @@ def test_reload_from_config_fails_when_configured_cache_unreachable(
     initialize_runtime(snapshot=_default_snapshot(), config_path="/tmp/test.yaml")
     before = get_runtime_snapshot().generation
 
-    monkeypatch.setattr(
-        cache_registry, "load_cache_plugin", lambda _cfg: _UnreachableCache()
-    )
+    monkeypatch.setattr(cache_registry, "load_cache_plugin", lambda _cfg: _UnreachableCache())
 
     result = reload_from_config(
         {
@@ -848,14 +842,10 @@ def test_resolve_server_feature_flags_scalar_bool_coercion() -> None:
     flags2 = resolve_server_feature_flags({"features": {"enable_ede": "banana"}})
     assert flags2["enable_ede"] is False
 
-    flags3 = resolve_server_feature_flags(
-        {"features": {"cookies": {"lifetime_seconds": 0.0}}}
-    )
+    flags3 = resolve_server_feature_flags({"features": {"cookies": {"lifetime_seconds": 0.0}}})
     assert flags3["cookies_lifetime_seconds"] == 1
 
-    flags4 = resolve_server_feature_flags(
-        {"features": {"cookies": {"lifetime_seconds": object()}}}
-    )
+    flags4 = resolve_server_feature_flags({"features": {"cookies": {"lifetime_seconds": object()}}})
     assert flags4["cookies_lifetime_seconds"] == 86400
 
 
@@ -870,9 +860,7 @@ def test_resolve_server_feature_flags_ecs_listener_shapes() -> None:
       - None; asserts expanded and deduplicated listener tokens.
     """
 
-    flags = resolve_server_feature_flags(
-        {"features": {"ecs": {"trusted_listeners": " SECURE "}}}
-    )
+    flags = resolve_server_feature_flags({"features": {"ecs": {"trusted_listeners": " SECURE "}}})
     assert flags["ecs_trusted_listeners"] == ["dot", "doh"]
 
     flags2 = resolve_server_feature_flags(
@@ -880,9 +868,7 @@ def test_resolve_server_feature_flags_ecs_listener_shapes() -> None:
     )
     assert flags2["ecs_trusted_listeners"] == ["udp", "tcp"]
 
-    flags3 = resolve_server_feature_flags(
-        {"features": {"ecs": {"trusted_listeners": 42}}}
-    )
+    flags3 = resolve_server_feature_flags({"features": {"ecs": {"trusted_listeners": 42}}})
     assert flags3["ecs_trusted_listeners"] == []
 
 
@@ -903,17 +889,11 @@ def test_resolve_server_feature_flags_ecs_cidr_shapes() -> None:
     assert flags["ecs_trusted_client_cidrs"] == ["10.0.0.0/8"]
 
     flags2 = resolve_server_feature_flags(
-        {
-            "features": {
-                "ecs": {"trusted_client_cidrs": ["", "not-a-cidr", "192.168.1.0/24"]}
-            }
-        }
+        {"features": {"ecs": {"trusted_client_cidrs": ["", "not-a-cidr", "192.168.1.0/24"]}}}
     )
     assert flags2["ecs_trusted_client_cidrs"] == ["192.168.1.0/24"]
 
-    flags3 = resolve_server_feature_flags(
-        {"features": {"ecs": {"trusted_client_cidrs": 7}}}
-    )
+    flags3 = resolve_server_feature_flags({"features": {"ecs": {"trusted_client_cidrs": 7}}})
     assert flags3["ecs_trusted_client_cidrs"] == []
 
 
@@ -927,9 +907,7 @@ def test_resolve_server_feature_flags_cookie_mode() -> None:
       - None; asserts require_udp mapping and learn fallback.
     """
 
-    flags = resolve_server_feature_flags(
-        {"features": {"cookies": {"mode": "REQUIRE-UDP"}}}
-    )
+    flags = resolve_server_feature_flags({"features": {"cookies": {"mode": "REQUIRE-UDP"}}})
     assert flags["cookies_mode"] == "require_udp"
 
     flags2 = resolve_server_feature_flags({"features": {"cookies": {"mode": "weird"}}})
@@ -981,9 +959,7 @@ def test_resolve_server_feature_flags_tsig_shapes(monkeypatch) -> None:
     assert flags["tsig_allow_clients"] == ["10.0.0.1"]
     assert flags["tsig_listeners"] == ["dot", "doh", "udp"]
 
-    monkeypatch.setattr(
-        update_helpers, "resolve_tsig_key_configs", lambda _cfg, **_kw: []
-    )
+    monkeypatch.setattr(update_helpers, "resolve_tsig_key_configs", lambda _cfg, **_kw: [])
     flags2 = resolve_server_feature_flags(
         {
             "features": {

@@ -48,24 +48,22 @@ def test_parse_resolver_cfg_rejects_non_mapping() -> None:
         )
 
 
-def test_parse_resolver_cfg_none_mode_maps_to_master(caplog) -> None:
-    """Brief: Deprecated mode "none" normalizes to "master" with a warning.
+def test_parse_resolver_cfg_none_mode_rejected() -> None:
+    """Brief: Removed mode "none" is rejected with rename guidance.
 
     Inputs:
       - server_cfg with resolver.mode="none".
 
     Outputs:
-      - None (assertions on the normalized mode and logged warning).
+      - None (assertion that ValueError names the rename to "master").
     """
 
-    with caplog.at_level(logging.WARNING):
-        _cfg, mode, _depth, _timeout, _per_try = _parse_resolver_cfg(
+    with pytest.raises(ValueError, match="renamed"):
+        _parse_resolver_cfg(
             cfg={},
             server_cfg={"resolver": {"mode": "none"}},
             logger=_logger(),
         )
-    assert mode == "master"
-    assert "none" in caplog.text
 
 
 def test_parse_resolver_cfg_rejects_unknown_mode() -> None:

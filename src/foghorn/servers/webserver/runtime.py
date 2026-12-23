@@ -156,8 +156,6 @@ def evaluate_readiness(
     if not isinstance(resolver_cfg, dict):
         resolver_cfg = {}
     mode = str(resolver_cfg.get("mode", "forward")).lower()
-    if mode == "none":
-        mode = "master"
 
     if mode == "forward":
         upstream_block = cfg.get("upstreams")
@@ -165,9 +163,7 @@ def evaluate_readiness(
             upstreams = upstream_block.get("endpoints")
         else:
             upstreams = upstream_block or []
-        if not isinstance(upstreams, list) or not any(
-            isinstance(u, dict) for u in upstreams
-        ):
+        if not isinstance(upstreams, list) or not any(isinstance(u, dict) for u in upstreams):
             not_ready.append("no upstreams configured")
 
     # Listener threads/handles.
@@ -186,9 +182,7 @@ def evaluate_readiness(
     # Store availability (only when persistence is configured).
     # Prefer v2 root 'stats' but keep legacy 'statistics' support.
     stats_cfg = (
-        cfg.get("stats")
-        if isinstance(cfg.get("stats"), dict)
-        else (cfg.get("statistics") or {})
+        cfg.get("stats") if isinstance(cfg.get("stats"), dict) else (cfg.get("statistics") or {})
     )
     if not isinstance(stats_cfg, dict):
         stats_cfg = {}

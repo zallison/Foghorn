@@ -487,7 +487,6 @@ configured under `server.axfr`:
 - `tsig: object` – preferred TSIG config:
   - `keys: list[object]` – accepted TSIG keys (`name`, `secret`, optional `algorithm`).
   - `key_sources: list[object]` – external key sources (built-in type: `file`).
-- `tsig_keys: list[object]` – legacy alias for `tsig.keys`.
 - `max_zone_rrs: int | null` – optional cap on transfer RR count per zone.
 - `max_concurrent_transfers: int` – global limit for concurrent transfers.
 - `rate_limit_per_client_per_second: float` – per-client request token refill

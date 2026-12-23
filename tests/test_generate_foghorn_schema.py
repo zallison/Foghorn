@@ -25,9 +25,7 @@ def _load_schema_module():
       - Module-like object (a dict) containing the script's global namespace.
     """
 
-    script_path = (
-        Path(__file__).resolve().parents[1] / "scripts" / "generate_foghorn_schema.py"
-    )
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "generate_foghorn_schema.py"
     return runpy.run_path(str(script_path))
 
 
@@ -145,9 +143,7 @@ def test_generated_schema_includes_upstream_url_endpoint_variant(tmp_path) -> No
         .startswith("^(udp|tcp|dot)://")
     )
 
-    endpoint_one_of = data["properties"]["upstreams"]["properties"]["endpoints"][
-        "items"
-    ]["oneOf"]
+    endpoint_one_of = data["properties"]["upstreams"]["properties"]["endpoints"]["items"]["oneOf"]
     assert {"$ref": "#/$defs/upstream_url"} in endpoint_one_of
 
     backup_one_of = data["properties"]["upstreams"]["properties"]["backup"]["allOf"][0][
@@ -157,13 +153,13 @@ def test_generated_schema_includes_upstream_url_endpoint_variant(tmp_path) -> No
 
 
 def test_generated_schema_includes_axfr_shared_tsig_fields(tmp_path) -> None:
-    """Brief: Generated schema includes server.axfr.tsig keys/key_sources and legacy alias.
+    """Brief: Generated schema includes server.axfr.tsig keys/key_sources; legacy alias absent.
 
     Inputs:
       - tmp_path: pytest temporary directory for schema output.
 
     Outputs:
-      - None; asserts new/legacy AXFR TSIG fields are represented in schema.
+      - None; asserts AXFR TSIG fields are represented and the legacy alias is gone.
     """
 
     out_path = tmp_path / "schema.json"
@@ -182,7 +178,7 @@ def test_generated_schema_includes_axfr_shared_tsig_fields(tmp_path) -> None:
     assert "key_sources" in tsig_props
     assert tsig_props["keys"]["items"]["required"] == ["name", "secret"]
     assert tsig_props["key_sources"]["items"]["required"] == ["type"]
-    assert "tsig_keys" in axfr_props
+    assert "tsig_keys" not in axfr_props
 
 
 def test_collect_plugin_schemas_excludes_examples_package() -> None:

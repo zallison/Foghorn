@@ -68,16 +68,15 @@ def test_parse_upstream_health_config_unknown_profile_raises() -> None:
         parse_upstream_health_config({"health": {"profile": "nope"}})
 
 
-def test_parse_upstream_health_config_probe_pct_alias() -> None:
-    """Brief: probe_pct alias maps to probe_percent when explicit probe_percent is absent.
+def test_parse_upstream_health_config_probe_pct_rejected() -> None:
+    """Brief: Removed probe_pct alias is rejected with rename guidance.
 
     Inputs:
       - upstream_cfg with health.probe_pct.
 
     Outputs:
-      - probe_percent uses probe_pct value.
+      - None (assertion that ValueError names the rename to "probe_percent").
     """
 
-    cfg = {"health": {"probe_pct": 12.5}}
-    out = parse_upstream_health_config(cfg)
-    assert out.probe_percent == 12.5
+    with pytest.raises(ValueError, match="renamed"):
+        parse_upstream_health_config({"health": {"probe_pct": 12.5}})

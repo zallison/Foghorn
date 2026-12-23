@@ -282,7 +282,7 @@ Foghorn implements a practical subset of zone transfer behavior around ZoneRecor
 - Available for ZoneRecords-authoritative zones over DNS-over-TCP and DoT when `server.axfr.enabled` is true.
 - Streams zone contents bounded by matching SOA records.
 - **IXFR is served as a full AXFR-style transfer** (no true delta IXFR yet).
-- Hardening via `server.axfr`: `allow_clients`, nested `tsig.keys` / `tsig.key_sources` (legacy `tsig_keys` still accepted), `require_tsig`, `max_zone_rrs`, concurrency/rate/pacing limits, and message size caps.
+- Hardening via `server.axfr`: `allow_clients`, nested `tsig.keys` / `tsig.key_sources`, `require_tsig`, `max_zone_rrs`, concurrency/rate/pacing limits, and message size caps.
 
 ### 5.2 DNS NOTIFY – RFC 1996 (Partial)
 
@@ -330,7 +330,7 @@ TSIG is implemented for zone-management paths, downstream QUERY auth, and option
   - Optional `allow_clients` / `listeners` scope enforcement.
 - Upstream forward QUERY client TSIG: per-endpoint `upstreams.endpoints[].tsig` / backup endpoints (`name`/`secret`/`algorithm`). Foghorn signs outbound queries and verifies responses unless client passthrough is active for that request.
 - Upstream AXFR client transfers (`axfr_zones[*].upstreams[*].tsig`).
-- Downstream AXFR/IXFR serving (`server.axfr.require_tsig` + nested `server.axfr.tsig` keys/sources; legacy `tsig_keys` alias retained). When the AXFR block defines no keys, it auto-inherits `server.features.tsig.keys` / `key_sources`; AXFR-level keys always win when present.
+- Downstream AXFR/IXFR serving (`server.axfr.require_tsig` + nested `server.axfr.tsig` keys/sources). When the AXFR block defines no keys, it auto-inherits `server.features.tsig.keys` / `key_sources`; AXFR-level keys always win when present.
 - DNS UPDATE authentication and best-effort signed error responses.
 - Best-effort MAC verification for signed non-QUERY opcodes before plugin dispatch; prefers `server.features.tsig` / snapshot keys, then ZoneRecords UPDATE keys; signed messages are refused when no keys are configured. Successful non-QUERY replies are best-effort re-signed when features keys verified the request.
 
@@ -628,7 +628,7 @@ Full key map, persistence/replication/security defaults, and auth notes:
 - IXFR is served as a full AXFR-style transfer (no deltas yet); no IXFR client.
 - AXFR TSIG is supported for both:
   - upstream AXFR client transfers via `axfr_zones[*].upstreams[*].tsig`, and
-  - downstream AXFR/IXFR serving via nested `server.axfr.tsig` (legacy `tsig_keys` still accepted).
+  - downstream AXFR/IXFR serving via nested `server.axfr.tsig`.
 - AXFR/IXFR server role is available for ZoneRecords-authoritative zones over TCP/DoT.
   Use `server.axfr` hardening controls (`allow_clients`, `max_zone_rrs`,
   `max_concurrent_transfers`, optional per-client rate limit and transfer pacing)

@@ -98,16 +98,12 @@ def _validate_upstreams(upstreams: object) -> list[dict]:
     if upstreams is None:
         return []
     if not isinstance(upstreams, list):
-        logger.warning(
-            "Invalid upstreams value type %s; using empty list", type(upstreams)
-        )
+        logger.warning("Invalid upstreams value type %s; using empty list", type(upstreams))
         return []
     validated: list[dict] = []
     for idx, raw in enumerate(upstreams):
         if not isinstance(raw, dict):
-            logger.warning(
-                "Ignoring upstream[%d]: expected mapping, got %s", idx, type(raw)
-            )
+            logger.warning("Ignoring upstream[%d]: expected mapping, got %s", idx, type(raw))
             continue
         record = dict(raw)
         transport = str(record.get("transport", "udp") or "udp").strip().lower()
@@ -122,9 +118,7 @@ def _validate_upstreams(upstreams: object) -> list[dict]:
         if transport == "doh":
             doh_url = str(record.get("url") or record.get("endpoint") or "").strip()
             if not doh_url:
-                logger.warning(
-                    "Ignoring upstream[%d]: DoH upstream missing url/endpoint", idx
-                )
+                logger.warning("Ignoring upstream[%d]: DoH upstream missing url/endpoint", idx)
                 continue
             parsed = urlparse(doh_url)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -264,37 +258,30 @@ class DNSServer:
                 from foghorn.plugins.cache.in_memory_ttl import InMemoryTTLCache
 
                 cache = InMemoryTTLCache()
-            except (
-                Exception
-            ):  # pragma: nocover - defensive: cache backend import failure is environment-specific
+            except Exception:
+                warn_suppressed_exception(
+                    "In-memory cache unavailable; running without cache",
+                    logger=logger,
+                )
                 cache = None
         try:
             plugin_base.DNS_CACHE = cache  # type: ignore[assignment]
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: assignment failure is environment-specific and low-value for tests
+        except Exception:
             warn_suppressed_exception(
                 "best-effort operation failed in servers/server_runtime.py:DNSServer.__init__",
                 logger=logger,
             )
 
         DNSRuntimeState.upstream_addrs = _validate_upstreams(upstreams)
-        DNSRuntimeState.plugins = plugins  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-        DNSRuntimeState.timeout = timeout  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-        DNSRuntimeState.timeout_ms = timeout_ms  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-        DNSRuntimeState.min_cache_ttl = max(
-            0, int(min_cache_ttl)
-        )  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-        DNSRuntimeState.stats_collector = stats_collector  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
+        DNSRuntimeState.plugins = plugins
+        DNSRuntimeState.timeout = timeout
+        DNSRuntimeState.timeout_ms = timeout_ms
+        DNSRuntimeState.min_cache_ttl = max(0, int(min_cache_ttl))
+        DNSRuntimeState.stats_collector = stats_collector
         DNSRuntimeState.dnssec_mode = _normalize_dnssec_mode(dnssec_mode)
-        DNSRuntimeState.dnssec_validation = _normalize_dnssec_validation(
-            dnssec_validation
-        )
+        DNSRuntimeState.dnssec_validation = _normalize_dnssec_validation(dnssec_validation)
         DNSRuntimeState.upstream_strategy = str(upstream_strategy).lower()
         rm = str(resolver_mode).lower()
-        # "none" and "master" behave the same way
-        if rm == "none":  # pragma: no cover - legacy alias
-            rm = "master"
         DNSRuntimeState.resolver_mode = rm
         try:
             DNSRuntimeState.recursive_max_depth = max(
@@ -319,9 +306,7 @@ class DNSServer:
         DNSRuntimeState.cache_prefetch_enabled = bool(cache_prefetch_enabled)
         try:
             DNSRuntimeState.cache_prefetch_min_ttl = max(0, int(cache_prefetch_min_ttl))
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: bad prefetch min TTL config falls back to 0
+        except Exception:
             logger.warning(
                 "Invalid cache_prefetch_min_ttl=%r; using default 0",
                 cache_prefetch_min_ttl,
@@ -329,9 +314,7 @@ class DNSServer:
             DNSRuntimeState.cache_prefetch_min_ttl = 0
         try:
             DNSRuntimeState.cache_prefetch_max_ttl = max(0, int(cache_prefetch_max_ttl))
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: bad prefetch max TTL config falls back to 0
+        except Exception:
             logger.warning(
                 "Invalid cache_prefetch_max_ttl=%r; using default 0",
                 cache_prefetch_max_ttl,
@@ -341,9 +324,7 @@ class DNSServer:
             DNSRuntimeState.cache_prefetch_refresh_before_expiry = max(
                 0.0, float(cache_prefetch_refresh_before_expiry)
             )
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: bad prefetch before-expiry window config falls back to 0.0
+        except Exception:
             logger.warning(
                 "Invalid cache_prefetch_refresh_before_expiry=%r; using default 0.0",
                 cache_prefetch_refresh_before_expiry,
@@ -353,9 +334,7 @@ class DNSServer:
             DNSRuntimeState.cache_prefetch_allow_stale_after_expiry = max(
                 0.0, float(cache_prefetch_allow_stale_after_expiry)
             )
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: bad stale-after-expiry window config falls back to 0.0
+        except Exception:
             logger.warning(
                 "Invalid cache_prefetch_allow_stale_after_expiry=%r; using default 0.0",
                 cache_prefetch_allow_stale_after_expiry,
@@ -363,12 +342,8 @@ class DNSServer:
             DNSRuntimeState.cache_prefetch_allow_stale_after_expiry = 0.0
 
         try:
-            DNSRuntimeState.upstream_max_concurrent = max(
-                1, int(upstream_max_concurrent)
-            )
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: invalid upstream concurrency config falls back to 1
+            DNSRuntimeState.upstream_max_concurrent = max(1, int(upstream_max_concurrent))
+        except Exception:
             logger.warning(
                 "Invalid upstream_max_concurrent=%r; using default 1",
                 upstream_max_concurrent,
@@ -376,9 +351,7 @@ class DNSServer:
             DNSRuntimeState.upstream_max_concurrent = 1
         try:
             DNSRuntimeState.edns_udp_payload = max(512, int(edns_udp_payload))
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: invalid EDNS UDP payload config falls back to default
+        except Exception:
             logger.warning(
                 "Invalid edns_udp_payload=%r; using default 1232",
                 edns_udp_payload,
@@ -391,7 +364,7 @@ class DNSServer:
                 DNSRuntimeState.max_response_bytes = None
             else:
                 DNSRuntimeState.max_response_bytes = max(0, int(max_response_bytes))
-        except Exception:  # pragma: nocover - defensive
+        except Exception:
             logger.warning(
                 "Invalid max_response_bytes=%r; using default None",
                 max_response_bytes,
@@ -402,16 +375,12 @@ class DNSServer:
         # will continue to treat upstream EDNS options opaquely.
         try:
             DNSRuntimeState.enable_ede = bool(enable_ede)
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: invalid enable_ede config falls back to False
+        except Exception:
             logger.warning("Invalid enable_ede=%r; using default False", enable_ede)
             DNSRuntimeState.enable_ede = False
         try:
             DNSRuntimeState.forward_local = bool(forward_local)
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: invalid forward_local config falls back to False
+        except Exception:
             logger.warning(
                 "Invalid forward_local=%r; using default False",
                 forward_local,
@@ -420,16 +389,23 @@ class DNSServer:
         try:
             DNSRuntimeState.ecs_enabled = bool(ecs_enabled)
         except Exception:
+            logger.warning("Invalid ecs_enabled=%r; using default False", ecs_enabled)
             DNSRuntimeState.ecs_enabled = False
         try:
             DNSRuntimeState.ecs_forward_inbound = bool(ecs_forward_inbound)
         except Exception:
+            logger.warning(
+                "Invalid ecs_forward_inbound=%r; using default False",
+                ecs_forward_inbound,
+            )
             DNSRuntimeState.ecs_forward_inbound = False
         try:
-            DNSRuntimeState.ecs_synthesize_from_client_ip = bool(
-                ecs_synthesize_from_client_ip
-            )
+            DNSRuntimeState.ecs_synthesize_from_client_ip = bool(ecs_synthesize_from_client_ip)
         except Exception:
+            logger.warning(
+                "Invalid ecs_synthesize_from_client_ip=%r; using default False",
+                ecs_synthesize_from_client_ip,
+            )
             DNSRuntimeState.ecs_synthesize_from_client_ip = False
         try:
             DNSRuntimeState.ecs_source_prefix_v4 = max(
@@ -437,6 +413,10 @@ class DNSServer:
                 min(32, int(ecs_source_prefix_v4)),
             )
         except Exception:
+            logger.warning(
+                "Invalid ecs_source_prefix_v4=%r; using default 24",
+                ecs_source_prefix_v4,
+            )
             DNSRuntimeState.ecs_source_prefix_v4 = 24
         try:
             DNSRuntimeState.ecs_source_prefix_v6 = max(
@@ -444,6 +424,10 @@ class DNSServer:
                 min(128, int(ecs_source_prefix_v6)),
             )
         except Exception:
+            logger.warning(
+                "Invalid ecs_source_prefix_v6=%r; using default 56",
+                ecs_source_prefix_v6,
+            )
             DNSRuntimeState.ecs_source_prefix_v6 = 56
         try:
             DNSRuntimeState.ecs_scope_prefix_v4 = max(
@@ -451,6 +435,10 @@ class DNSServer:
                 min(32, int(ecs_scope_prefix_v4)),
             )
         except Exception:
+            logger.warning(
+                "Invalid ecs_scope_prefix_v4=%r; using default 0",
+                ecs_scope_prefix_v4,
+            )
             DNSRuntimeState.ecs_scope_prefix_v4 = 0
         try:
             DNSRuntimeState.ecs_scope_prefix_v6 = max(
@@ -458,6 +446,10 @@ class DNSServer:
                 min(128, int(ecs_scope_prefix_v6)),
             )
         except Exception:
+            logger.warning(
+                "Invalid ecs_scope_prefix_v6=%r; using default 0",
+                ecs_scope_prefix_v6,
+            )
             DNSRuntimeState.ecs_scope_prefix_v6 = 0
 
         listeners_raw: list[str] = []
@@ -465,6 +457,10 @@ class DNSServer:
             if ecs_trusted_listeners is not None:
                 listeners_raw = [str(v) for v in list(ecs_trusted_listeners)]
         except Exception:
+            logger.warning(
+                "Invalid ecs_trusted_listeners=%r; using empty list",
+                ecs_trusted_listeners,
+            )
             listeners_raw = []
         normalized_listeners: list[str] = []
         for entry in listeners_raw:
@@ -489,6 +485,10 @@ class DNSServer:
             if ecs_trusted_client_cidrs is not None:
                 cidrs_raw = [str(v) for v in list(ecs_trusted_client_cidrs)]
         except Exception:
+            logger.warning(
+                "Invalid ecs_trusted_client_cidrs=%r; using empty list",
+                ecs_trusted_client_cidrs,
+            )
             cidrs_raw = []
         normalized_cidrs: list[str] = []
         for entry in cidrs_raw:
@@ -503,22 +503,25 @@ class DNSServer:
             normalized_cidrs.append(str(network))
         DNSRuntimeState.ecs_trusted_client_cidrs = normalized_cidrs
         try:
-            DNSRuntimeState.ecs_use_for_plugin_targeting = bool(
-                ecs_use_for_plugin_targeting
-            )
+            DNSRuntimeState.ecs_use_for_plugin_targeting = bool(ecs_use_for_plugin_targeting)
         except Exception:
+            logger.warning(
+                "Invalid ecs_use_for_plugin_targeting=%r; using default False",
+                ecs_use_for_plugin_targeting,
+            )
             DNSRuntimeState.ecs_use_for_plugin_targeting = False
 
         # AXFR/IXFR transfer policy (applies to TCP/DoT listeners).
         try:
             DNSRuntimeState.axfr_enabled = bool(axfr_enabled)
-        except Exception:  # pragma: nocover - defensive
+        except Exception:
+            logger.warning("Invalid axfr_enabled=%r; using default False", axfr_enabled)
             DNSRuntimeState.axfr_enabled = False
         try:
-            DNSRuntimeState.axfr_allow_clients = _validate_axfr_allow_clients(
-                axfr_allow_clients
-            )
-        except Exception:  # pragma: nocover - defensive
+            DNSRuntimeState.axfr_allow_clients = _validate_axfr_allow_clients(axfr_allow_clients)
+        except (
+            Exception
+        ):  # pragma: nocover - defensive last resort; the validator already coerces bad input to []
             logger.warning(
                 "Invalid axfr_allow_clients=%r; using empty allowlist",
                 axfr_allow_clients,
@@ -528,25 +531,19 @@ class DNSServer:
         self.server = None
         if create_server:
             try:
-                self.server = socketserver.ThreadingUDPServer(
-                    (host, port), DNSUDPHandler
-                )  # pragma: no cover - defensive/metrics path excluded from coverage
-            except (
-                PermissionError
-            ) as e:  # pragma: no cover - defensive/metrics path excluded from coverage
+                self.server = socketserver.ThreadingUDPServer((host, port), DNSUDPHandler)
+            except PermissionError as e:
                 logger.error(
                     "Permission denied when binding to %s:%d. Try a port >1024 or run with elevated privileges. Original error: %s",
                     host,
                     port,
                     e,
-                )  # pragma: no cover - defensive/metrics path excluded from coverage
+                )
                 raise  # Re-raise the exception after logging
 
             # Ensure request handler threads do not block shutdown
-            self.server.daemon_threads = True  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-            logger.debug(
-                "DNS UDP server bound to %s:%d", host, port
-            )  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
+            self.server.daemon_threads = True
+            logger.debug("DNS UDP server bound to %s:%d", host, port)
 
     def serve_forever(self) -> None:
         """Start the UDP server loop and listen for requests.
@@ -558,12 +555,10 @@ class DNSServer:
         """
         if self.server is None:
             return
-        try:  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-            self.server.serve_forever()  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-        except (
-            KeyboardInterrupt
-        ):  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
-            pass  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
+        try:
+            self.server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
     def stop(self) -> None:
         """Request graceful shutdown and close the underlying UDP socket.
@@ -578,14 +573,10 @@ class DNSServer:
         try:
             # First ask the ThreadingUDPServer loop to stop accepting requests.
             self.server.shutdown()
-        except (
-            Exception
-        ):  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
+        except Exception:
             logger.exception("Error while shutting down UDP server")
         try:
             # Then close the socket so resources are released promptly.
             self.server.server_close()
-        except (
-            Exception
-        ):  # pragma: no cover - defensive: error-handling or log-only path that is not worth dedicated tests
+        except Exception:
             logger.exception("Error while closing UDP server socket")

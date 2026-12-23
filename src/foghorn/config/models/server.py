@@ -185,15 +185,13 @@ class ListenerDot(ListenerConnLimits):
     cert_secret: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Secrets ref for TLS certificate: "
-            "{id|backend: <backend-id>, key: <secret-key>}."
+            "Secrets ref for TLS certificate: " "{id|backend: <backend-id>, key: <secret-key>}."
         ),
     )
     key_secret: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Secrets ref for TLS private key: "
-            "{id|backend: <backend-id>, key: <secret-key>}."
+            "Secrets ref for TLS private key: " "{id|backend: <backend-id>, key: <secret-key>}."
         ),
     )
     generate: str | bool | None = Field(
@@ -226,15 +224,13 @@ class ListenerDoh(StrictModel):
     cert_secret: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Secrets ref for TLS certificate: "
-            "{id|backend: <backend-id>, key: <secret-key>}."
+            "Secrets ref for TLS certificate: " "{id|backend: <backend-id>, key: <secret-key>}."
         ),
     )
     key_secret: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Secrets ref for TLS private key: "
-            "{id|backend: <backend-id>, key: <secret-key>}."
+            "Secrets ref for TLS private key: " "{id|backend: <backend-id>, key: <secret-key>}."
         ),
     )
     allow_threaded_fallback: bool = Field(default=True)
@@ -279,9 +275,7 @@ class ResolverSearchConfig(StrictModel):
       - ResolverSearchConfig nested under server.resolver.search.
     """
 
-    domain: str = Field(
-        default="", description="Search domain suffix without trailing dot."
-    )
+    domain: str = Field(default="", description="Search domain suffix without trailing dot.")
     qualify_single_label: bool = Field(
         default=True,
         description="When true, append search domain to single-label queries.",
@@ -310,9 +304,9 @@ class ServerResolverConfig(StrictModel):
       - ServerResolverConfig model.
     """
 
-    mode: Literal["forward", "recursive", "master", "none"] = Field(
+    mode: Literal["forward", "recursive", "master"] = Field(
         default="forward",
-        description="Resolver mode: forward | recursive | master (none).",
+        description="Resolver mode: forward | recursive | master.",
     )
     timeout_ms: int = Field(default=2000, ge=0)
     max_depth: int = Field(
@@ -394,24 +388,14 @@ class TrustAnchorEntry(StrictModel):
         description="Anchor type; inferred from public_key vs digest when omitted.",
     )
     # DNSKEY fields
-    flags: int | None = Field(
-        default=257, description="DNSKEY flags (default 257 KSK)."
-    )
+    flags: int | None = Field(default=257, description="DNSKEY flags (default 257 KSK).")
     protocol: int | None = Field(default=3, description="DNSKEY protocol (always 3).")
-    algorithm: int | None = Field(
-        default=None, description="DNSKEY/DS algorithm number."
-    )
-    public_key: str | None = Field(
-        default=None, description="Base64 DNSKEY public key material."
-    )
-    public_key_b64: str | None = Field(
-        default=None, description="Alias for public_key."
-    )
+    algorithm: int | None = Field(default=None, description="DNSKEY/DS algorithm number.")
+    public_key: str | None = Field(default=None, description="Base64 DNSKEY public key material.")
+    public_key_b64: str | None = Field(default=None, description="Alias for public_key.")
     # DS fields
     key_tag: int | None = Field(default=None, description="DS key tag.")
-    digest_type: int | None = Field(
-        default=None, description="DS digest type (2=SHA-256)."
-    )
+    digest_type: int | None = Field(default=None, description="DS digest type (2=SHA-256).")
     digest_alg: int | None = Field(default=None, description="Alias for digest_type.")
     digest: str | None = Field(default=None, description="DS digest hex string.")
 
@@ -623,15 +607,13 @@ class ServerHttpConfig(StrictModel):
     cert_secret: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Secrets ref for TLS certificate: "
-            "{id|backend: <backend-id>, key: <secret-key>}."
+            "Secrets ref for TLS certificate: " "{id|backend: <backend-id>, key: <secret-key>}."
         ),
     )
     key_secret: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Secrets ref for TLS private key: "
-            "{id|backend: <backend-id>, key: <secret-key>}."
+            "Secrets ref for TLS private key: " "{id|backend: <backend-id>, key: <secret-key>}."
         ),
     )
     generate: str | bool | None = Field(
@@ -696,20 +678,14 @@ class AxfrTsigKeySource(StrictModel):
     type: str = Field(
         description="Key source type (file, secrets, or store).",
     )
-    path: str | None = Field(
-        default=None, description="Filesystem path for file sources."
-    )
-    backend: str | None = Field(
-        default=None, description="Secrets backend id when type=secrets."
-    )
+    path: str | None = Field(default=None, description="Filesystem path for file sources.")
+    backend: str | None = Field(default=None, description="Secrets backend id when type=secrets.")
     id: str | None = Field(default=None, description="Secret id when type=secrets.")
     ids: list[str] | None = Field(
         default=None,
         description="Legacy secret keys when type=secrets without key=.",
     )
-    key: str | None = Field(
-        default=None, description="Secret lookup key when type=secrets."
-    )
+    key: str | None = Field(default=None, description="Secret lookup key when type=secrets.")
     keys: list[str] | None = Field(
         default=None, description="Secret lookup keys when type=secrets."
     )
@@ -735,10 +711,6 @@ class ServerAxfrConfig(StrictModel):
     message_max_bytes: BytesInt = Field(default=64000, ge=512, le=65535)
     require_tsig: bool = Field(default=False)
     tsig: AxfrTsigConfig | None = None
-    tsig_keys: list[AxfrTsigKey] = Field(
-        default_factory=list,
-        description="Legacy alias for server.axfr.tsig.keys.",
-    )
 
 
 class CookiesFeatureConfig(StrictModel):
@@ -774,20 +746,14 @@ class TsigFeatureKeySource(StrictModel):
     type: str = Field(
         description="Key source type (file, secrets, or store).",
     )
-    path: str | None = Field(
-        default=None, description="Filesystem path for file sources."
-    )
-    backend: str | None = Field(
-        default=None, description="Secrets backend id when type=secrets."
-    )
+    path: str | None = Field(default=None, description="Filesystem path for file sources.")
+    backend: str | None = Field(default=None, description="Secrets backend id when type=secrets.")
     id: str | None = Field(default=None, description="Secret id when type=secrets.")
     ids: list[str] | None = Field(
         default=None,
         description="Legacy secret keys when type=secrets without key=.",
     )
-    key: str | None = Field(
-        default=None, description="Secret lookup key when type=secrets."
-    )
+    key: str | None = Field(default=None, description="Secret lookup key when type=secrets.")
     keys: list[str] | None = Field(
         default=None, description="Secret lookup keys when type=secrets."
     )

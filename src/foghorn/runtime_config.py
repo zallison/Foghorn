@@ -103,11 +103,16 @@ def parse_upstream_health_config(upstream_cfg: dict[str, Any]) -> UpstreamHealth
     if not isinstance(health_cfg, dict):
         health_cfg = {}
     else:
-        # Backward-compatible alias used by earlier configs/docs.
-        if "probe_percent" not in health_cfg and "probe_pct" in health_cfg:
-            health_cfg["probe_percent"] = health_cfg.get("probe_pct")
-        if "max_recheck" not in health_cfg and "max_recheck_seconds" in health_cfg:
-            health_cfg["max_recheck"] = health_cfg.get("max_recheck_seconds")
+        if "probe_pct" in health_cfg:
+            raise ValueError(
+                'upstreams.health.probe_pct was renamed to "probe_percent"; '
+                'use "probe_percent" instead'
+            )
+        if "max_recheck_seconds" in health_cfg:
+            raise ValueError(
+                'upstreams.health.max_recheck_seconds was renamed to "max_recheck"; '
+                'use "max_recheck" instead'
+            )
 
     profile_name = str(health_cfg.get("profile") or "").strip()
     if profile_name:
@@ -115,26 +120,20 @@ def parse_upstream_health_config(upstream_cfg: dict[str, Any]) -> UpstreamHealth
             from foghorn.config.plugin_profiles import load_builtin_profiles
 
             profiles = load_builtin_profiles("upstreams_health")
-        except (
-            Exception
-        ) as exc:  # pragma: no cover - defensive: profile file load errors are fatal
+        except Exception as exc:  # pragma: no cover - defensive: profile file load errors are fatal
             raise ValueError(
                 "Failed to load upstream health profiles (upstreams_health_profiles.yaml)"
             ) from exc
 
         if not isinstance(profiles, dict):  # pragma: no cover
-            raise ValueError(
-                "upstreams_health_profiles.yaml did not parse to a mapping"
-            )
+            raise ValueError("upstreams_health_profiles.yaml did not parse to a mapping")
 
         base = profiles.get(profile_name)
         if base is None:
             raise ValueError(
                 f"Unknown upstreams.health.profile {profile_name!r}; see upstreams_health_profiles.yaml"
             )
-        if not isinstance(
-            base, dict
-        ):  # pragma: no cover - defensive, config should be valid
+        if not isinstance(base, dict):  # pragma: no cover - defensive, config should be valid
             raise ValueError(
                 f"upstreams_health profile {profile_name!r} must be a mapping of knobs"
             )
@@ -165,9 +164,7 @@ def parse_upstream_health_config(upstream_cfg: dict[str, Any]) -> UpstreamHealth
         return max(lo, val)  # pragma: no cover - defensive
 
     max_serv_fail = _clamp_int("max_serv_fail", 3, lo=0)
-    unknown_after_seconds = _clamp_float(
-        "unknown_after_seconds", 300.0, lo=0.0, hi=86400.0
-    )
+    unknown_after_seconds = _clamp_float("unknown_after_seconds", 300.0, lo=0.0, hi=86400.0)
     max_recheck = _clamp_float("max_recheck", 300.0, lo=0.0, hi=86400.0)
 
     # probe_min_percent must never be 0.0; if probe_percent ever hits 0 we may
@@ -556,8 +553,7 @@ def resolve_axfr_tsig_keys(
 
     Inputs:
       - axfr_cfg: `server.axfr` mapping that may contain:
-          * tsig.keys / tsig.key_sources (preferred shape)
-          * tsig_keys (legacy alias for tsig.keys)
+          * tsig.keys / tsig.key_sources
       - feature_keys: Optional resolved `server.features.tsig` key configs.
         Auto-inherited when the AXFR block resolves no keys of its own.
 
@@ -568,8 +564,8 @@ def resolve_axfr_tsig_keys(
     Notes:
       - Resolution uses update_helpers.resolve_tsig_key_configs() so AXFR and
         DNS UPDATE share inline/source loading semantics.
-      - When both `tsig.keys` and legacy `tsig_keys` are present, entries are
-        combined in that order before source-based keys are appended.
+      - Inline `tsig.keys` entries are combined before source-based keys are
+        appended.
       - When the AXFR block defines no usable keys, `server.features.tsig`
         keys are inherited so operators can share one keyring across QUERY
         and AXFR/IXFR serving. AXFR-level keys always win when present.
@@ -578,17 +574,19 @@ def resolve_axfr_tsig_keys(
     if not isinstance(axfr_cfg, dict):
         return []
 
+    if "tsig_keys" in axfr_cfg:
+        raise ValueError(
+            'server.axfr.tsig_keys was renamed to "tsig.keys"; ' 'use "tsig.keys" instead'
+        )
+
     tsig_cfg_raw = axfr_cfg.get("tsig")
     tsig_cfg = tsig_cfg_raw if isinstance(tsig_cfg_raw, dict) else {}
     inline_keys = tsig_cfg.get("keys")
     source_defs = tsig_cfg.get("key_sources")
-    legacy_inline_keys = axfr_cfg.get("tsig_keys")
 
     combined_inline: list[dict] = []
-    for maybe_keys in (inline_keys, legacy_inline_keys):
-        if not isinstance(maybe_keys, list):
-            continue
-        for item in maybe_keys:
+    if isinstance(inline_keys, list):
+        for item in inline_keys:
             if isinstance(item, dict):
                 combined_inline.append(dict(item))
 
@@ -927,9 +925,7 @@ def reload_from_disk(
     return reload_from_config(desired, mode=mode)
 
 
-def reload_from_config(
-    cfg: dict[str, Any], *, mode: str = "reload_only"
-) -> ReloadResult:
+def reload_from_config(cfg: dict[str, Any], *, mode: str = "reload_only") -> ReloadResult:
     """Brief: Apply a new runtime snapshot from an already-parsed config mapping.
 
     Inputs:
@@ -1025,9 +1021,7 @@ def _ensure_old_plugin_reaper_thread() -> None:
     """
 
     try:
-        t = threading.Thread(
-            target=_reap_old_plugins_loop, name="FoghornPluginReaper", daemon=True
-        )
+        t = threading.Thread(target=_reap_old_plugins_loop, name="FoghornPluginReaper", daemon=True)
         # Starting multiple reapers is harmless; they contend on the lock.
         t.start()
     except Exception:  # pragma: no cover - defensive: thread start failure is unlikely
@@ -1116,9 +1110,6 @@ def _build_snapshot(
         raise ValueError("config.server.resolver must be a mapping when present")
 
     resolver_mode = str(resolver_cfg.get("mode", "forward")).lower()
-    # "none" and "master" behave the same way
-    if resolver_mode == "none":  # pragma: no cover - legacy alias
-        resolver_mode = "master"
 
     try:
         recursive_max_depth = int(resolver_cfg.get("max_depth", 12))
@@ -1202,9 +1193,7 @@ def _build_snapshot(
                 f"cache backend {name} validate_connection failed during reload: {exc}"
             ) from exc
         if not reachable:
-            raise RuntimeError(
-                f"configured cache backend {name} is unreachable during reload"
-            )
+            raise RuntimeError(f"configured cache backend {name} is unreachable during reload")
 
     min_cache_ttl = 0
     if cache_plugin is not None:
@@ -1223,9 +1212,7 @@ def _build_snapshot(
         )
 
         old_router = get_active_secrets_router()
-        new_router = load_secrets_router(
-            cfg.get("secrets") if isinstance(cfg, dict) else None
-        )
+        new_router = load_secrets_router(cfg.get("secrets") if isinstance(cfg, dict) else None)
         set_active_secrets_router(new_router)
         if old_router is not None and old_router is not new_router:
             try:
@@ -1233,9 +1220,7 @@ def _build_snapshot(
             except Exception:
                 logger.debug("Failed closing previous secrets router", exc_info=True)
     except Exception as exc:
-        raise RuntimeError(
-            f"secrets backends unavailable during reload: {exc}"
-        ) from exc
+        raise RuntimeError(f"secrets backends unavailable during reload: {exc}") from exc
 
     # Plugins
     plugins = load_plugins(cfg.get("plugins", []))
@@ -1347,9 +1332,7 @@ def _build_snapshot(
         )
     except Exception:
         axfr_rate_limit_per_client_per_second = 0.0
-    axfr_rate_limit_per_client_per_second = max(
-        0.0, float(axfr_rate_limit_per_client_per_second)
-    )
+    axfr_rate_limit_per_client_per_second = max(0.0, float(axfr_rate_limit_per_client_per_second))
     try:
         axfr_rate_limit_burst = float(axfr_cfg.get("rate_limit_burst", 2.0))
     except Exception:
@@ -1383,9 +1366,7 @@ def _build_snapshot(
 
     # Cache prefetch knobs are not yet config-plumbed; preserve current values
     # from the active snapshot when available.
-    current = (
-        get_runtime_snapshot()
-    )  # pragma: no cover - prefetch preserved from current
+    current = get_runtime_snapshot()  # pragma: no cover - prefetch preserved from current
 
     return RuntimeSnapshot(
         cfg=cfg,
@@ -1410,9 +1391,7 @@ def _build_snapshot(
         cookies_mode=str(features.get("cookies_mode", "learn") or "learn"),
         cookies_secret=features.get("cookies_secret"),
         cookies_secret_old=features.get("cookies_secret_old"),
-        cookies_lifetime_seconds=int(
-            features.get("cookies_lifetime_seconds", 86400) or 86400
-        ),
+        cookies_lifetime_seconds=int(features.get("cookies_lifetime_seconds", 86400) or 86400),
         tsig_enabled=bool(features.get("tsig_enabled", False)),
         tsig_mode=str(features.get("tsig_mode", "optional") or "optional"),
         tsig_keys=list(features.get("tsig_keys") or []),
@@ -1434,18 +1413,14 @@ def _build_snapshot(
         cache_prefetch_enabled=bool(current.cache_prefetch_enabled),
         cache_prefetch_min_ttl=int(current.cache_prefetch_min_ttl),
         cache_prefetch_max_ttl=int(current.cache_prefetch_max_ttl),
-        cache_prefetch_refresh_before_expiry=float(
-            current.cache_prefetch_refresh_before_expiry
-        ),
+        cache_prefetch_refresh_before_expiry=float(current.cache_prefetch_refresh_before_expiry),
         cache_prefetch_allow_stale_after_expiry=float(
             current.cache_prefetch_allow_stale_after_expiry
         ),
         stats_collector=stats_collector,
         cache_plugin=cache_plugin,
         udp_max_response_bytes=(
-            max(0, int(udp_max_response_bytes))
-            if udp_max_response_bytes is not None
-            else None
+            max(0, int(udp_max_response_bytes)) if udp_max_response_bytes is not None else None
         ),
         search_domain=str(search_domain),
         qualify_single_label=bool(qualify_single_label),
@@ -1453,13 +1428,9 @@ def _build_snapshot(
         non_proper_tld_mode=str(non_proper_tld_mode),
         axfr_enabled=bool(axfr_enabled),
         axfr_allow_clients=list(axfr_allow_clients or []),
-        axfr_max_zone_rrs=(
-            int(axfr_max_zone_rrs) if axfr_max_zone_rrs is not None else None
-        ),
+        axfr_max_zone_rrs=(int(axfr_max_zone_rrs) if axfr_max_zone_rrs is not None else None),
         axfr_max_concurrent_transfers=int(axfr_max_concurrent_transfers),
-        axfr_rate_limit_per_client_per_second=float(
-            axfr_rate_limit_per_client_per_second
-        ),
+        axfr_rate_limit_per_client_per_second=float(axfr_rate_limit_per_client_per_second),
         axfr_rate_limit_burst=float(axfr_rate_limit_burst),
         axfr_max_transfer_rate_bytes_per_second=(
             int(axfr_max_transfer_rate_bytes_per_second)
@@ -1474,9 +1445,7 @@ def _build_snapshot(
     )
 
 
-def _restart_required_reasons(
-    old_cfg: dict[str, Any], new_cfg: dict[str, Any]
-) -> list[str]:
+def _restart_required_reasons(old_cfg: dict[str, Any], new_cfg: dict[str, Any]) -> list[str]:
     """Brief: Determine which config changes require a full restart.
 
     Inputs:
@@ -1506,9 +1475,7 @@ def _restart_required_reasons(
     new_listen = new_listen if isinstance(new_listen, dict) else {}
 
     if old_listen != new_listen:
-        reasons.append(
-            "server.listen changed (binds/TLS/enabled flags require restart)"
-        )
+        reasons.append("server.listen changed (binds/TLS/enabled flags require restart)")
 
     old_http = old_server.get("http") if isinstance(old_server, dict) else None
     new_http = new_server.get("http") if isinstance(new_server, dict) else None
@@ -1516,9 +1483,7 @@ def _restart_required_reasons(
     new_http = new_http if isinstance(new_http, dict) else {}
 
     if old_http != new_http:
-        reasons.append(
-            "server.http changed (admin webserver bind/auth requires restart)"
-        )
+        reasons.append("server.http changed (admin webserver bind/auth requires restart)")
 
     return reasons
 
@@ -1586,9 +1551,7 @@ def _apply_snapshot_to_runtime_globals(snapshot: RuntimeSnapshot) -> None:
         from foghorn.plugins.resolve import base as plugin_base
 
         plugin_base.DNS_CACHE = snapshot.cache_plugin  # type: ignore[assignment]
-    except (
-        Exception
-    ):  # pragma: no cover - defensive: import/assign failures are unlikely
+    except Exception:  # pragma: no cover - defensive: import/assign failures are unlikely
         warn_suppressed_exception(
             "Failed to assign DNS_CACHE during snapshot apply",
             logger=logger,
@@ -1597,9 +1560,7 @@ def _apply_snapshot_to_runtime_globals(snapshot: RuntimeSnapshot) -> None:
     try:
         from foghorn.dnssec.dnssec_validate import apply_dnssec_validation_runtime
 
-        server_cfg = (
-            snapshot.cfg.get("server") if isinstance(snapshot.cfg, dict) else {}
-        )
+        server_cfg = snapshot.cfg.get("server") if isinstance(snapshot.cfg, dict) else {}
         if not isinstance(server_cfg, dict):
             server_cfg = {}
         dnssec_cfg = server_cfg.get("dnssec") or {}
@@ -1619,9 +1580,7 @@ def _apply_snapshot_to_runtime_globals(snapshot: RuntimeSnapshot) -> None:
             enforce_data_root=True,
         )
     except ValueError as exc:
-        logger.error(
-            "DNSSEC trust-anchor path validation failed during reload: %s", exc
-        )
+        logger.error("DNSSEC trust-anchor path validation failed during reload: %s", exc)
         raise
     except Exception:
         logger.debug(

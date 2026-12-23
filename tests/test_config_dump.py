@@ -13,9 +13,7 @@ def test_build_effective_config_for_display_non_mapping_returns_empty() -> None:
     assert out == {}
 
 
-def test_build_effective_config_for_display_deepcopies_and_fills_top_level_defaults() -> (
-    None
-):
+def test_build_effective_config_for_display_deepcopies_and_fills_top_level_defaults() -> None:
     cfg = {
         "server": {
             "resolver": {"mode": "forward"},
@@ -115,9 +113,7 @@ def test_expand_server_listen_defaults_dict_sections_use_enabled_values() -> Non
     assert bool(listen["tcp"]["enabled"]) is True
 
 
-def test_expand_server_listen_defaults_overload_response_backward_compatible_defaults() -> (
-    None
-):
+def test_expand_server_listen_defaults_overload_response_backward_compatible_defaults() -> None:
     """Brief: Effective config keeps transport-specific overload defaults when global value is absent.
 
     Inputs:
@@ -168,9 +164,7 @@ def test_expand_server_listen_defaults_overload_response_global_and_override() -
     assert listen["doh"]["overload_response"] == "refused"
 
 
-def test_expand_server_resolver_defaults_handles_invalid_ints_and_preserves_mode() -> (
-    None
-):
+def test_expand_server_resolver_defaults_handles_invalid_ints_and_preserves_mode() -> None:
     server_cfg = {
         "resolver": {
             "mode": "NONE",
@@ -184,7 +178,7 @@ def test_expand_server_resolver_defaults_handles_invalid_ints_and_preserves_mode
     config_dump._expand_server_resolver_defaults(server_cfg)
 
     r = server_cfg["resolver"]
-    assert r["mode"] in ["none", "master"]
+    assert r["mode"] == "none"
     assert r["timeout_ms"] == 2000
     assert r["per_try_timeout_ms"] == 2000
     assert r["max_depth"] == 12
@@ -252,33 +246,9 @@ def test_expand_server_feature_flags_and_axfr_allow_clients_type_coercion() -> N
     assert server_cfg["axfr"]["enabled"] is False
     assert server_cfg["axfr"]["allow_clients"] == []
     assert server_cfg["axfr"]["tsig"] == {"keys": [], "key_sources": []}
-    assert server_cfg["axfr"]["tsig_keys"] == []
 
 
-def test_expand_server_feature_flags_axfr_legacy_tsig_keys_populates_tsig_block() -> (
-    None
-):
-    """Legacy server.axfr.tsig_keys are mirrored into server.axfr.tsig.keys."""
-
-    server_cfg = {
-        "axfr": {
-            "tsig_keys": [{"name": "legacy.example.", "secret": "legacy-secret"}],
-        }
-    }
-
-    config_dump._expand_server_feature_flags(server_cfg)
-
-    assert server_cfg["axfr"]["tsig"]["keys"] == [
-        {"name": "legacy.example.", "secret": "***"}
-    ]
-    assert server_cfg["axfr"]["tsig_keys"] == [
-        {"name": "legacy.example.", "secret": "***"}
-    ]
-
-
-def test_expand_upstreams_defaults_normalizes_endpoints_and_backup_when_forward() -> (
-    None
-):
+def test_expand_upstreams_defaults_normalizes_endpoints_and_backup_when_forward() -> None:
     out = {
         "server": {"resolver": {"mode": "forward"}},
         "upstreams": {
@@ -320,15 +290,15 @@ def test_expand_upstreams_defaults_skips_normalization_when_non_forward_mode() -
     assert out["upstreams"]["endpoints"] == [{"host": "1.1.1.1"}]
 
 
-def test_expand_upstreams_defaults_resolver_mode_none_is_alias_for_master() -> None:
+def test_expand_upstreams_defaults_non_forward_skips_endpoint_norm() -> None:
     out = {
-        "server": {"resolver": {"mode": "none"}},
+        "server": {"resolver": {"mode": "master"}},
         "upstreams": {"endpoints": [{"host": "1.1.1.1"}]},
     }
 
     config_dump._expand_upstreams_defaults(out)
 
-    # master != forward => endpoint normalization is skipped.
+    # non-forward mode => endpoint normalization is skipped.
     assert out["upstreams"]["endpoints"] == [{"host": "1.1.1.1"}]
 
 

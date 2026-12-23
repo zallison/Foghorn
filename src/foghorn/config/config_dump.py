@@ -138,9 +138,7 @@ def _redact_secrets_for_display(cfg: dict[str, Any]) -> dict[str, Any]:
         return _fallback_redact_secrets(cfg, redact_keys)
 
 
-def _fallback_redact_secrets(
-    cfg: dict[str, Any], redact_keys: list[str]
-) -> dict[str, Any]:
+def _fallback_redact_secrets(cfg: dict[str, Any], redact_keys: list[str]) -> dict[str, Any]:
     """Brief: In-process secret redaction when sanitize_config is unavailable.
 
     Inputs:
@@ -399,9 +397,8 @@ def _expand_server_resolver_defaults(server_cfg: dict[str, Any]) -> None:
         server_cfg["resolver"] = resolver_cfg
 
     mode = str(resolver_cfg.get("mode", "forward") or "forward").lower()
-    if mode == "none":
-        mode = "master"
-    # Overwrite so that legacy/invalid values (e.g. mode: NONE) are normalized.
+    # Overwrite with the lowercased mode; invalid values pass through for the
+    # caller's validator to reject.
     resolver_cfg["mode"] = mode
 
     # Defaults aligned with foghorn.main.
@@ -656,13 +653,9 @@ def _expand_server_feature_flags(server_cfg: dict[str, Any]) -> None:
         features_cfg["ecs"] = ecs_cfg
     ecs_cfg["enabled"] = bool(ecs_cfg.get("enabled", False))
     ecs_cfg["forward_inbound"] = bool(ecs_cfg.get("forward_inbound", False))
-    ecs_cfg["synthesize_from_client_ip"] = bool(
-        ecs_cfg.get("synthesize_from_client_ip", False)
-    )
+    ecs_cfg["synthesize_from_client_ip"] = bool(ecs_cfg.get("synthesize_from_client_ip", False))
     try:
-        ecs_cfg["source_prefix_v4"] = max(
-            0, min(32, int(ecs_cfg.get("source_prefix_v4", 24)))
-        )
+        ecs_cfg["source_prefix_v4"] = max(0, min(32, int(ecs_cfg.get("source_prefix_v4", 24))))
     except Exception:
         ecs_cfg["source_prefix_v4"] = 24
     try:
@@ -673,9 +666,7 @@ def _expand_server_feature_flags(server_cfg: dict[str, Any]) -> None:
     except Exception:
         ecs_cfg["source_prefix_v6"] = 56
     try:
-        ecs_cfg["scope_prefix_v4"] = max(
-            0, min(32, int(ecs_cfg.get("scope_prefix_v4", 0)))
-        )
+        ecs_cfg["scope_prefix_v4"] = max(0, min(32, int(ecs_cfg.get("scope_prefix_v4", 0))))
     except Exception:
         ecs_cfg["scope_prefix_v4"] = 0
     try:
@@ -693,9 +684,7 @@ def _expand_server_feature_flags(server_cfg: dict[str, Any]) -> None:
     if not isinstance(trusted_cidrs, list):
         trusted_cidrs = []
     ecs_cfg["trusted_client_cidrs"] = [str(v) for v in trusted_cidrs if str(v).strip()]
-    ecs_cfg["use_for_plugin_targeting"] = bool(
-        ecs_cfg.get("use_for_plugin_targeting", False)
-    )
+    ecs_cfg["use_for_plugin_targeting"] = bool(ecs_cfg.get("use_for_plugin_targeting", False))
 
     axfr_cfg = server_cfg.get("axfr")
     if not isinstance(axfr_cfg, dict):
@@ -738,11 +727,6 @@ def _expand_server_feature_flags(server_cfg: dict[str, Any]) -> None:
     key_sources = tsig_cfg.get("key_sources")
     if not isinstance(key_sources, list):
         key_sources = []
-    legacy_tsig_keys = axfr_cfg.get("tsig_keys")
-    if not isinstance(legacy_tsig_keys, list):
-        legacy_tsig_keys = []
-    if not tsig_keys and legacy_tsig_keys:
-        tsig_keys = legacy_tsig_keys
     redacted_axfr_keys = []
     for item in tsig_keys:
         if isinstance(item, dict):
@@ -755,8 +739,6 @@ def _expand_server_feature_flags(server_cfg: dict[str, Any]) -> None:
     tsig_cfg["keys"] = redacted_axfr_keys
     tsig_cfg["key_sources"] = key_sources
     axfr_cfg["tsig"] = tsig_cfg
-    # Dump both nested and legacy surfaces with secrets redacted.
-    axfr_cfg["tsig_keys"] = list(redacted_axfr_keys)
 
 
 def _redact_upstream_tsig_secrets(endpoints: list) -> None:
@@ -802,9 +784,7 @@ def _expand_upstreams_defaults(out: dict[str, Any]) -> None:
     if not isinstance(upstream_cfg, dict):
         return
 
-    upstream_cfg["strategy"] = str(
-        upstream_cfg.get("strategy", "failover") or "failover"
-    ).lower()
+    upstream_cfg["strategy"] = str(upstream_cfg.get("strategy", "failover") or "failover").lower()
 
     # Optional upstream health tuning defaults (used by server.py).
     health_cfg = upstream_cfg.get("health")
@@ -841,9 +821,6 @@ def _expand_upstreams_defaults(out: dict[str, Any]) -> None:
     resolver_mode = None
     if isinstance(resolver_cfg, dict):
         resolver_mode = str(resolver_cfg.get("mode", "forward") or "forward").lower()
-
-    if resolver_mode == "none":
-        resolver_mode = "master"
 
     if resolver_mode and resolver_mode != "forward":
         return

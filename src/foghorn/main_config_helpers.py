@@ -6,6 +6,7 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from foghorn.utils.exception_logging import warn_suppressed_exception
 from foghorn.utils.register_caches import apply_decorated_cache_overrides
 
 from .config.config_parser import (
@@ -179,16 +180,12 @@ def _build_main_arg_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        description=(
-            "Foghorn DNS server CLI. Usage: foghorn <action> [options] [config]"
-        ),
+        description=("Foghorn DNS server CLI. Usage: foghorn <action> [options] [config]"),
         # Avoid `--config` being treated as an abbreviation of `--config-extras`
         # on parsers that do not define an explicit --config flag.
         allow_abbrev=False,
     )
-    subparsers = parser.add_subparsers(
-        dest="action", help="Action to perform", required=True
-    )
+    subparsers = parser.add_subparsers(dest="action", help="Action to perform", required=True)
 
     # serve / init / status / reload: shared flags + config path forms
     serve_parser = subparsers.add_parser(
@@ -229,16 +226,12 @@ def _build_main_arg_parser() -> argparse.ArgumentParser:
         "config", parents=[parent_parser], help="Manage Foghorn configuration"
     )
     _add_config_path_arguments(config_parser, positional=False)
-    config_subparsers = config_parser.add_subparsers(
-        dest="subcommand", help="Config subcommand"
-    )
+    config_subparsers = config_parser.add_subparsers(dest="subcommand", help="Config subcommand")
     for name, help_text in (
         ("validate", "Validate config schema"),
         ("show", "Show interpolated config"),
     ):
-        leaf = config_subparsers.add_parser(
-            name, parents=[parent_parser], help=help_text
-        )
+        leaf = config_subparsers.add_parser(name, parents=[parent_parser], help=help_text)
         _add_config_path_arguments(leaf, positional=True)
 
     # service install|uninstall (same nesting pattern as config)
@@ -246,9 +239,7 @@ def _build_main_arg_parser() -> argparse.ArgumentParser:
         "service", parents=[parent_parser], help="Manage Foghorn systemd service"
     )
     _add_config_path_arguments(service_parser, positional=False)
-    service_subparsers = service_parser.add_subparsers(
-        dest="subcommand", help="Service subcommand"
-    )
+    service_subparsers = service_parser.add_subparsers(dest="subcommand", help="Service subcommand")
     for name, help_text in (
         ("install", "Install Foghorn as a systemd service"),
         (
@@ -256,9 +247,7 @@ def _build_main_arg_parser() -> argparse.ArgumentParser:
             "Remove the systemd unit file and stop the service",
         ),
     ):
-        leaf = service_subparsers.add_parser(
-            name, parents=[parent_parser], help=help_text
-        )
+        leaf = service_subparsers.add_parser(name, parents=[parent_parser], help=help_text)
         _add_config_path_arguments(leaf, positional=True)
 
     return parser
@@ -320,9 +309,7 @@ def _apply_cache_overrides_from_config(
     except (
         Exception
     ):  # pragma: no cover - defensive: cache override failures must not block startup
-        logger.debug(
-            "Failed to apply decorated cache overrides from config", exc_info=True
-        )
+        logger.debug("Failed to apply decorated cache overrides from config", exc_info=True)
 
 
 def _merge_listen_subsection(
@@ -362,9 +349,7 @@ def _resolve_listener_overload_response(
       - str: Normalized overload policy ('servfail'|'refused'|'drop').
     """
 
-    return normalize_overload_response(
-        section_cfg.get("overload_response"), default=default
-    )
+    return normalize_overload_response(section_cfg.get("overload_response"), default=default)
 
 
 def _build_listener_configs(
@@ -526,18 +511,10 @@ def _seed_listener_runtime_state(
       - None.
     """
 
-    runtime_state.set_listener(
-        "udp", enabled=bool(udp_cfg.get("enabled", True)), thread=None
-    )
-    runtime_state.set_listener(
-        "tcp", enabled=bool(tcp_cfg.get("enabled", False)), thread=None
-    )
-    runtime_state.set_listener(
-        "dot", enabled=bool(dot_cfg.get("enabled", False)), thread=None
-    )
-    runtime_state.set_listener(
-        "doh", enabled=bool(doh_cfg.get("enabled", False)), thread=None
-    )
+    runtime_state.set_listener("udp", enabled=bool(udp_cfg.get("enabled", True)), thread=None)
+    runtime_state.set_listener("tcp", enabled=bool(tcp_cfg.get("enabled", False)), thread=None)
+    runtime_state.set_listener("dot", enabled=bool(dot_cfg.get("enabled", False)), thread=None)
+    runtime_state.set_listener("doh", enabled=bool(doh_cfg.get("enabled", False)), thread=None)
 
 
 def _parse_resolver_cfg(
@@ -563,12 +540,14 @@ def _parse_resolver_cfg(
         raise ValueError("config.server.resolver must be a mapping when present")
 
     resolver_mode = str(resolver_cfg.get("mode", "forward")).lower().strip()
-    if resolver_mode == "none":
-        logger.warning('resolver.mode "none" is deprecated; use "master"')
-        resolver_mode = "master"
 
     allowed_modes = {"forward", "recursive", "master"}
     if resolver_mode not in allowed_modes:
+        if resolver_mode == "none":
+            raise ValueError(
+                'config.server.resolver.mode "none" was renamed to "master"; '
+                'use "master" instead'
+            )
         raise ValueError(
             f"config.server.resolver.mode must be one of {sorted(allowed_modes)}, got: {resolver_mode!r}"
         )
@@ -673,6 +652,10 @@ def _configure_resolver_executor(
         try:
             resolver_workers = int(raw_workers) if raw_workers is not None else None
         except Exception:
+            logger.warning(
+                "Invalid resolver_executor_workers=%r; using default None",
+                raw_workers,
+            )
             resolver_workers = None
 
         configure_resolver_executor(max_workers=resolver_workers)
@@ -682,14 +665,12 @@ def _configure_resolver_executor(
 
 def _load_cache_plugin_from_cfg(
     *,
-    cfg: dict,
     server_cfg: dict,
     logger: logging.Logger,
 ) -> object | None:
-    """Brief: Load configured cache plugin using v2 and legacy config fallbacks.
+    """Brief: Load the configured cache plugin from server.cache.
 
     Inputs:
-      - cfg: Parsed root configuration mapping.
       - server_cfg: Parsed server config mapping.
       - logger: Logger for warning output on failure.
 
@@ -699,12 +680,11 @@ def _load_cache_plugin_from_cfg(
     # Cache plugin selection.
     #
     # Brief:
-    #   Cache is configured at the top-level `cache:` block so operators can
-    #   swap implementations without changing the resolver pipeline.
+    #   Cache is configured at server.cache so operators can swap
+    #   implementations without changing the resolver pipeline.
     #
     # Inputs:
-    #   - server.cache: null | mapping (preferred, v2 layout)
-    #   - cfg['cache']: null | str | mapping (legacy root-level fallback)
+    #   - server.cache: null | mapping
     #
     # Outputs:
     #   - cache_plugin: CachePlugin instance
@@ -721,8 +701,6 @@ def _load_cache_plugin_from_cfg(
         cache_cfg = None
         if isinstance(server_cfg, dict):
             cache_cfg = server_cfg.get("cache")
-        if cache_cfg is None:
-            cache_cfg = cfg.get("cache")
         cache_cfg_configured = cache_cfg is not None
         cache_plugin = load_cache_plugin(cache_cfg)
     except Exception as exc:
@@ -776,6 +754,7 @@ def _get_min_cache_ttl(cache_plugin: object | None) -> int:
         try:
             min_cache_ttl = int(getattr(cache_plugin, "min_cache_ttl", 0) or 0)
         except Exception:
+            warn_suppressed_exception("Invalid min_cache_ttl on cache plugin; using 0")
             min_cache_ttl = 0
     min_cache_ttl = max(0, min_cache_ttl)
     return min_cache_ttl
@@ -854,17 +833,18 @@ def _parse_axfr_settings(
         raw_axfr_max_zone_rrs = axfr_cfg.get("max_zone_rrs")
         axfr_max_zone_rrs = (
             int(raw_axfr_max_zone_rrs)
-            if raw_axfr_max_zone_rrs is not None
-            and str(raw_axfr_max_zone_rrs).strip() != ""
+            if raw_axfr_max_zone_rrs is not None and str(raw_axfr_max_zone_rrs).strip() != ""
             else None
         )
     except Exception:
+        warn_suppressed_exception("Invalid axfr.max_zone_rrs; using default None")
         axfr_max_zone_rrs = None
     if axfr_max_zone_rrs is not None and axfr_max_zone_rrs <= 0:
         axfr_max_zone_rrs = None
     try:
         axfr_max_concurrent_transfers = int(axfr_cfg.get("max_concurrent_transfers", 4))
     except Exception:
+        warn_suppressed_exception("Invalid axfr.max_concurrent_transfers; using default 4")
         axfr_max_concurrent_transfers = 4
     axfr_max_concurrent_transfers = max(1, int(axfr_max_concurrent_transfers))
     try:
@@ -872,13 +852,15 @@ def _parse_axfr_settings(
             axfr_cfg.get("rate_limit_per_client_per_second", 0.0)
         )
     except Exception:
+        warn_suppressed_exception(
+            "Invalid axfr.rate_limit_per_client_per_second; using default 0.0"
+        )
         axfr_rate_limit_per_client_per_second = 0.0
-    axfr_rate_limit_per_client_per_second = max(
-        0.0, float(axfr_rate_limit_per_client_per_second)
-    )
+    axfr_rate_limit_per_client_per_second = max(0.0, float(axfr_rate_limit_per_client_per_second))
     try:
         axfr_rate_limit_burst = float(axfr_cfg.get("rate_limit_burst", 2.0))
     except Exception:
+        warn_suppressed_exception("Invalid axfr.rate_limit_burst; using default 2.0")
         axfr_rate_limit_burst = 2.0
     axfr_rate_limit_burst = max(1.0, float(axfr_rate_limit_burst))
     try:
@@ -890,6 +872,9 @@ def _parse_axfr_settings(
             else None
         )
     except Exception:
+        warn_suppressed_exception(
+            "Invalid axfr.max_transfer_rate_bytes_per_second; using default None"
+        )
         axfr_max_transfer_rate_bytes_per_second = None
     if (
         axfr_max_transfer_rate_bytes_per_second is not None
@@ -899,6 +884,7 @@ def _parse_axfr_settings(
     try:
         axfr_message_max_bytes = int(axfr_cfg.get("message_max_bytes", 64000))
     except Exception:
+        warn_suppressed_exception("Invalid axfr.message_max_bytes; using default 64000")
         axfr_message_max_bytes = 64000
     axfr_message_max_bytes = max(512, min(65535, int(axfr_message_max_bytes)))
     axfr_require_tsig = bool(axfr_cfg.get("require_tsig", False))
@@ -941,10 +927,18 @@ def _configure_bg_executor_from_limits(
         try:
             bg_workers = int(raw_workers) if raw_workers is not None else None
         except Exception:
+            logger.warning(
+                "Invalid bg_executor_workers=%r; using default None",
+                raw_workers,
+            )
             bg_workers = None
         try:
             bg_pending = int(raw_pending) if raw_pending is not None else None
         except Exception:
+            logger.warning(
+                "Invalid bg_executor_max_pending=%r; using default None",
+                raw_pending,
+            )
             bg_pending = None
         configure_bg_executor(max_workers=bg_workers, max_pending=bg_pending)
     except Exception:
@@ -1017,37 +1011,26 @@ def _parse_search_domain_settings(
 
 def _resolve_web_config(
     *,
-    cfg: dict,
     server_cfg: dict,
 ) -> tuple[dict, bool]:
     """Brief: Resolve admin webserver config and enabled flag.
 
     Inputs:
-      - cfg: Parsed root configuration mapping.
       - server_cfg: Parsed server config mapping.
 
     Outputs:
       - tuple[dict, bool]: (web_cfg, web_enabled).
     """
 
-    # Preferred v2 location:
-    #   server:
-    #     http: {...}
-    #
-    # Legacy fallbacks (still accepted for existing configs/tests):
-    #   - root-level http: {...}
-    #   - root-level webserver: {...}
+    # Webserver config lives at server.http.
     server_http = None
-    try:
-        if isinstance(server_cfg, dict):
-            server_http = server_cfg.get("http")
-    except Exception:
-        server_http = None
+    if isinstance(server_cfg, dict):
+        server_http = server_cfg.get("http")
 
     if server_http is not None:
         web_cfg = server_http
     else:
-        web_cfg = cfg.get("http") or cfg.get("webserver", {}) or {}
+        web_cfg = {}
     if not isinstance(web_cfg, dict):
         web_cfg = {}
     # If a http block exists, default enabled to True unless explicitly disabled

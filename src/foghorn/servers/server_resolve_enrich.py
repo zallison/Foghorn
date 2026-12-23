@@ -47,17 +47,13 @@ def _apply_search_domain_qualification(
                 qname,
                 qualify_single_label=bool(getattr(snap, "qualify_single_label", True)),
                 qualify_non_proper_tld=getattr(snap, "qualify_non_proper_tld", False),
-                non_proper_tld_mode=str(
-                    getattr(snap, "non_proper_tld_mode", "suffix") or "suffix"
-                ),
+                non_proper_tld_mode=str(getattr(snap, "non_proper_tld_mode", "suffix") or "suffix"),
             )
             if _qual:
                 _qualified = qualify_name(qname, _search)
                 if _qualified is not None:
                     qname = _qualified
-    except (
-        Exception
-    ):  # pragma: no cover - defensive: qualification failure is non-fatal
+    except Exception:  # pragma: no cover - defensive: qualification failure is non-fatal
         warn_suppressed_exception(
             "best-effort operation failed in servers/server_resolve_enrich.py:_apply_search_domain_qualification",
             logger_name="foghorn.servers.server_resolve_enrich",
@@ -105,9 +101,7 @@ def _apply_ecs_processing(
 
     ecs_enabled = bool(getattr(handler, "ecs_enabled", False))
     ecs_forward_inbound = bool(getattr(handler, "ecs_forward_inbound", False))
-    ecs_synthesize_from_client_ip = bool(
-        getattr(handler, "ecs_synthesize_from_client_ip", False)
-    )
+    ecs_synthesize_from_client_ip = bool(getattr(handler, "ecs_synthesize_from_client_ip", False))
     ecs_source_prefix_v4 = max(
         0,
         min(32, int(getattr(handler, "ecs_source_prefix_v4", 24))),
@@ -125,12 +119,8 @@ def _apply_ecs_processing(
         min(128, int(getattr(handler, "ecs_scope_prefix_v6", 0))),
     )
     ecs_trusted_listeners = list(getattr(handler, "ecs_trusted_listeners", []) or [])
-    ecs_trusted_client_cidrs = list(
-        getattr(handler, "ecs_trusted_client_cidrs", []) or []
-    )
-    ecs_use_for_plugin_targeting = bool(
-        getattr(handler, "ecs_use_for_plugin_targeting", False)
-    )
+    ecs_trusted_client_cidrs = list(getattr(handler, "ecs_trusted_client_cidrs", []) or [])
+    ecs_use_for_plugin_targeting = bool(getattr(handler, "ecs_use_for_plugin_targeting", False))
 
     inbound_ecs: dict[str, Any] | None = None
     inbound_ecs_trusted = False
@@ -139,8 +129,6 @@ def _apply_ecs_processing(
     effective_target_ip = str(client_ip or "")
 
     resolver_mode_for_ecs = str(getattr(handler, "resolver_mode", "forward")).lower()
-    if resolver_mode_for_ecs == "none":
-        resolver_mode_for_ecs = "master"
 
     if ecs_enabled:
         inbound_ecs = parse_ecs_from_request(req)
@@ -203,9 +191,7 @@ def _apply_ecs_processing(
 
     if not effective_target_ip:
         effective_target_ip = str(client_ip or "")
-    ecs_cache_bypass = bool(
-        outbound_ecs is not None or effective_target_ip != str(client_ip or "")
-    )
+    ecs_cache_bypass = bool(outbound_ecs is not None or effective_target_ip != str(client_ip or ""))
     request_result_meta = build_request_result_meta(
         source_ip=str(client_ip or ""),
         effective_target_ip=str(effective_target_ip or client_ip or ""),
