@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 ### Added
+- Admin `GET /api/v1/plugins/available` (FastAPI and threaded): discovery-backed list of addable plugin types with `type`, `name`, `module`, `description`, `aliases`, and `has_config_model` (no hardcoded menu).
+- `scripts/migrate_dnssec_key_files.py`: idempotent in-place rename of legacy `K<apex>.{ksk,zsk}.key` (and companion meta) files to `domainkey_<apex>.…` (`--dry-run` supported).
 - Shared `foghorn.plugins.sql_reconnect` helpers for MySQL/MariaDB and PostgreSQL connection-loss detection and bounded reconnect/retry (rate-limited outage warnings); SQLite backends gain bounded lock-contention retries (no reconnect). Wired through cache TTL, query-log, and stats SQL stores so transient DB outages no longer drop writes permanently.
 - Owner-only admin token handoff file (`foghorn.utils.token_handoff`): auto-generated `server.http.auth.token` written mode 0600 under `/run/user/<uid>/` (or `FOGHORN_TOKEN_FILE` / `/tmp` fallback), removed on shutdown; `foghorn token` CLI prints the token only when the invoking uid owns the file.
 - TSIG `server.features.tsig.min_algorithm` (default floor remains HMAC-SHA256 when unset): reject weaker algorithms below the configured floor; require-mode TSIG aborts startup when zero keys resolve.
@@ -72,6 +74,16 @@ All notable changes to this project will be documented in this file.
 - Plugin hook priorities accept bare `int` or `{priority: int}` mapping nodes.
 
 ### Changed
+- **Breaking:** secrets catalog entries require `type`; legacy `kind` without `type` raises (via `resolve_secret_type()`). When both keys appear `type` wins and a stale `kind` is ignored.
+- **Breaking:** DNSSEC private keys load only `domainkey_<apex>.{ksk,zsk}.key`. Legacy `K<apex>.…` files raise from `load_key` / explicit file-secrets zones and are skipped with a warning during keys_dir scans; migrate with `scripts/migrate_dnssec_key_files.py`.
+- **Breaking:** remove soft aliases that previously auto-mapped: `server.resolver.mode: none` (use `master`), `server.axfr.tsig_keys` (use `tsig.keys`), `upstreams.health.probe_pct` / `max_recheck_seconds` (use `probe_percent` / `max_recheck`). Root-level `cache` and `http`/`webserver` fallbacks are gone — configure `server.cache` and `server.http`.
+- **Breaking:** plugin signal hooks are `handle_sigusr(sig_label)` only; `handle_sigusr2()` is removed and main no longer falls back to it (DnsPrefetch stops only on `"SIGUSR2"`).
+- Admin webserver package exports an explicit `__all__` instead of dynamically copying `webserver.core` globals.
+- TCP/DoT/UDP, rate_limit, and zone_records import AXFR/EDNS helpers from their owning modules rather than `foghorn.servers.server` re-exports; `RecursiveResolver` is imported directly on the upstream path.
+- Invalid runtime/AXFR/executor knobs that fall back to defaults now log warnings; TSIG and DNSSEC zone-helper suppressed paths log at debug/warning instead of silent `pass`.
+- Legacy `foghorn --config PATH` expansion is a pure argv transform (`_expand_legacy_config_flag`) and no longer rewrites `sys.argv`.
+- `foghorn.utils.ssh_keyscan` no longer mutates Paramiko loggers on import; host-scan callers opt in via `configure_paramiko_logging()`.
+- Package DSA deprecation filter matches the dnspython message process-wide (Foghorn never uses DSA).
 - Query-log SQL safety caps filter string length (255) and status `IN` list size (64); drops unsafe unescaped subdomain matching patterns.
 - Secrets backends fail closed on explicitly configured secret file paths that are missing, unreadable, or escape `server.data_root`; private-key permission failures are fatal where required.
 - DoH and threaded DNS listeners bound in-flight concurrency and shed with HTTP 503 / drop under saturation; TCP/DoT framed reads use exact-length recv; UDP/EDNS path hardening for oversized or malformed payloads.
@@ -94,8 +106,8 @@ All notable changes to this project will be documented in this file.
 - Admin API routes validate query/body params via shared Pydantic models in `servers/webserver/request_models.py` (FastAPI and threaded handlers).
 - Webserver create_app cache TTL overrides assign `TTLCache.ttl` directly (register_caches mutators remain available elsewhere).
 - ProxmoxHosts HTTPS clients are keyed by endpoint URL (not `token_id`) so token rotation does not leak duplicate clients.
-- Secrets catalog entries and `SecretRecord` use `type` (tls/tsig/token/dnssec/gnupg) instead of `kind`; legacy entry `kind` is still accepted with a deprecation warning. TSIG `key_sources` filters use `secret_type` because `type` is the source discriminator. MySQL/MariaDB secrets tables use a `type` column (legacy `kind`-only schemas are refused at startup; both columns warn and use `type`).
-- SSHFP algorithm mapping no longer emits DSA: `ssh-dss` maps to no SSHFP record (cryptography has deprecated DSA and Foghorn never uses it); `docs/openssh-key-records.md` drops the DSA example and notes 2 = DSA obsolete. The `foghorn` package installs a narrow warnings filter for dnspython's DSA-registration `CryptographyDeprecationWarning` on import, and pytest `filterwarnings` ignores the same message.
+- Secrets catalog entries and `SecretRecord` use `type` (tls/tsig/token/dnssec/gnupg). TSIG `key_sources` filters use `secret_type` because `type` is the source discriminator. MySQL/MariaDB secrets tables use a `type` column (legacy `kind`-only schemas are refused at startup; both columns warn and use `type`).
+- SSHFP algorithm mapping no longer emits DSA: `ssh-dss` maps to no SSHFP record (cryptography has deprecated DSA and Foghorn never uses it); `docs/openssh-key-records.md` drops the DSA example and notes 2 = DSA obsolete. The `foghorn` package installs a process-wide warnings filter for dnspython's DSA-registration message on import, and pytest `filterwarnings` ignores the same message.
 - UnifiHosts insecure-TLS notices prefer an endpoint label (`endpoints[].id` / constructed client label) when available, falling back to the base URL.
 - `warn_suppressed_exception` logs exception type/message only (no traceback) so best-effort/cleanup paths stay quiet in operator logs.
 - Secrets file/json path fields and catalogs enforce `server.data_root` containment when configured (same helper as logs/etc_hosts); relative paths still resolve via backend `root`/`base_dir` first.
@@ -105,7 +117,7 @@ All notable changes to this project will be documented in this file.
 - DockerHosts multi-endpoint setup normalizes host IP overrides and TTLs through shared `hosts_common` helpers and derives the plugin reload interval from the minimum positive endpoint interval.
 - QUERY client TSIG re-sign is applied once at the `_resolve_core` exit choke point (cache hit, pack, pre-plugin deny/override, refuse/local_blocked, SERVFAIL) so optional/require signed clients get MACs on all successful exits; cache/finalize only strip residual TSIG.
 - Non-QUERY opcode replies are best-effort TSIG re-signed when features/snapshot keys verified the request.
-- Config dumps redact AXFR nested/`tsig_keys` and upstream endpoint `tsig.secret` values as `***`.
+- Config dumps redact AXFR nested `tsig.keys` and upstream endpoint `tsig.secret` values as `***` (legacy `tsig_keys` dump surface removed).
 - Main keepalive loop checks listener thread liveness via `Thread.is_alive()` only (removed `_listener_thread_is_dead` AttributeError/broad-exception fallbacks); UDP teardown no longer walks a nested `.server` stub path.
 - Expected DoT/TCP idle timeouts log at DEBUG (no traceback); transport-disconnect and DNS_CACHE snapshot-assign failures use `warn_suppressed_exception` instead of silent `pass`.
 - Structured config sections prefer `extra="forbid"` (listeners, plugin hooks/setup/logging, logging/stats/upstreams, server resolver/limits/cache/dnssec/http/axfr/features) so unknown keys fail validation; opaque maps remain open (`plugins[].config`, cache backend `config`, `vars`).
@@ -154,7 +166,8 @@ All notable changes to this project will be documented in this file.
 - etc_hosts reverse maps include IPv6 as well as IPv4 via shared hosts helpers.
 
 ### Documentation
-- Documented multi-backend secrets stores in `docs/plugins/secrets.md`, including the `inline` vs `file` split, `type` catalog field (not `kind`), consumer ref shape (`id`/`backend` + `key`), backend aliases, and MySQL legacy-column behavior, with examples `example_configs/secrets_file.yaml`, `example_configs/secrets_inline.yaml`, `example_configs/secrets_mysql_mariadb.yaml`, and `example_configs/secrets_enable_tls.yaml`.
+- Documented multi-backend secrets stores in `docs/plugins/secrets.md`, including the `inline` vs `file` split, `type` catalog field (not `kind`), DNSSEC `domainkey_*` key layout / migrate script, consumer ref shape (`id`/`backend` + `key`), backend aliases, and MySQL legacy-column behavior, with examples `example_configs/secrets_file.yaml`, `example_configs/secrets_inline.yaml`, `example_configs/secrets_mysql_mariadb.yaml`, and `example_configs/secrets_enable_tls.yaml`.
+- RFCs and ZoneRecords docs drop the legacy `server.axfr.tsig_keys` alias; AXFR hardening is nested `tsig.keys` / `tsig.key_sources` only.
 - Added example architecture diagram assets under `example_configs/` (`diagram.dot` / `diagram.png` and dark variants) generated from `secrets_enable_tls.yaml`.
 - Added `docs/plugins/resolve/unifi_hosts.md` and documented optional KubernetesHosts/ProxmoxHosts `endpoints[].id` labels in resolve plugin docs and examples.
 - UnifiHosts docs emphasize CIDR allow/block and `address_limit` behavior; trimmed verbose filter/logging sections.
@@ -168,6 +181,9 @@ All notable changes to this project will be documented in this file.
 - Documented DockerHosts multi-endpoint client-failure continue behavior in `docs/plugins/resolve/docker_hosts.md`.
 
 ### Tests
+- Admin `/api/v1/plugins/available` coverage (`tests/servers/test_webserver_plugin_types_available.py`).
+- Secrets `kind`-without-`type` rejection and inline extras; DNSSEC legacy key load/migrate script tests (`tests/scripts/test_migrate_dnssec_key_files.py`).
+- Config alias rejection (resolver `none`, AXFR `tsig_keys`, health `probe_pct`), `handle_sigusr` signal path, and import-path updates for AXFR/EDNS helpers.
 - SQL reconnect/lock-retry coverage for MySQL/MariaDB, PostgreSQL, and SQLite cache/query-log/stats backends (including docker-marked MySQL reconnect).
 - Token handoff owner-gate and path resolution tests; conftest isolates `FOGHORN_TOKEN_FILE` per test.
 - TSIG `min_algorithm` and require-mode zero-keys startup tests.
