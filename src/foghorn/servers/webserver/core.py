@@ -54,7 +54,7 @@ from foghorn.utils.token_handoff import resolve_token_file_path
 try:  # pragma: no cover - optional dependency
     import psutil  # type: ignore
 except Exception:  # pragma: no cover - environment dependent
-    psutil = None
+    psutil = None  # type: ignore[assignment]
 
 from . import config_helpers as _config_helpers
 from . import stats_helpers as _stats_helpers
@@ -383,10 +383,7 @@ def create_app(
         """
 
         audit_logger = getattr(app.state, "api_request_audit_logger", None)
-        if (
-            not isinstance(audit_logger, ApiRequestAuditLogger)
-            or not audit_logger.enabled
-        ):
+        if not isinstance(audit_logger, ApiRequestAuditLogger) or not audit_logger.enabled:
             return await call_next(request)
 
         started_ts = time.time()
@@ -402,9 +399,7 @@ def create_app(
         if method in {"POST", "PUT", "PATCH"}:
             try:
                 content_type = str(request.headers.get("content-type", "")).lower()
-                content_length = maybe_parse_content_length(
-                    request.headers.get("content-length")
-                )
+                content_length = maybe_parse_content_length(request.headers.get("content-length"))
                 max_body_bytes = 16_384
                 if "application/json" in content_type:
                     if content_length > max_body_bytes:

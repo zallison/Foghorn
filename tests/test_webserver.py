@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import signal
 import sqlite3
 import threading
 from pathlib import Path
@@ -497,9 +499,7 @@ def test_ready_endpoint_503_when_startup_incomplete() -> None:
         "resolver": {"mode": "recursive"},
     }
     state = RuntimeState(startup_complete=False)
-    app = create_app(
-        stats=None, config=cfg, log_buffer=RingBuffer(), runtime_state=state
-    )
+    app = create_app(stats=None, config=cfg, log_buffer=RingBuffer(), runtime_state=state)
 
     class Alive:
         def is_alive(self) -> bool:
@@ -532,9 +532,7 @@ def test_ready_endpoint_200_when_requirements_met() -> None:
         "resolver": {"mode": "recursive"},
     }
     state = RuntimeState(startup_complete=True)
-    app = create_app(
-        stats=None, config=cfg, log_buffer=RingBuffer(), runtime_state=state
-    )
+    app = create_app(stats=None, config=cfg, log_buffer=RingBuffer(), runtime_state=state)
 
     class Alive:
         def is_alive(self) -> bool:
@@ -637,9 +635,7 @@ def test_health_endpoint_returns_ok() -> None:
       - JSON body containing status == "ok" and a server_time string.
     """
 
-    app = create_app(
-        stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer()
-    )
+    app = create_app(stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer())
     client = TestClient(app)
 
     resp = client.get("/health")
@@ -659,9 +655,7 @@ def test_stats_endpoint_disabled_when_no_collector() -> None:
       - JSON response containing status == "disabled".
     """
 
-    app = create_app(
-        stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer()
-    )
+    app = create_app(stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer())
     client = TestClient(app)
 
     resp = client.get("/stats")
@@ -726,9 +720,7 @@ def test_stats_includes_system_section(monkeypatch) -> None:
 
     import foghorn.servers.webserver.core as web_core
 
-    collector = StatsCollector(
-        track_uniques=True, include_qtype_breakdown=True, track_latency=True
-    )
+    collector = StatsCollector(track_uniques=True, include_qtype_breakdown=True, track_latency=True)
     collector.record_query("192.0.2.1", "example.com", "A")
     collector.record_response_rcode("NOERROR")
 
@@ -763,9 +755,7 @@ def test_stats_and_traffic_with_collector() -> None:
       - /traffic JSON contains a subset including totals and latency.
     """
 
-    collector = StatsCollector(
-        track_uniques=True, include_qtype_breakdown=True, track_latency=True
-    )
+    collector = StatsCollector(track_uniques=True, include_qtype_breakdown=True, track_latency=True)
     collector.record_query("192.0.2.1", "example.com", "A")
     collector.record_response_rcode("NOERROR")
     collector.record_latency(0.005)
@@ -1073,9 +1063,7 @@ def test_stats_table_endpoint_fastapi_and_threaded_match() -> None:
     assert fastapi_data["items"][0]["count"] == 2
 
     # Grouped table.
-    fastapi_grouped = client.get(
-        "/api/v1/stats/table/qtype_qnames", params={"group_key": "A"}
-    )
+    fastapi_grouped = client.get("/api/v1/stats/table/qtype_qnames", params={"group_key": "A"})
     assert fastapi_grouped.status_code == 200
     assert fastapi_grouped.json()["group_key"] == "A"
 
@@ -1155,9 +1143,7 @@ def test_stats_debug_timings_emit_log_when_enabled(caplog) -> None:
       - A DEBUG log line from foghorn.servers.webserver containing the timings prefix.
     """
 
-    collector = StatsCollector(
-        track_uniques=True, include_qtype_breakdown=True, track_latency=True
-    )
+    collector = StatsCollector(track_uniques=True, include_qtype_breakdown=True, track_latency=True)
     collector.record_query("192.0.2.1", "example.com", "A")
 
     cfg = {"server": {"http": {"enabled": True, "debug_timings": True}}}
@@ -1372,7 +1358,7 @@ def test_config_yaml_cache_reuses_body_within_ttl(monkeypatch) -> None:
         # Include the call count so we can distinguish outputs if needed.
         return f"yaml-dump-{calls['dump']}"
 
-    monkeypatch.setattr(web_mod.yaml, "safe_dump", fake_safe_dump)
+    monkeypatch.setattr(yaml, "safe_dump", fake_safe_dump)
 
     orig_ttl = web_mod._CONFIG_TEXT_CACHE_TTL_SECONDS
     try:
@@ -1382,12 +1368,8 @@ def test_config_yaml_cache_reuses_body_within_ttl(monkeypatch) -> None:
             web_mod._last_config_text = None
             web_mod._last_config_text_ts = 0.0
 
-        body1 = web_mod._get_sanitized_config_yaml_cached(
-            cfg, cfg_path=None, redact_keys=["token"]
-        )
-        body2 = web_mod._get_sanitized_config_yaml_cached(
-            cfg, cfg_path=None, redact_keys=["token"]
-        )
+        body1 = web_mod._get_sanitized_config_yaml_cached(cfg, cfg_path=None, redact_keys=["token"])
+        body2 = web_mod._get_sanitized_config_yaml_cached(cfg, cfg_path=None, redact_keys=["token"])
 
         # Within TTL and with the same cache key, safe_dump should run once and
         # the returned body should be reused.
@@ -1462,9 +1444,7 @@ def test_config_raw_fastapi_returns_plain_yaml(tmp_path) -> None:
     cfg_file.write_text(cfg_text, encoding="utf-8")
 
     cfg = {"webserver": {"enabled": True}}
-    app = create_app(
-        stats=None, config=cfg, log_buffer=RingBuffer(), config_path=str(cfg_file)
-    )
+    app = create_app(stats=None, config=cfg, log_buffer=RingBuffer(), config_path=str(cfg_file))
     client = TestClient(app)
 
     resp = client.get("/config/raw")
@@ -1496,9 +1476,7 @@ def test_logs_endpoint_returns_entries_from_ringbuffer() -> None:
     buf.push({"n": 3})
     buf.push({"n": 4})  # evicts {"n": 1}
 
-    app = create_app(
-        stats=None, config={"webserver": {"enabled": True}}, log_buffer=buf
-    )
+    app = create_app(stats=None, config={"webserver": {"enabled": True}}, log_buffer=buf)
     client = TestClient(app)
 
     resp = client.get("/logs")
@@ -1816,13 +1794,9 @@ def test_install_uvicorn_2xx_suppression_is_idempotent() -> None:
     try:
         logger_obj.filters = list(original_filters)
         install_uvicorn_2xx_suppression()
-        count1 = sum(
-            isinstance(f, _Suppress2xxAccessFilter) for f in logger_obj.filters
-        )
+        count1 = sum(isinstance(f, _Suppress2xxAccessFilter) for f in logger_obj.filters)
         install_uvicorn_2xx_suppression()
-        count2 = sum(
-            isinstance(f, _Suppress2xxAccessFilter) for f in logger_obj.filters
-        )
+        count2 = sum(isinstance(f, _Suppress2xxAccessFilter) for f in logger_obj.filters)
         assert count1 == 1
         assert count2 == 1
     finally:
@@ -1944,16 +1918,12 @@ def test_token_auth_blocks_unauthorized_and_allows_with_token() -> None:
 
     # Wrong Basic username must not authenticate even with the correct token password
     basic_bad_user = base64.b64encode(b"admin:secret-token").decode("ascii")
-    resp_bad_user = client.get(
-        "/stats", headers={"Authorization": f"Basic {basic_bad_user}"}
-    )
+    resp_bad_user = client.get("/stats", headers={"Authorization": f"Basic {basic_bad_user}"})
     assert resp_bad_user.status_code == 401
 
     # Wrong Basic password rejected
     basic_bad_pass = base64.b64encode(b"foghorn:not-the-token").decode("ascii")
-    resp_bad_pass = client.get(
-        "/stats", headers={"Authorization": f"Basic {basic_bad_pass}"}
-    )
+    resp_bad_pass = client.get("/stats", headers={"Authorization": f"Basic {basic_bad_pass}"})
     assert resp_bad_pass.status_code == 401
 
     # allow_basic_token=false: Basic rejected; 401 advertises Bearer only.
@@ -1975,9 +1945,7 @@ def test_token_auth_blocks_unauthorized_and_allows_with_token() -> None:
         log_buffer=RingBuffer(),
     )
     client_no_basic = TestClient(app_no_basic)
-    resp_basic_off = client_no_basic.get(
-        "/stats", headers={"Authorization": f"Basic {basic_ok}"}
-    )
+    resp_basic_off = client_no_basic.get("/stats", headers={"Authorization": f"Basic {basic_ok}"})
     assert resp_basic_off.status_code == 401
     www_off = (resp_basic_off.headers.get("www-authenticate") or "").lower()
     assert "bearer" in www_off
@@ -2015,9 +1983,7 @@ def test_ringbuffer_capacity_and_snapshot_limit() -> None:
     assert buf2.snapshot() == ["b"]
 
 
-def test_resolve_www_root_prefers_config_then_env_then_cwd(
-    monkeypatch, tmp_path
-) -> None:
+def test_resolve_www_root_prefers_config_then_env_then_cwd(monkeypatch, tmp_path) -> None:
     """Brief: resolve_www_root prioritizes config.www_root, then env, then CWD html/.
 
     Inputs:
@@ -2030,8 +1996,6 @@ def test_resolve_www_root_prefers_config_then_env_then_cwd(
     """
 
     import os
-
-    import foghorn.servers.webserver as web_mod
 
     # 1) Config override takes precedence when directory exists
     cfg_root = tmp_path / "cfg_html"
@@ -2053,7 +2017,7 @@ def test_resolve_www_root_prefers_config_then_env_then_cwd(
     html_dir = cwd_root / "html"
     html_dir.mkdir(parents=True)
     monkeypatch.delenv("FOGHORN_WWW_ROOT", raising=False)
-    monkeypatch.setattr(web_mod.os, "getcwd", lambda: os.fspath(cwd_root))
+    monkeypatch.setattr(os, "getcwd", lambda: os.fspath(cwd_root))
 
     resolved_cwd = resolve_www_root({})
     assert resolved_cwd == os.fspath(html_dir.resolve())
@@ -2132,9 +2096,7 @@ def test_static_www_serves_multipage_admin_ui_assets(tmp_path) -> None:
     app = create_app(
         stats=None,
         config={
-            "server": {
-                "http": {"enabled": True, "enable_api": True, "auth": {"mode": "none"}}
-            }
+            "server": {"http": {"enabled": True, "enable_api": True, "auth": {"mode": "none"}}}
         },
         log_buffer=RingBuffer(),
     )
@@ -2629,11 +2591,7 @@ def test_save_config_persists_raw_yaml_and_returns_analysis(tmp_path) -> None:
 
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text(
-        "upstreams:\n"
-        "  endpoints:\n"
-        "  - host: 8.8.8.8\n"
-        "server:\n"
-        "  listen: {}\n",
+        "upstreams:\n" "  endpoints:\n" "  - host: 8.8.8.8\n" "server:\n" "  listen: {}\n",
         encoding="utf-8",
     )
 
@@ -2645,13 +2603,7 @@ def test_save_config_persists_raw_yaml_and_returns_analysis(tmp_path) -> None:
     )
     client = TestClient(app)
 
-    new_yaml = (
-        "upstreams:\n"
-        "  endpoints:\n"
-        "  - host: 9.9.9.9\n"
-        "server:\n"
-        "  listen: {}\n"
-    )
+    new_yaml = "upstreams:\n" "  endpoints:\n" "  - host: 9.9.9.9\n" "server:\n" "  listen: {}\n"
     resp = client.post("/config/save", json={"raw_yaml": new_yaml})
     assert resp.status_code == 200
 
@@ -2995,8 +2947,7 @@ def test_auth_mode_basic_without_credentials_fails_closed() -> None:
     assert resp.status_code == 500
     detail = str((resp.json() or {}).get("detail", ""))
     assert (
-        "webserver.auth.username and webserver.auth.password must be set "
-        "when auth.mode=basic"
+        "webserver.auth.username and webserver.auth.password must be set " "when auth.mode=basic"
     ) in detail
 
 
@@ -3372,13 +3323,11 @@ def test_resolve_www_root_falls_back_to_package_html(monkeypatch, tmp_path) -> N
 
     import os
 
-    import foghorn.servers.webserver as web_mod
-
     # Ensure no env override and a CWD without html/ directory
     empty_root = tmp_path / "no_html_here"
     empty_root.mkdir()
     monkeypatch.delenv("FOGHORN_WWW_ROOT", raising=False)
-    monkeypatch.setattr(web_mod.os, "getcwd", lambda: os.fspath(empty_root))
+    monkeypatch.setattr(os, "getcwd", lambda: os.fspath(empty_root))
 
     path = resolve_www_root({})
     # We don't assert the exact path, just that it ends with an html directory.
@@ -3395,9 +3344,7 @@ def test_stats_reset_endpoint_disabled_when_no_collector() -> None:
       - JSON status == "disabled".
     """
 
-    app = create_app(
-        stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer()
-    )
+    app = create_app(stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer())
     client = TestClient(app)
 
     resp = client.post("/stats/reset")
@@ -3415,9 +3362,7 @@ def test_traffic_endpoint_disabled_when_no_collector() -> None:
       - JSON status == "disabled".
     """
 
-    app = create_app(
-        stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer()
-    )
+    app = create_app(stats=None, config={"webserver": {"enabled": True}}, log_buffer=RingBuffer())
     client = TestClient(app)
 
     resp = client.get("/traffic")
@@ -3474,9 +3419,7 @@ def test_save_config_400_when_body_not_object(tmp_path) -> None:
         config_path=str(cfg_path),
     )
 
-    route = next(
-        r for r in app.router.routes if getattr(r, "path", None) == "/config/save"
-    )
+    route = next(r for r in app.router.routes if getattr(r, "path", None) == "/config/save")
 
     # Endpoint is (request, body=...); body validation lives in _save_config_to_disk.
     fake_request = SimpleNamespace(
@@ -3546,9 +3489,7 @@ def test_save_config_400_when_raw_yaml_missing(tmp_path) -> None:
     assert "raw_yaml: Field required" in detail
 
 
-def test_save_config_reports_restore_error_when_backup_restore_fails(
-    tmp_path, monkeypatch
-) -> None:
+def test_save_config_reports_restore_error_when_backup_restore_fails(tmp_path, monkeypatch) -> None:
     """Brief: Save 400 detail includes the restore failure reason.
 
     Inputs:
@@ -3675,22 +3616,16 @@ def test_zone_records_compact_body_is_size_capped(monkeypatch) -> None:
     assert empty.status_code == 200
     assert empty.json()["zone"] is None
 
-    invalid = client.post(
-        url, content=b"{not json", headers={"content-type": "application/json"}
-    )
+    invalid = client.post(url, content=b"{not json", headers={"content-type": "application/json"})
     assert invalid.status_code == 400
     assert invalid.json()["detail"] == "invalid JSON body"
 
-    non_object = client.post(
-        url, content=b"[1, 2]", headers={"content-type": "application/json"}
-    )
+    non_object = client.post(url, content=b"[1, 2]", headers={"content-type": "application/json"})
     assert non_object.status_code == 400
     assert non_object.json()["detail"] == "request body must be a JSON object"
 
     oversize = b'{"zone": "' + b"x" * (MAX_ADMIN_JSON_BODY_BYTES + 1) + b'"}'
-    too_large = client.post(
-        url, content=oversize, headers={"content-type": "application/json"}
-    )
+    too_large = client.post(url, content=oversize, headers={"content-type": "application/json"})
     assert too_large.status_code == 413
     assert "request body too large" in too_large.json()["detail"]
 
@@ -3774,9 +3709,7 @@ def test_static_www_empty_path_raises_404() -> None:
         log_buffer=RingBuffer(),
     )
 
-    route = next(
-        r for r in app.router.routes if getattr(r, "path", None) == "/{path:path}"
-    )
+    route = next(r for r in app.router.routes if getattr(r, "path", None) == "/{path:path}")
 
     async def run() -> None:
         try:
@@ -3826,8 +3759,7 @@ def test_webserver_handle_stop_logs_server_shutdown_error(caplog) -> None:
 
     assert thread.join_called is True
     assert any(
-        "Error while shutting down webserver instance" in rec.getMessage()
-        for rec in caplog.records
+        "Error while shutting down webserver instance" in rec.getMessage() for rec in caplog.records
     )
 
 
@@ -3854,8 +3786,7 @@ def test_webserver_handle_stop_logs_thread_join_error(caplog) -> None:
         handle.stop(timeout=0.01)
 
     assert any(
-        "Error while stopping webserver thread" in rec.getMessage()
-        for rec in caplog.records
+        "Error while stopping webserver thread" in rec.getMessage() for rec in caplog.records
     )
 
 
@@ -3872,15 +3803,12 @@ def test_start_webserver_permission_error_uses_threaded_fallback(monkeypatch) ->
     import asyncio
     import threading
 
-    import foghorn.servers.webserver as web_mod
     import foghorn.servers.webserver.core as web_core
 
     def boom_new_loop() -> None:
         raise PermissionError("no self-pipe")
 
-    monkeypatch.setattr(
-        asyncio, "new_event_loop", lambda: boom_new_loop(), raising=True
-    )
+    monkeypatch.setattr(asyncio, "new_event_loop", lambda: boom_new_loop(), raising=True)
 
     calls: dict[str, object] = {}
 
@@ -3888,10 +3816,8 @@ def test_start_webserver_permission_error_uses_threaded_fallback(monkeypatch) ->
         calls["args"] = (stats, config, log_buffer, config_path)
         return WebServerHandle(threading.Thread())
 
-    monkeypatch.setattr(
-        web_core, "_start_admin_server_threaded", fake_threaded, raising=True
-    )
-    monkeypatch.setattr(web_mod.os.path, "exists", lambda p: False, raising=False)
+    monkeypatch.setattr(web_core, "_start_admin_server_threaded", fake_threaded, raising=True)
+    monkeypatch.setattr(os.path, "exists", lambda p: False, raising=False)
 
     cfg2 = {"server": {"http": {"enabled": True, "port": 0}}}
     handle = start_webserver(stats=None, config=cfg2, log_buffer=RingBuffer())
@@ -3917,9 +3843,7 @@ def test_start_webserver_other_asyncio_error_keeps_async_path(monkeypatch) -> No
     def boom_new_loop2() -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(
-        asyncio, "new_event_loop", lambda: boom_new_loop2(), raising=True
-    )
+    monkeypatch.setattr(asyncio, "new_event_loop", lambda: boom_new_loop2(), raising=True)
 
     state2: dict[str, object] = {}
 
@@ -3951,9 +3875,7 @@ def test_start_webserver_other_asyncio_error_keeps_async_path(monkeypatch) -> No
     assert state2.get("ran") is True
 
 
-def test_derive_uvicorn_limit_concurrency_missing_override_is_quiet(
-    monkeypatch, caplog
-) -> None:
+def test_derive_uvicorn_limit_concurrency_missing_override_is_quiet(monkeypatch, caplog) -> None:
     """Brief: Missing/None limit_concurrency uses defaults without warning spam.
 
     Inputs:
@@ -3970,14 +3892,10 @@ def test_derive_uvicorn_limit_concurrency_missing_override_is_quiet(
 
     with caplog.at_level("WARNING", logger="foghorn.webserver"):
         assert web_mgmt._derive_uvicorn_limit_concurrency({}) == 500
-        assert (
-            web_mgmt._derive_uvicorn_limit_concurrency({"limit_concurrency": None})
-            == 500
-        )
+        assert web_mgmt._derive_uvicorn_limit_concurrency({"limit_concurrency": None}) == 500
 
     assert not any(
-        "_derive_uvicorn_limit_concurrency" in rec.getMessage()
-        for rec in caplog.records
+        "_derive_uvicorn_limit_concurrency" in rec.getMessage() for rec in caplog.records
     )
 
 
@@ -4200,14 +4118,8 @@ def test_basic_auth_credentials_configured_accepts_password_secret() -> None:
 
     assert basic_auth_credentials_configured(None) is False
     assert basic_auth_credentials_configured({"username": "admin"}) is False
-    assert (
-        basic_auth_credentials_configured({"username": "admin", "password": "   "})
-        is False
-    )
-    assert (
-        basic_auth_credentials_configured({"username": "admin", "password": "s3cret"})
-        is True
-    )
+    assert basic_auth_credentials_configured({"username": "admin", "password": "   "}) is False
+    assert basic_auth_credentials_configured({"username": "admin", "password": "s3cret"}) is True
     assert (
         basic_auth_credentials_configured(
             {
@@ -4228,9 +4140,7 @@ def test_basic_auth_credentials_configured_accepts_password_secret() -> None:
     )
 
 
-def test_start_webserver_warns_when_enable_admin_without_enable_api(
-    monkeypatch, caplog
-) -> None:
+def test_start_webserver_warns_when_enable_admin_without_enable_api(monkeypatch, caplog) -> None:
     """Brief: start_webserver warns if enable_admin is true while enable_api is false.
 
     Inputs:
@@ -4286,9 +4196,7 @@ def test_start_webserver_warns_when_enable_admin_without_enable_api(
     )
 
 
-def test_start_webserver_warns_for_public_plaintext_admin_bind(
-    monkeypatch, caplog
-) -> None:
+def test_start_webserver_warns_for_public_plaintext_admin_bind(monkeypatch, caplog) -> None:
     """Brief: start_webserver warns when admin webserver is public and plaintext.
 
     Inputs:
@@ -4338,10 +4246,7 @@ def test_start_webserver_warns_for_public_plaintext_admin_bind(
         handle = start_webserver(stats=None, config=cfg, log_buffer=RingBuffer())
 
     assert isinstance(handle, WebServerHandle)
-    assert any(
-        "bound to 0.0.0.0 over plaintext HTTP" in rec.getMessage()
-        for rec in caplog.records
-    )
+    assert any("bound to 0.0.0.0 over plaintext HTTP" in rec.getMessage() for rec in caplog.records)
 
 
 def test_resolve_admin_tls_files_requires_both_or_neither() -> None:
@@ -4357,9 +4262,7 @@ def test_resolve_admin_tls_files_requires_both_or_neither() -> None:
     import foghorn.servers.webserver.server_management as web_mgmt
 
     assert web_mgmt._resolve_admin_tls_files({}) == (None, None)
-    assert web_mgmt._resolve_admin_tls_files(
-        {"cert_file": "a.pem", "key_file": "a.key"}
-    ) == (
+    assert web_mgmt._resolve_admin_tls_files({"cert_file": "a.pem", "key_file": "a.key"}) == (
         "a.pem",
         "a.key",
     )
@@ -4593,9 +4496,7 @@ def test_threaded_admin_webserver_wraps_socket_for_tls(monkeypatch, tmp_path) ->
     handle.stop()
 
 
-def test_start_webserver_warns_for_public_openapi_and_docs_exposure(
-    monkeypatch, caplog
-) -> None:
+def test_start_webserver_warns_for_public_openapi_and_docs_exposure(monkeypatch, caplog) -> None:
     """Brief: start_webserver warns when OpenAPI/docs are enabled on public bind.
 
     Inputs:
@@ -4774,9 +4675,7 @@ def test_start_webserver_refuses_public_threaded_fallback_without_opt_in(
     )
 
 
-def test_start_webserver_allows_public_threaded_fallback_with_opt_in(
-    monkeypatch, caplog
-) -> None:
+def test_start_webserver_allows_public_threaded_fallback_with_opt_in(monkeypatch, caplog) -> None:
     """Brief: explicit unsafe-threaded opt-in still starts threaded fallback publicly.
 
     Inputs:
@@ -4920,9 +4819,7 @@ def test_redact_yaml_preserving_layout_early_return_on_empty_input() -> None:
     import foghorn.servers.webserver as web_mod
 
     assert web_mod._redact_yaml_text_preserving_layout("", ["token"]) == ""
-    assert (
-        web_mod._redact_yaml_text_preserving_layout("key: value", None) == "key: value"
-    )
+    assert web_mod._redact_yaml_text_preserving_layout("key: value", None) == "key: value"
 
 
 def test_get_sanitized_config_yaml_cached_uses_config_path(tmp_path) -> None:
@@ -5045,9 +4942,7 @@ def test_collect_rate_limit_stats_handles_empty_and_populated_dbs(
     assert len(databases) == 2
 
     empty_summary = next(d for d in databases if d["db_path"] == empty_db.as_posix())
-    populated_summary = next(
-        d for d in databases if d["db_path"] == populated_db.as_posix()
-    )
+    populated_summary = next(d for d in databases if d["db_path"] == populated_db.as_posix())
 
     assert empty_summary["total_profiles"] == 0
     assert populated_summary["total_profiles"] == 2
@@ -5075,14 +4970,12 @@ def test_restart_endpoint_zero_delay_calls_kill(monkeypatch) -> None:
 
     import os
 
-    import foghorn.servers.webserver as web_mod
-
     calls: list[tuple[int, int]] = []
 
     def fake_kill(pid: int, sig: int) -> None:
         calls.append((pid, sig))
 
-    monkeypatch.setattr(web_mod.os, "kill", fake_kill)
+    monkeypatch.setattr(os, "kill", fake_kill)
 
     app = create_app(
         stats=None,
@@ -5097,7 +4990,7 @@ def test_restart_endpoint_zero_delay_calls_kill(monkeypatch) -> None:
     assert calls, "expected os.kill to be called synchronously"
     pid, sig = calls[0]
     assert pid == os.getpid()
-    assert sig == web_mod.signal.SIGHUP
+    assert sig == signal.SIGHUP
 
 
 def test_config_cache_ttl_overridden_by_web_cfg(monkeypatch) -> None:
@@ -5115,12 +5008,8 @@ def test_config_cache_ttl_overridden_by_web_cfg(monkeypatch) -> None:
 
     original_ttl = web_core._CONFIG_TEXT_CACHE_TTL_SECONDS
     try:
-        monkeypatch.setattr(
-            web_mod, "_CONFIG_TEXT_CACHE_TTL_SECONDS", 2.0, raising=False
-        )
-        monkeypatch.setattr(
-            web_core, "_CONFIG_TEXT_CACHE_TTL_SECONDS", 2.0, raising=False
-        )
+        monkeypatch.setattr(web_mod, "_CONFIG_TEXT_CACHE_TTL_SECONDS", 2.0, raising=False)
+        monkeypatch.setattr(web_core, "_CONFIG_TEXT_CACHE_TTL_SECONDS", 2.0, raising=False)
         cfg = {"webserver": {"enabled": True, "config_cache_ttl_seconds": 7.5}}
         create_app(stats=None, config=cfg, log_buffer=RingBuffer())
         assert web_core._CONFIG_TEXT_CACHE_TTL_SECONDS == 7.5
@@ -5182,9 +5071,7 @@ def test_rate_limit_endpoint_wraps_collect_rate_limit_stats(monkeypatch) -> None
     # Invoke the route handler directly rather than going through HTTP
     # dispatch; this keeps the test focused on the wrapper behaviour
     # without depending on FastAPI's routing table.
-    route = next(
-        r for r in app.router.routes if getattr(r, "path", None) == "/api/v1/ratelimit"
-    )
+    route = next(r for r in app.router.routes if getattr(r, "path", None) == "/api/v1/ratelimit")
 
     import asyncio
 
@@ -5216,7 +5103,7 @@ def test_upstream_status_endpoint_returns_configured_entries(
 
     import asyncio
 
-    import foghorn.servers.server as server_mod
+    import foghorn.servers.server_upstream_health as health_mod
 
     # One configured upstream.
     up = {"host": "1.1.1.1", "port": 53, "transport": "udp"}
@@ -5234,12 +5121,10 @@ def test_upstream_status_endpoint_returns_configured_entries(
     app = create_app(stats=None, config=cfg, log_buffer=RingBuffer())
 
     route = next(
-        r
-        for r in app.router.routes
-        if getattr(r, "path", None) == "/api/v1/upstream_status"
+        r for r in app.router.routes if getattr(r, "path", None) == "/api/v1/upstream_status"
     )
 
-    expected_id = server_mod._UPSTREAM_HEALTH.upstream_id(up)
+    expected_id = health_mod._UPSTREAM_HEALTH.upstream_id(up)
 
     async def run() -> None:
         body = await route.endpoint()  # type: ignore[func-returns-value]
@@ -5278,12 +5163,8 @@ def test_stats_and_traffic_defensive_top_cast_paths(monkeypatch) -> None:
     cfg = {"webserver": {"enabled": True}}
     app = create_app(stats=collector, config=cfg, log_buffer=RingBuffer())
 
-    stats_route = next(
-        r for r in app.router.routes if getattr(r, "path", None) == "/stats"
-    )
-    traffic_route = next(
-        r for r in app.router.routes if getattr(r, "path", None) == "/traffic"
-    )
+    stats_route = next(r for r in app.router.routes if getattr(r, "path", None) == "/stats")
+    traffic_route = next(r for r in app.router.routes if getattr(r, "path", None) == "/traffic")
 
     async def run() -> None:
         body1 = await stats_route.endpoint(reset=False, top="bad")  # type: ignore[arg-type]
@@ -5335,13 +5216,9 @@ def test_query_log_fastapi_defensive_parsing_by_direct_calls() -> None:
     cfg = {"webserver": {"enabled": True}}
     app = create_app(stats=collector, config=cfg, log_buffer=RingBuffer())
 
-    ql_route = next(
-        r for r in app.router.routes if getattr(r, "path", None) == "/api/v1/query_log"
-    )
+    ql_route = next(r for r in app.router.routes if getattr(r, "path", None) == "/api/v1/query_log")
     agg_route = next(
-        r
-        for r in app.router.routes
-        if getattr(r, "path", None) == "/api/v1/query_log/aggregate"
+        r for r in app.router.routes if getattr(r, "path", None) == "/api/v1/query_log/aggregate"
     )
 
     async def run() -> None:

@@ -1,3 +1,4 @@
+import time
 import types
 
 import pytest
@@ -100,7 +101,7 @@ def test_get_system_info_expires_cache_after_ttl(
         return t["now"]
 
     monkeypatch.setattr(web_core, "_read_proc_meminfo", fake_read_proc_meminfo)
-    monkeypatch.setattr(webserver.time, "time", fake_time)
+    monkeypatch.setattr(time, "time", fake_time)
     monkeypatch.setattr(web_core, "_SYSTEM_INFO_CACHE_TTL_SECONDS", 1.0)
 
     # First call populates cache
@@ -200,9 +201,7 @@ def test_system_info_basic_detail_skips_heavy_psutil(
     monkeypatch.setattr(web_core, "psutil", fake_psutil, raising=True)
 
     cfg = {"server": {"http": {"enabled": True, "system_metrics_detail": "basic"}}}
-    create_app(
-        stats=StatsCollector(track_uniques=False), config=cfg, log_buffer=RingBuffer()
-    )
+    create_app(stats=StatsCollector(track_uniques=False), config=cfg, log_buffer=RingBuffer())
 
     info = webserver.get_system_info()
 

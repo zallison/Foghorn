@@ -1,9 +1,11 @@
+import time
 import types
 
 import pytest
 from fastapi.testclient import TestClient
 
 import foghorn.servers.webserver as web_mod
+from foghorn.servers.udp_server import DNSUDPHandler
 from foghorn.servers.webserver import RingBuffer, RuntimeState, create_app
 
 
@@ -79,9 +81,7 @@ def test_get_package_build_info_pep610_commit_id_path(
     # Patch the module that _get_package_build_info actually imports from.
     import foghorn.servers.webserver.meta_helpers as meta_helpers
 
-    monkeypatch.setattr(
-        meta_helpers.importlib_metadata, "distribution", lambda _n: DummyDist()
-    )
+    monkeypatch.setattr(meta_helpers.importlib_metadata, "distribution", lambda _n: DummyDist())
 
     info = web_mod._get_package_build_info()
     assert info["git_sha"] == "pep610-sha"
@@ -241,7 +241,11 @@ def test_parse_utc_datetime_empty_and_non_iso_and_tzaware(
         web_mod._parse_utc_datetime("")
 
     # Force the fallback strptime path by making fromisoformat raise.
-    real_datetime = web_mod.datetime
+    # The seam is config_helpers' module-level datetime binding, which
+    # _parse_utc_datetime resolves through its own module globals.
+    from foghorn.servers.webserver import config_helpers as config_helpers_mod
+
+    real_datetime = config_helpers_mod.datetime
 
     class ShimDateTime:
         @staticmethod
@@ -252,10 +256,10 @@ def test_parse_utc_datetime_empty_and_non_iso_and_tzaware(
         def strptime(s: str, fmt: str):  # noqa: ANN001
             return real_datetime.strptime(s, fmt)
 
-    monkeypatch.setattr(web_mod, "datetime", ShimDateTime)
+    monkeypatch.setattr(config_helpers_mod, "datetime", ShimDateTime)
     dt1 = web_mod._parse_utc_datetime("2025-12-10 01:02:03")
     assert dt1.tzinfo is not None
-    monkeypatch.setattr(web_mod, "datetime", real_datetime)
+    monkeypatch.setattr(config_helpers_mod, "datetime", real_datetime)
 
     dt2 = web_mod._parse_utc_datetime("2025-12-10T01:02:03+01:00")
     assert dt2.tzinfo is not None
@@ -302,7 +306,7 @@ def test_collect_rate_limit_stats_cache_hit_and_missing_db_path(tmp_path) -> Non
     # Cache-hit path.
     with web_mod._RATE_LIMIT_CACHE_LOCK:
         web_mod._last_rate_limit_snapshot = {"databases": [{"db_path": "x"}]}
-        web_mod._last_rate_limit_snapshot_ts = web_mod.time.time()
+        web_mod._last_rate_limit_snapshot_ts = time.time()
 
     cached = web_mod._collect_rate_limit_stats({"plugins": []})
     assert cached["databases"][0]["db_path"] == "x"
@@ -375,20 +379,16 @@ def test_upstream_status_more_defensive_branches(
     app = create_app(stats=None, config=cfg, log_buffer=RingBuffer())
 
     # Use a truthy negative value so the "or 1" doesn't short-circuit to 1.
+    monkeypatch.setattr(DNSUDPHandler, "upstream_max_concurrent", -1, raising=False)
     monkeypatch.setattr(
-        web_mod.DNSUDPHandler, "upstream_max_concurrent", -1, raising=False
-    )
-    monkeypatch.setattr(
-        web_mod.DNSUDPHandler,
+        DNSUDPHandler,
         "upstream_health",
         {"health-only": {"fail_count": "bad", "down_until": "bad"}},
         raising=False,
     )
 
     route = next(
-        r
-        for r in app.router.routes
-        if getattr(r, "path", None) == "/api/v1/upstream_status"
+        r for r in app.router.routes if getattr(r, "path", None) == "/api/v1/upstream_status"
     )
 
     async def run() -> None:
