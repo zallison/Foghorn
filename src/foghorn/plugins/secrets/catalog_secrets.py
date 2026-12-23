@@ -47,7 +47,7 @@ from .base import (
     SecretsStore,
     entry_keys_for_log,
     nonsecret_entry_meta,
-    normalize_secret_type,
+    resolve_secret_type,
     secret_aliases,
 )
 
@@ -243,9 +243,7 @@ def _read_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def _resolve_path(
-    raw: object, *, base: Path | None, kind: str = "catalog secrets path"
-) -> Path:
+def _resolve_path(raw: object, *, base: Path | None, kind: str = "catalog secrets path") -> Path:
     """Brief: Resolve a required path relative to base, with data_root checks.
 
     Inputs:
@@ -297,8 +295,7 @@ def _normalize_format(raw: object, *, source: str) -> str:
         fmt = "yaml"
     if fmt not in _FORMATS:
         raise ValueError(
-            f"{source}: unsupported format {raw!r} "
-            f"(expected one of: {', '.join(_FORMATS)})"
+            f"{source}: unsupported format {raw!r} " f"(expected one of: {', '.join(_FORMATS)})"
         )
     return fmt
 
@@ -349,9 +346,7 @@ def _parse_yaml_document(text: str, *, source: str) -> Any:
     try:
         import yaml
     except ImportError as exc:  # pragma: no cover - pyyaml is a hard dependency
-        raise ValueError(
-            f"{source}: YAML support requires the 'pyyaml' package"
-        ) from exc
+        raise ValueError(f"{source}: YAML support requires the 'pyyaml' package") from exc
     try:
         return yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -419,18 +414,14 @@ def _parse_document(text: str, fmt: str, *, source: str) -> tuple[str, Any]:
         if isinstance(doc, (dict, list)) or doc is None:
             return "yaml", doc
         if last_exc is None:
-            last_exc = ValueError(
-                f"{source}: YAML parsed to a scalar; expected mapping or array"
-            )
+            last_exc = ValueError(f"{source}: YAML parsed to a scalar; expected mapping or array")
     raise ValueError(
         f"{source}: unable to parse as JSON, JSONL, JSONC, or YAML "
         f"(first error: {first_exc}; later error: {last_exc})"
     )
 
 
-def _entries_from_document(
-    doc: Any, *, source: str
-) -> list[tuple[str | None, dict[str, Any]]]:
+def _entries_from_document(doc: Any, *, source: str) -> list[tuple[str | None, dict[str, Any]]]:
     """Brief: Normalize a parsed catalog document to (id_override, entry) pairs.
 
     Inputs:
@@ -465,9 +456,7 @@ def _entries_from_document(
         out = []
         for label, value in doc.items():
             if not isinstance(value, dict):
-                raise ValueError(
-                    f"{source}: mapping value for {label!r} is not a mapping/object"
-                )
+                raise ValueError(f"{source}: mapping value for {label!r} is not a mapping/object")
             out.append((str(label), value))
         return out
 
@@ -495,19 +484,14 @@ def _specs_from_files_config(raw: object, *, base: Path | None) -> list[_FileSpe
         for label, value in raw.items():
             label_s: str | None = str(label).strip()
             if not label_s:
-                raise ValueError(
-                    "catalog secrets config.files mapping has an empty label"
-                )
+                raise ValueError("catalog secrets config.files mapping has an empty label")
             paths = value if isinstance(value, list) else [value]
             for item in paths:
                 if not isinstance(item, str) or not item.strip():
                     raise ValueError(
-                        f"catalog secrets config.files[{label_s!r}] must map to "
-                        "path string(s)"
+                        f"catalog secrets config.files[{label_s!r}] must map to " "path string(s)"
                     )
-                specs.append(
-                    _FileSpec(path=_resolve_path(item, base=base), label=label_s)
-                )
+                specs.append(_FileSpec(path=_resolve_path(item, base=base), label=label_s))
         return specs
 
     if isinstance(raw, list):
@@ -524,9 +508,7 @@ def _specs_from_files_config(raw: object, *, base: Path | None) -> list[_FileSpe
             if path_raw is None:
                 path_raw = item.get("file")
             if path_raw is None or not str(path_raw).strip():
-                raise ValueError(
-                    f"catalog secrets config.files[{idx}] requires path (or file)"
-                )
+                raise ValueError(f"catalog secrets config.files[{idx}] requires path (or file)")
             label = item.get("id")
             if label is None:
                 label = item.get("name")
@@ -585,9 +567,7 @@ def _build_file_specs(config: dict[str, Any], *, base: Path | None) -> list[_Fil
                 " (note: in-config 'entries' catalogs belong to module "
                 "'file'/'inline'; this backend reads files from disk)"
             )
-        raise ValueError(
-            f"catalog secrets backend requires config.files or config.dir{hint}"
-        )
+        raise ValueError(f"catalog secrets backend requires config.files or config.dir{hint}")
 
     # Deduplicate by resolved path, unioning labels.
     by_path: dict[Path, _FileSpec] = {}
@@ -673,13 +653,8 @@ class CatalogSecrets(SecretsStore):
 
         super().__init__(**config)
 
-        if (
-            config.get("keys_dir") is not None
-            and str(config.get("keys_dir") or "").strip()
-        ):
-            raise ValueError(
-                "catalog secrets backend does not support keys_dir; use module 'file'"
-            )
+        if config.get("keys_dir") is not None and str(config.get("keys_dir") or "").strip():
+            raise ValueError("catalog secrets backend does not support keys_dir; use module 'file'")
 
         root_raw = config.get("root", config.get("base_dir"))
         self._base = (
@@ -794,9 +769,7 @@ class CatalogSecrets(SecretsStore):
                 fmt,
             )
 
-    def _load_file(
-        self, spec: _FileSpec, *, fmt: str
-    ) -> list[tuple[str, SecretRecord]]:
+    def _load_file(self, spec: _FileSpec, *, fmt: str) -> list[tuple[str, SecretRecord]]:
         """Brief: Load one catalog file into ordered (id, record) pairs.
 
         Inputs:
@@ -819,9 +792,7 @@ class CatalogSecrets(SecretsStore):
 
         text = _read_text(spec.path)
         if not text.strip():
-            logger.warning(
-                "catalog secrets file %s is empty; no entries loaded", source
-            )
+            logger.warning("catalog secrets file %s is empty; no entries loaded", source)
             return []
 
         resolved_fmt, doc = _parse_document(text, fmt, source=source)
@@ -871,12 +842,13 @@ class CatalogSecrets(SecretsStore):
           - SecretRecord, or None when the entry lacks id/type (warned).
 
         Raises:
-          - ValueError when required material is missing/unreadable or the
-            entry carries fields this backend rejects.
+          - ValueError when the legacy ``kind`` key appears without
+            ``type``, when required material is missing/unreadable, or when
+            the entry carries fields this backend rejects.
 
         Notes:
-          - The legacy ``kind`` key is accepted as an alias for ``type``;
-            when both appear ``type`` wins.
+          - The legacy ``kind`` alias is removed; when both keys appear
+            ``type`` wins and a stale ``kind`` is ignored.
         """
 
         entry_id = str(entry.get("id") or "").strip()
@@ -885,8 +857,7 @@ class CatalogSecrets(SecretsStore):
             if key_s:
                 if entry_id and entry_id != key_s:
                     logger.warning(
-                        "%s: entry id %r conflicts with mapping key %r; "
-                        "using the mapping key",
+                        "%s: entry id %r conflicts with mapping key %r; " "using the mapping key",
                         source,
                         entry_id,
                         key_s,
@@ -897,14 +868,7 @@ class CatalogSecrets(SecretsStore):
         else:
             sid = entry_id or str(entry.get("name") or "").strip()
 
-        secret_type = normalize_secret_type(entry.get("type"))
-        if not secret_type and "kind" in entry:
-            secret_type = normalize_secret_type(entry.get("kind"))
-            if secret_type:
-                logger.warning(
-                    "secrets entry %r uses deprecated 'kind'; rename it to 'type'",
-                    sid or "<unknown>",
-                )
+        secret_type = resolve_secret_type(entry, entry_id=sid)
         if not sid or not secret_type:
             logger.warning(
                 "Ignoring catalog secrets entry missing id/type (keys=%s)",
@@ -937,9 +901,7 @@ class CatalogSecrets(SecretsStore):
 
         return rec
 
-    def _ingest_token(
-        self, entry: dict[str, Any], rec: SecretRecord, *, sid: str
-    ) -> None:
+    def _ingest_token(self, entry: dict[str, Any], rec: SecretRecord, *, sid: str) -> None:
         """Brief: Fill token material from inline fields or path fields.
 
         Inputs:
@@ -973,14 +935,11 @@ class CatalogSecrets(SecretsStore):
             )
             if not path.is_file():
                 raise ValueError(
-                    f"catalog secrets entry {sid!r} type=token requires readable "
-                    f"{field}"
+                    f"catalog secrets entry {sid!r} type=token requires readable " f"{field}"
                 )
             token = _read_text(path).strip()
             if not token:
-                raise ValueError(
-                    f"catalog secrets entry {sid!r} type=token {field} is empty"
-                )
+                raise ValueError(f"catalog secrets entry {sid!r} type=token {field} is empty")
             rec.token = token
             return
         raise ValueError(
@@ -988,9 +947,7 @@ class CatalogSecrets(SecretsStore):
             "secret, or a readable value_file/token_file/secret_file"
         )
 
-    def _ingest_credentials(
-        self, entry: dict[str, Any], rec: SecretRecord, *, sid: str
-    ) -> None:
+    def _ingest_credentials(self, entry: dict[str, Any], rec: SecretRecord, *, sid: str) -> None:
         """Brief: Fill username/password from inline fields or path fields.
 
         Inputs:
@@ -1058,9 +1015,7 @@ class CatalogSecrets(SecretsStore):
         rec.username = user_s
         rec.password = pass_s
 
-    def _ingest_tsig(
-        self, entry: dict[str, Any], rec: SecretRecord, *, sid: str
-    ) -> None:
+    def _ingest_tsig(self, entry: dict[str, Any], rec: SecretRecord, *, sid: str) -> None:
         """Brief: Fill TSIG material, defaults, and allow/block extras.
 
         Inputs:
@@ -1081,36 +1036,29 @@ class CatalogSecrets(SecretsStore):
             secret = str(entry.get("secret")).strip()
             if not secret:
                 raise ValueError(
-                    f"catalog secrets entry {sid!r} type=tsig secret must be a "
-                    "non-empty string"
+                    f"catalog secrets entry {sid!r} type=tsig secret must be a " "non-empty string"
                 )
             rec.secret = secret
         else:
             raw = entry.get("secret_file")
             if raw is None or not str(raw).strip():
                 raise ValueError(
-                    f"catalog secrets entry {sid!r} type=tsig requires secret "
-                    "(or secret_file)"
+                    f"catalog secrets entry {sid!r} type=tsig requires secret " "(or secret_file)"
                 )
             path = _resolve_path(
                 raw, base=self._base, kind=f"catalog secrets entry {sid!r} secret_file"
             )
             if not path.is_file():
                 raise ValueError(
-                    f"catalog secrets entry {sid!r} type=tsig requires readable "
-                    "secret_file"
+                    f"catalog secrets entry {sid!r} type=tsig requires readable " "secret_file"
                 )
             secret = _read_text(path).strip()
             if not secret:
-                raise ValueError(
-                    f"catalog secrets entry {sid!r} type=tsig secret_file is empty"
-                )
+                raise ValueError(f"catalog secrets entry {sid!r} type=tsig secret_file is empty")
             rec.secret = secret
         rec.extra = {k: entry[k] for k in _TSIG_EXTRA_KEYS if k in entry}
 
-    def _ingest_tls(
-        self, entry: dict[str, Any], rec: SecretRecord, *, sid: str
-    ) -> None:
+    def _ingest_tls(self, entry: dict[str, Any], rec: SecretRecord, *, sid: str) -> None:
         """Brief: Fill TLS PEMs from values/top-level fields or path fields.
 
         Inputs:
@@ -1126,9 +1074,7 @@ class CatalogSecrets(SecretsStore):
             bare cert/key/ca fields, or when no PEM material resolves.
         """
 
-        bare = sorted(
-            k for k in ("cert", "key", "ca") if k in entry and entry.get(k) is not None
-        )
+        bare = sorted(k for k in ("cert", "key", "ca") if k in entry and entry.get(k) is not None)
         if bare:
             raise ValueError(
                 f"catalog secrets entry {sid!r} type=tls has bare {bare} fields; "
@@ -1140,14 +1086,12 @@ class CatalogSecrets(SecretsStore):
         if values is not None:
             if not isinstance(values, dict):
                 raise ValueError(
-                    f"catalog secrets entry {sid!r} type=tls 'values' must be a "
-                    "JSON object"
+                    f"catalog secrets entry {sid!r} type=tls 'values' must be a " "JSON object"
                 )
             unknown = sorted(k for k in values if k not in _TLS_VALUE_KEYS)
             if unknown:
                 logger.warning(
-                    "catalog secrets entry %r type=tls: ignoring unknown values "
-                    "keys %s",
+                    "catalog secrets entry %r type=tls: ignoring unknown values " "keys %s",
                     sid,
                     unknown,
                 )
@@ -1157,8 +1101,7 @@ class CatalogSecrets(SecretsStore):
                     continue
                 if not isinstance(raw, str):
                     raise ValueError(
-                        f"catalog secrets entry {sid!r} type=tls values.{field} "
-                        "must be a string"
+                        f"catalog secrets entry {sid!r} type=tls values.{field} " "must be a string"
                     )
                 if raw.strip():
                     setattr(rec, attr, raw.encode("utf-8"))
@@ -1169,9 +1112,7 @@ class CatalogSecrets(SecretsStore):
             if raw is None:
                 continue
             if not isinstance(raw, (str, bytes, bytearray)):
-                raise ValueError(
-                    f"catalog secrets entry {sid!r} type=tls {field} must be a string"
-                )
+                raise ValueError(f"catalog secrets entry {sid!r} type=tls {field} must be a string")
             text = raw if isinstance(raw, str) else bytes(raw).decode("utf-8")
             if text.strip():
                 setattr(rec, field, text.encode("utf-8"))
@@ -1191,8 +1132,7 @@ class CatalogSecrets(SecretsStore):
             )
             if not path.is_file():
                 raise ValueError(
-                    f"catalog secrets entry {sid!r} type=tls requires readable "
-                    f"{path_field}"
+                    f"catalog secrets entry {sid!r} type=tls requires readable " f"{path_field}"
                 )
             setattr(rec, pem_attr, _read_bytes(path))
             setattr(rec, path_attr, str(path))
@@ -1203,9 +1143,7 @@ class CatalogSecrets(SecretsStore):
                 "cert_file (and key/ca equivalents)"
             )
 
-    def _ingest_dnssec(
-        self, entry: dict[str, Any], rec: SecretRecord, *, sid: str
-    ) -> None:
+    def _ingest_dnssec(self, entry: dict[str, Any], rec: SecretRecord, *, sid: str) -> None:
         """Brief: Fill DNSSEC zone/key metadata and private key PEM.
 
         Inputs:
@@ -1229,9 +1167,7 @@ class CatalogSecrets(SecretsStore):
         raw = entry.get("private_key_pem")
         if raw is not None and str(raw).strip():
             rec.private_key_pem = (
-                bytes(raw)
-                if isinstance(raw, (bytes, bytearray))
-                else str(raw).encode("utf-8")
+                bytes(raw) if isinstance(raw, (bytes, bytearray)) else str(raw).encode("utf-8")
             )
             return
         path_raw = entry.get("key_file")

@@ -66,10 +66,10 @@ SECRET_TYPE_ALIASES: dict[str, str] = {
 
 
 def normalize_secret_type(raw: object) -> str:
-    """Brief: Normalize a catalog type/kind string to a canonical type.
+    """Brief: Normalize a catalog type string to a canonical type.
 
     Inputs:
-      - raw: Entry type or kind value.
+      - raw: Entry type value.
 
     Outputs:
       - Lowercased canonical type (aliases mapped); empty when unset.
@@ -79,6 +79,32 @@ def normalize_secret_type(raw: object) -> str:
     if not text:
         return ""
     return SECRET_TYPE_ALIASES.get(text, text)
+
+
+def resolve_secret_type(entry: dict[str, Any], *, entry_id: str = "") -> str:
+    """Brief: Canonical secret type from an entry's ``type`` key.
+
+    Inputs:
+      - entry: Catalog entry mapping.
+      - entry_id: Entry id used to name the entry in errors (may be empty).
+
+    Outputs:
+      - Lowercased canonical type (aliases mapped); empty when unset.
+
+    Raises:
+      - ValueError: When ``kind`` appears without ``type``; the legacy
+        ``kind`` alias is removed and must be renamed.
+
+    Notes:
+      - When both keys appear ``type`` wins; a stale ``kind`` is ignored.
+    """
+
+    secret_type = normalize_secret_type(entry.get("type"))
+    if not secret_type and "kind" in entry:
+        raise ValueError(
+            f"secrets entry {entry_id or '<unknown>'!r} uses legacy 'kind'; " "rename it to 'type'"
+        )
+    return secret_type
 
 
 def entry_keys_for_log(entry: dict[str, Any]) -> list[str]:
@@ -257,9 +283,7 @@ class SecretsStore:
           - bool: True when probe succeeds (file paths ok / DB reachable).
         """
 
-        raise NotImplementedError(
-            "SecretsStore.validate_connection() must be implemented"
-        )
+        raise NotImplementedError("SecretsStore.validate_connection() must be implemented")
 
     def get(self, secret_id: str) -> SecretRecord | None:
         """Brief: Fetch one secret by id within this backend.

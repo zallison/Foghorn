@@ -23,7 +23,7 @@ from .base import (
     entry_keys_for_log,
     list_catalog_records,
     nonsecret_entry_meta,
-    normalize_secret_type,
+    resolve_secret_type,
     secret_aliases,
 )
 
@@ -109,13 +109,8 @@ class InlineSecrets(SecretsStore):
         """
 
         super().__init__(**config)
-        if (
-            config.get("keys_dir") is not None
-            and str(config.get("keys_dir") or "").strip()
-        ):
-            raise ValueError(
-                "inline secrets backend does not support keys_dir; use module 'file'"
-            )
+        if config.get("keys_dir") is not None and str(config.get("keys_dir") or "").strip():
+            raise ValueError("inline secrets backend does not support keys_dir; use module 'file'")
         self._records: dict[str, SecretRecord] = {}
         self._writable = bool(config.get("writable", True))
 
@@ -135,23 +130,17 @@ class InlineSecrets(SecretsStore):
           - None; stores into self._records.
 
         Raises:
-          - ValueError when file path fields are present or required inline
-            material is missing.
+          - ValueError when the legacy ``kind`` key appears without
+            ``type``, when file path fields are present, or when required
+            inline material is missing.
 
         Notes:
-          - The legacy ``kind`` key is still accepted as an alias for
-            ``type``; when both appear ``type`` wins.
+          - The legacy ``kind`` alias is removed; when both keys appear
+            ``type`` wins and a stale ``kind`` is ignored.
         """
 
         sid = str(entry.get("id") or entry.get("name") or "").strip()
-        secret_type = normalize_secret_type(entry.get("type"))
-        if not secret_type and "kind" in entry:
-            secret_type = normalize_secret_type(entry.get("kind"))
-            if secret_type:
-                logger.warning(
-                    "secrets entry %r uses deprecated 'kind'; rename it to 'type'",
-                    sid or entry.get("id") or entry.get("name"),
-                )
+        secret_type = resolve_secret_type(entry, entry_id=sid)
         if not sid or not secret_type:
             logger.warning(
                 "Ignoring secrets entry missing id/type (keys=%s)",
@@ -179,14 +168,10 @@ class InlineSecrets(SecretsStore):
             rec.name = str(entry.get("name") or sid).strip() or None
             rec.algorithm = str(entry.get("algorithm") or "hmac-sha256").strip()
             if entry.get("secret") is None:
-                raise ValueError(
-                    f"inline secrets entry {sid!r} type=tsig requires secret"
-                )
+                raise ValueError(f"inline secrets entry {sid!r} type=tsig requires secret")
             secret_s = str(entry.get("secret")).strip()
             if not secret_s:
-                raise ValueError(
-                    f"inline secrets entry {sid!r} type=tsig secret must be non-empty"
-                )
+                raise ValueError(f"inline secrets entry {sid!r} type=tsig secret must be non-empty")
             rec.secret = secret_s
             extra: dict[str, Any] = {}
             for k in _TSIG_EXTRA_KEYS:
@@ -201,8 +186,7 @@ class InlineSecrets(SecretsStore):
             )
             if token_field is None:
                 raise ValueError(
-                    f"inline secrets entry {sid!r} type=token requires "
-                    "token, value, or secret"
+                    f"inline secrets entry {sid!r} type=token requires " "token, value, or secret"
                 )
             token_s = str(entry.get(token_field)).strip()
             if not token_s:
@@ -245,9 +229,7 @@ class InlineSecrets(SecretsStore):
                     f"inline secrets entry {sid!r} type=dnssec requires private_key_pem"
                 )
             rec.private_key_pem = (
-                bytes(raw)
-                if isinstance(raw, (bytes, bytearray))
-                else str(raw).encode("utf-8")
+                bytes(raw) if isinstance(raw, (bytes, bytearray)) else str(raw).encode("utf-8")
             )
 
         elif secret_type == "gnupg":

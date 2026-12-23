@@ -29,7 +29,7 @@ from .base import (
     entry_keys_for_log,
     list_catalog_records,
     nonsecret_entry_meta,
-    normalize_secret_type,
+    resolve_secret_type,
     secret_aliases,
 )
 
@@ -87,9 +87,7 @@ def _reject_inline_fields(entry: dict[str, Any], *, sid: str) -> None:
       - ValueError when any inline value field is present.
     """
 
-    bad = sorted(
-        k for k in _INLINE_FIELD_KEYS if k in entry and entry.get(k) is not None
-    )
+    bad = sorted(k for k in _INLINE_FIELD_KEYS if k in entry and entry.get(k) is not None)
     if bad:
         raise ValueError(
             f"file secrets entry {sid!r} has inline fields {bad}; "
@@ -194,9 +192,7 @@ def _write_private_key(path: Path, pem: bytes) -> None:
         permissions; a failed chmod raises instead of warning.
     """
 
-    fd, tmp_s = tempfile.mkstemp(
-        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
-    )
+    fd, tmp_s = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(pem)
@@ -211,9 +207,7 @@ def _write_private_key(path: Path, pem: bytes) -> None:
     try:
         path.chmod(0o600)
     except OSError as exc:
-        raise OSError(
-            f"failed to chmod DNSSEC key file {path} to 0o600: {exc}"
-        ) from exc
+        raise OSError(f"failed to chmod DNSSEC key file {path} to 0o600: {exc}") from exc
 
 
 @secret_aliases("file", "files", "filesystem", "local")
@@ -261,9 +255,7 @@ class FileSecrets(SecretsStore):
         if self._keys_dir is not None:
             zones = config.get("zones")
             zone_list = (
-                [str(z) for z in zones if str(z).strip()]
-                if isinstance(zones, list)
-                else None
+                [str(z) for z in zones if str(z).strip()] if isinstance(zones, list) else None
             )
             self._index_keys_dir(self._keys_dir, zones=zone_list)
 
@@ -277,23 +269,17 @@ class FileSecrets(SecretsStore):
           - None; stores into self._records.
 
         Raises:
-          - ValueError when inline value fields are present or required
+          - ValueError when the legacy ``kind`` key appears without
+            ``type``, when inline value fields are present, or when required
             path material is missing/unreadable.
 
         Notes:
-          - The legacy ``kind`` key is still accepted as an alias for
-            ``type``; when both appear ``type`` wins.
+          - The legacy ``kind`` alias is removed; when both keys appear
+            ``type`` wins and a stale ``kind`` is ignored.
         """
 
         sid = str(entry.get("id") or entry.get("name") or "").strip()
-        secret_type = normalize_secret_type(entry.get("type"))
-        if not secret_type and "kind" in entry:
-            secret_type = normalize_secret_type(entry.get("kind"))
-            if secret_type:
-                logger.warning(
-                    "secrets entry %r uses deprecated 'kind'; rename it to 'type'",
-                    sid or entry.get("id") or entry.get("name"),
-                )
+        secret_type = resolve_secret_type(entry, entry_id=sid)
         if not sid or not secret_type:
             logger.warning(
                 "Ignoring secrets entry missing id/type (keys=%s)",
@@ -364,11 +350,7 @@ class FileSecrets(SecretsStore):
 
         elif secret_type == "token":
             field_key = next(
-                (
-                    k
-                    for k in ("value_file", "token_file", "secret_file")
-                    if entry.get(k)
-                ),
+                (k for k in ("value_file", "token_file", "secret_file") if entry.get(k)),
                 None,
             )
             raw_path = entry.get(field_key) if field_key else None
@@ -450,6 +432,15 @@ class FileSecrets(SecretsStore):
 
         Outputs:
           - None; populates self._records for discovered keys.
+
+        Notes:
+          - Legacy `K<apex>.{ksk,zsk}.key` files are not indexed: scan mode
+            warns and skips them; explicit zone lists raise (fail closed).
+            ``scripts/migrate_dnssec_key_files.py`` renames them in place.
+
+        Raises:
+          - ValueError when an explicitly configured zone has only a legacy
+            key file, naming the file and the expected domainkey_ name.
         """
 
         from foghorn.utils import dns_names
@@ -465,9 +456,15 @@ class FileSecrets(SecretsStore):
                 zone_n = dns_names.normalize_name(zone)
                 sanitized = _sanitize_zone_name(zone_n)
                 for key_type in ("ksk", "zsk"):
-                    primary = keys_dir / f"domainkey_{sanitized}.{key_type}.key"
+                    path = keys_dir / f"domainkey_{sanitized}.{key_type}.key"
                     legacy = keys_dir / f"K{sanitized}.{key_type}.key"
-                    path = primary if primary.is_file() else legacy
+                    if not path.is_file() and legacy.is_file():
+                        raise ValueError(
+                            f"Legacy DNSSEC key file {legacy} found for explicitly "
+                            f"configured zone {zone_n!r} ({key_type}); rename it to "
+                            f"{path.name} or run scripts/migrate_dnssec_key_files.py "
+                            "on the keys directory"
+                        )
                     if path.is_file():
                         discovered.append((zone_n, key_type, path))
         else:
@@ -486,7 +483,14 @@ class FileSecrets(SecretsStore):
                 if base.startswith("domainkey_"):
                     apex = base[len("domainkey_") :].replace("_", ".")
                 elif base.startswith("K"):
-                    apex = base[1:].replace("_", ".")
+                    logger.warning(
+                        "Skipping legacy DNSSEC key file %s; rename it to "
+                        "domainkey_<apex>.%s.key or run "
+                        "scripts/migrate_dnssec_key_files.py",
+                        path.name,
+                        key_type,
+                    )
+                    continue
                 else:
                     continue
                 zone_n = dns_names.normalize_name(apex)
@@ -648,8 +652,6 @@ class FileSecrets(SecretsStore):
         if self._keys_dir is not None:
             zones = cfg.get("zones")
             zone_list = (
-                [str(z) for z in zones if str(z).strip()]
-                if isinstance(zones, list)
-                else None
+                [str(z) for z in zones if str(z).strip()] if isinstance(zones, list) else None
             )
             self._index_keys_dir(self._keys_dir, zones=zone_list)

@@ -134,9 +134,7 @@ def test_file_tsig_secret_file_empty_or_whitespace_raises(tmp_path):
     ws = _write(tmp_path / "ws", b"   \n\t  ")
     for secret_path in (empty, ws):
         with pytest.raises(ValueError, match=r"entry 'ts' type=tsig secret_file"):
-            FileSecrets(
-                entries=[{"id": "ts", "type": "tsig", "secret_file": str(secret_path)}]
-            )
+            FileSecrets(entries=[{"id": "ts", "type": "tsig", "secret_file": str(secret_path)}])
 
 
 def test_file_token_alias_fields_empty_content_raise(tmp_path):
@@ -190,3 +188,24 @@ def test_file_tsig_and_token_non_empty_content_accepted(tmp_path):
     )
     assert store.get("ts").secret == "tsig-secret"
     assert store.get("tk").token == "token-value"
+
+
+def test_file_legacy_kind_entry_rejected(tmp_path):
+    """Brief: kind-only entries raise; type wins over a stale kind key.
+
+    Inputs:
+      - A kind-only entry and a kind+type entry sharing a valid token file.
+
+    Outputs:
+      - kind-only construction raises ValueError naming the legacy key;
+        the kind+type entry loads with the type from the type key.
+    """
+
+    tok = _write(tmp_path / "tok", b"token-value\n")
+    with pytest.raises(ValueError, match="legacy 'kind'"):
+        FileSecrets(entries=[{"id": "a", "kind": "token", "value_file": str(tok)}])
+
+    store = FileSecrets(
+        entries=[{"id": "b", "kind": "gnupg", "type": "token", "value_file": str(tok)}]
+    )
+    assert store.get("b").type == "token"

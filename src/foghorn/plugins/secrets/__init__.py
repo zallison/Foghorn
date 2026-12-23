@@ -19,6 +19,7 @@ from .base import (
     entry_keys_for_log,
     nonsecret_entry_meta,
     normalize_secret_type,
+    resolve_secret_type,
     secret_aliases,
 )
 from .registry import discover_secrets_backends, get_secrets_backend_class
@@ -44,6 +45,7 @@ __all__ = [
     "load_secrets_router",
     "nonsecret_entry_meta",
     "normalize_secret_type",
+    "resolve_secret_type",
     "secret_aliases",
     "set_active_secrets_router",
 ]

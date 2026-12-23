@@ -61,10 +61,7 @@ def test_resolve_path_relative_to_base_and_expanduser(tmp_path, monkeypatch):
     assert _resolve_path("rel/cert.pem", base=base) == (base / "rel/cert.pem").resolve()
 
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert (
-        _resolve_path("~/sec/cert.pem", base=None)
-        == (tmp_path / "sec" / "cert.pem").resolve()
-    )
+    assert _resolve_path("~/sec/cert.pem", base=None) == (tmp_path / "sec" / "cert.pem").resolve()
 
 
 def test_sanitize_zone_name_strips_and_replaces():
@@ -259,9 +256,7 @@ def test_file_tls_missing_material_raises(tmp_path):
     ):
         FileSecrets(entries=[{"id": "t", "type": "tls"}])
 
-    with pytest.raises(
-        ValueError, match=r"cert_file file .* is missing or not readable"
-    ):
+    with pytest.raises(ValueError, match=r"cert_file file .* is missing or not readable"):
         FileSecrets(
             entries=[
                 {
@@ -273,9 +268,7 @@ def test_file_tls_missing_material_raises(tmp_path):
         )
 
     cert = _write(tmp_path / "c.pem", b"CERT")
-    with pytest.raises(
-        ValueError, match=r"key_file file .* is missing or not readable"
-    ):
+    with pytest.raises(ValueError, match=r"key_file file .* is missing or not readable"):
         FileSecrets(
             entries=[
                 {
@@ -288,14 +281,10 @@ def test_file_tls_missing_material_raises(tmp_path):
         )
 
     with pytest.raises(ValueError, match=r"cert file .* is missing or not readable"):
-        FileSecrets(
-            entries=[{"id": "t", "type": "tls", "cert": str(tmp_path / "nope")}]
-        )
+        FileSecrets(entries=[{"id": "t", "type": "tls", "cert": str(tmp_path / "nope")}])
 
     # A directory is not a readable file either.
-    with pytest.raises(
-        ValueError, match=r"cert_file file .* is missing or not readable"
-    ):
+    with pytest.raises(ValueError, match=r"cert_file file .* is missing or not readable"):
         FileSecrets(entries=[{"id": "t", "type": "tls", "cert_file": str(tmp_path)}])
 
 
@@ -525,42 +514,63 @@ def test_file_gnupg_meta_only_and_unknown_type(caplog):
 
 
 def test_file_keys_dir_explicit_zones_primary_wins(tmp_path):
-    """Brief: Explicit zones index primary keys first, legacy as fallback.
+    """Brief: Explicit zones index domainkey_ keys; legacy files are ignored.
 
     Inputs:
-      - keys_dir with primary+legacy KSK and legacy-only ZSK; zones list with
-        one zone plus blank entries.
+      - keys_dir with primary and legacy KSK; zones list with one zone plus
+        blank entries.
     Outputs:
-      - Primary KSK wins; legacy ZSK used; blank zones ignored.
+      - Primary KSK indexed; legacy KSK not indexed; blank zones ignored.
     """
 
     keys = tmp_path / "keys"
     _write(keys / "domainkey_example_com.ksk.key", b"PRIMARY-KSK")
     _write(keys / "Kexample_com.ksk.key", b"LEGACY-KSK")
-    _write(keys / "Kexample_com.zsk.key", b"LEGACY-ZSK")
 
     store = FileSecrets(keys_dir=str(keys), zones=["Example.COM.", "", "   "])
     ksk = store.get("example.com-ksk")
     assert ksk.private_key_pem == b"PRIMARY-KSK"
     assert ksk.zone == "example.com"
     assert ksk.key_type == "ksk"
-    assert store.get("example.com-zsk").private_key_pem == b"LEGACY-ZSK"
+    assert store.get("example.com-zsk") is None
 
-    # A non-list zones value falls back to scanning the directory.
+    # A non-list zones value falls back to scanning the directory; the
+    # legacy KSK file is skipped there too.
     scanned = FileSecrets(keys_dir=str(keys), zones="not-a-list")
-    assert {r.id for r in scanned.list()} == {"example.com-ksk", "example.com-zsk"}
+    assert {r.id for r in scanned.list()} == {"example.com-ksk"}
     absent = FileSecrets(keys_dir=str(keys), zones=["missing.org."])
     assert absent.list() == []
 
 
-def test_file_keys_dir_scan_skips_bad_names(tmp_path, caplog):
-    """Brief: Scan indexes domainkey_/K keys and skips everything else.
+def test_file_keys_dir_explicit_zone_legacy_only_raises(tmp_path):
+    """Brief: An explicitly configured zone with only a legacy key fails closed.
 
     Inputs:
-      - keys_dir with valid keys, lowercase-k/other-prefixed/wrong-suffix
-        files, and a directory named like a key (read failure).
+      - keys_dir containing only the legacy Kexample_com.zsk.key file; the
+        zone is named in the explicit zones list.
+
     Outputs:
-      - Only valid records indexed; read-failure warning logged.
+      - ValueError naming the legacy file and the migration script; nothing
+        is indexed.
+    """
+
+    keys = tmp_path / "keys"
+    _write(keys / "Kexample_com.zsk.key", b"LEGACY-ZSK")
+
+    with pytest.raises(ValueError, match="Legacy DNSSEC key file") as exc_info:
+        FileSecrets(keys_dir=str(keys), zones=["Example.COM."])
+    assert "migrate_dnssec_key_files" in str(exc_info.value)
+
+
+def test_file_keys_dir_scan_skips_bad_names(tmp_path, caplog):
+    """Brief: Scan indexes domainkey_ keys and skips legacy/other names.
+
+    Inputs:
+      - keys_dir with a valid key, a legacy K file, lowercase-k/other-prefixed/
+        wrong-suffix files, and a directory named like a key (read failure).
+    Outputs:
+      - Only the valid record indexed; legacy-skip and read-failure warnings
+        logged.
     """
 
     keys = tmp_path / "keys"
@@ -574,7 +584,8 @@ def test_file_keys_dir_scan_skips_bad_names(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.file"):
         store = FileSecrets(keys_dir=str(keys))
     assert "Failed reading DNSSEC key" in caplog.text
-    assert {r.id for r in store.list()} == {"scan.org-ksk", "legacy.org-zsk"}
+    assert "Skipping legacy DNSSEC key file" in caplog.text
+    assert {r.id for r in store.list()} == {"scan.org-ksk"}
 
 
 def test_file_keys_dir_duplicate_sid_entry_wins(tmp_path):
@@ -846,9 +857,7 @@ def test_file_missing_id_log_omits_secrets(caplog, tmp_path):
     """
 
     with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.file"):
-        store = FileSecrets(
-            entries=[{"id": "x", "secret_file": "/tmp/super-secret-token-value"}]
-        )
+        store = FileSecrets(entries=[{"id": "x", "secret_file": "/tmp/super-secret-token-value"}])
     assert store.list() == []
     assert "super-secret-token-value" not in caplog.text
     assert "keys=" in caplog.text
@@ -864,9 +873,7 @@ def test_file_unknown_type_meta_strips_secrets():
       - meta has keyserver only (identity/comment stripped).
     """
 
-    store = FileSecrets(
-        entries=[{"id": "m", "type": "mystery", "comment": "c", "keyserver": "ks"}]
-    )
+    store = FileSecrets(entries=[{"id": "m", "type": "mystery", "comment": "c", "keyserver": "ks"}])
     rec = store.get("m")
     assert rec is not None
     assert rec.meta.get("keyserver") == "ks"

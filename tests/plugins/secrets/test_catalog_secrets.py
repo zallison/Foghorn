@@ -292,9 +292,7 @@ def test_auto_detect_unknown_suffix(tmp_path: Path) -> None:
     """
 
     p1 = _write(tmp_path, "catalog.dat", '[{"id": "j", "type": "token", "value": "1"}]')
-    p2 = _write(
-        tmp_path, "catalog2.dat", '{"id": "l", "type": "token", "value": "2"}\n'
-    )
+    p2 = _write(tmp_path, "catalog2.dat", '{"id": "l", "type": "token", "value": "2"}\n')
     p3 = _write(
         tmp_path,
         "catalog3.dat",
@@ -344,9 +342,7 @@ def test_backend_wide_format_default(tmp_path: Path) -> None:
     assert store.get("b").token == "2"
 
 
-def test_suffix_mismatch_warns(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_suffix_mismatch_warns(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Brief: An explicit format contradicting the suffix warns but loads.
 
     Inputs:
@@ -361,14 +357,11 @@ def test_suffix_mismatch_warns(
         "catalog.json",
         '// comment\n[{"id": "x", "type": "token", "value": "v"}]\n',
     )
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
         store = CatalogSecrets(files=[{"path": str(path), "format": "jsonc"}])
     assert store.get("x").token == "v"
     assert any(
-        "looks like json but was parsed as jsonc" in rec.getMessage()
-        for rec in caplog.records
+        "looks like json but was parsed as jsonc" in rec.getMessage() for rec in caplog.records
     )
 
 
@@ -475,9 +468,7 @@ def test_tls_bare_cert_key_ca_rejected(tmp_path: Path) -> None:
         CatalogSecrets(files=[str(path)])
 
 
-def test_tls_values_shape_errors(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_tls_values_shape_errors(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Brief: values must be an object of strings; unknown keys warn.
 
     Inputs:
@@ -516,9 +507,7 @@ def test_tls_values_shape_errors(
             ]
         ),
     )
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
         store = CatalogSecrets(files=[str(odd)])
     assert store.get("t").cert_pem == b"C"
     assert any("unknown values keys" in rec.getMessage() for rec in caplog.records)
@@ -803,9 +792,7 @@ def test_gnupg_meta_only(tmp_path: Path) -> None:
     assert "comment" not in rec.meta
 
 
-def test_unknown_type_meta_only_warns(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_unknown_type_meta_only_warns(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Brief: Unknown secret types store meta and warn.
 
     Inputs:
@@ -820,9 +807,7 @@ def test_unknown_type_meta_only_warns(
         "secrets.json",
         json.dumps([{"id": "u", "type": "https", "host": "x"}]),
     )
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
         store = CatalogSecrets(files=[str(path)])
     rec = store.get("u")
     assert rec.type == "https"
@@ -830,35 +815,34 @@ def test_unknown_type_meta_only_warns(
     assert any("Unknown secrets type" in r.getMessage() for r in caplog.records)
 
 
-def test_legacy_kind_alias_warns(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Brief: Legacy kind is accepted with a warning; type wins when both.
+def test_legacy_kind_entry_rejected(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Brief: kind-only entries raise; type wins over a stale kind key.
 
     Inputs:
-      - Two entries: kind-only and kind+type conflicting.
+      - One file with a kind-only entry; one with kind+type conflicting.
 
     Outputs:
-      - Both load; warning for the deprecated kind; type precedence honored.
+      - kind-only construction raises ValueError naming the legacy key;
+        the kind+type entry loads as type with no rename warning.
     """
 
-    path = _write(
+    kind_only = _write(
         tmp_path,
-        "secrets.json",
-        json.dumps(
-            [
-                {"id": "a", "kind": "token", "token": "A"},
-                {"id": "b", "kind": "gnupg", "type": "token", "token": "B"},
-            ]
-        ),
+        "kind_only.json",
+        json.dumps([{"id": "a", "kind": "token", "token": "A"}]),
     )
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
-        store = CatalogSecrets(files=[str(path)])
-    assert store.get("a").type == "token"
+    with pytest.raises(ValueError, match="legacy 'kind'"):
+        CatalogSecrets(files=[str(kind_only)])
+
+    both = _write(
+        tmp_path,
+        "both.json",
+        json.dumps([{"id": "b", "kind": "gnupg", "type": "token", "token": "B"}]),
+    )
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
+        store = CatalogSecrets(files=[str(both)])
     assert store.get("b").type == "token"
-    assert any("deprecated 'kind'" in r.getMessage() for r in caplog.records)
+    assert not any("legacy 'kind'" in r.getMessage() for r in caplog.records)
 
 
 def test_entry_missing_id_or_type_warns_and_skips(
@@ -884,9 +868,7 @@ def test_entry_missing_id_or_type_warns_and_skips(
             ]
         ),
     )
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
         store = CatalogSecrets(files=[str(path)])
     assert [r.id for r in store.list()] == ["ok"]
     assert sum("missing id/type" in r.getMessage() for r in caplog.records) == 2
@@ -953,9 +935,7 @@ def test_mapping_key_beats_conflicting_entry_id(
         "secrets.json",
         json.dumps({"label-a": {"id": "other", "type": "token", "value": "v"}}),
     )
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
         store = CatalogSecrets(files=[str(path)])
     assert store.get("label-a") is not None
     assert store.get("other") is None
@@ -1081,9 +1061,7 @@ def test_empty_file_warns_and_loads_nothing(
     """
 
     path = _write(tmp_path, "secrets.json", "   \n\t\n")
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
         store = CatalogSecrets(files=[str(path)])
     assert store.list() == []
     assert any("is empty" in r.getMessage() for r in caplog.records)
@@ -1102,9 +1080,7 @@ def test_bom_prefixed_file_parses(tmp_path: Path) -> None:
 
     path = tmp_path / "secrets.json"
     path.write_bytes(
-        ("\ufeff" + json.dumps([{"id": "bom", "type": "token", "value": "v"}])).encode(
-            "utf-8"
-        )
+        ("\ufeff" + json.dumps([{"id": "bom", "type": "token", "value": "v"}])).encode("utf-8")
     )
     store = CatalogSecrets(files=[str(path)])
     assert store.get("bom").token == "v"
@@ -1144,9 +1120,7 @@ def test_malformed_jsonl_line_reports_lineno(tmp_path: Path) -> None:
         CatalogSecrets(files=[str(path)])
 
 
-def test_dir_discovered_bad_file_skipped(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_dir_discovered_bad_file_skipped(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Brief: Broken files found via dir warn and skip; good files load.
 
     Inputs:
@@ -1158,9 +1132,7 @@ def test_dir_discovered_bad_file_skipped(
 
     _write(tmp_path, "good.json", '[{"id": "g", "type": "token", "value": "v"}]')
     _write(tmp_path, "broken.json", "{oops")
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
         store = CatalogSecrets(dir=str(tmp_path))
     assert [r.id for r in store.list()] == ["g"]
     assert any("broken.json" in r.getMessage() for r in caplog.records)
@@ -1222,12 +1194,8 @@ def test_duplicate_ids_across_files_last_wins(
 
     _write(tmp_path, "a.json", '[{"id": "shared", "type": "token", "value": "from-a"}]')
     _write(tmp_path, "b.json", '[{"id": "shared", "type": "token", "value": "from-b"}]')
-    with caplog.at_level(
-        logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"
-    ):
-        store = CatalogSecrets(
-            files=[str(tmp_path / "a.json"), str(tmp_path / "b.json")]
-        )
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.catalog_secrets"):
+        store = CatalogSecrets(files=[str(tmp_path / "a.json"), str(tmp_path / "b.json")])
     assert store.get("shared").token == "from-b"
     assert store.get("a.json:shared").token == "from-a"
     assert store.get("b.json:shared").token == "from-b"
@@ -1556,20 +1524,14 @@ def test_router_integration_module_json(tmp_path: Path) -> None:
         json.dumps([{"id": "admin-token", "type": "token", "value": "foo"}]),
     )
     router = load_secrets_router(
-        {
-            "backends": [
-                {"id": "jsonb", "module": "json", "config": {"files": [str(path)]}}
-            ]
-        }
+        {"backends": [{"id": "jsonb", "module": "json", "config": {"files": [str(path)]}}]}
     )
     assert router is not None
     rec = router.resolve_ref({"id": "jsonb", "key": "admin-token"}, require=True)
     assert rec.token == "foo"
     assert rec.backend_id == "jsonb"
 
-    shorthand = load_secrets_router(
-        {"module": "json_files", "config": {"files": [str(path)]}}
-    )
+    shorthand = load_secrets_router({"module": "json_files", "config": {"files": [str(path)]}})
     assert shorthand is not None
     rec2 = shorthand.resolve_ref({"id": "json_files", "key": "admin-token"})
     assert rec2 is not None and rec2.token == "foo"

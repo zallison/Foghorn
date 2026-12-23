@@ -191,9 +191,10 @@ plugins:
         generate: maybe
 ```
 
-File backends understand the existing `domainkey_<apex>.{ksk,zsk}.key` layout
-(and legacy `K<apex>.{ksk,zsk}.key`). Indexed ids default to `<zone>-ksk` /
-`<zone>-zsk`.
+File backends understand the `domainkey_<apex>.{ksk,zsk}.key` layout. Legacy
+`K<apex>.{ksk,zsk}.key` files written by older releases are no longer indexed;
+run `scripts/migrate_dnssec_key_files.py` to rename them in place. Indexed ids
+default to `<zone>-ksk` / `<zone>-zsk`.
 
 `generate: yes|maybe` can persist new keys into writable backends.
 
