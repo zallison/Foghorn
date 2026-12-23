@@ -216,14 +216,6 @@ def _find_rate_limit_db_limit_settings_from_config(
             cfg.get("min_enforce_rps"),
             default=50.0,
         )
-        min_boot_rps = _coerce_nonnegative_float(
-            cfg.get("min_boot_rps"),
-            default=float(min_enforce_rps),
-        )
-        min_boost_rps = _coerce_nonnegative_float(
-            cfg.get("min_boost_rps"),
-            default=float(min_boot_rps),
-        )
         out[str(db_path)] = {
             "window_seconds": max(
                 1,
@@ -251,7 +243,7 @@ def _find_rate_limit_db_limit_settings_from_config(
             "min_enforce_rps": float(min_enforce_rps),
             "min_burst_threshold": _coerce_nonnegative_float(
                 cfg.get("min_burst_threshold"),
-                default=float(min_boost_rps),
+                default=float(min_enforce_rps),
             ),
             "max_enforce_rps": _coerce_nonnegative_float(
                 cfg.get("max_enforce_rps"),
@@ -321,17 +313,9 @@ def _compute_current_limit_rps(
         settings.get("min_enforce_rps"),
         default=50.0,
     )
-    min_boot_rps = _coerce_nonnegative_float(
-        settings.get("min_boot_rps"),
-        default=float(min_enforce_rps),
-    )
-    min_boost_rps = _coerce_nonnegative_float(
-        settings.get("min_boost_rps"),
-        default=float(min_boot_rps),
-    )
     min_burst_threshold = _coerce_nonnegative_float(
         settings.get("min_burst_threshold"),
-        default=float(min_boost_rps),
+        default=float(min_enforce_rps),
     )
     max_enforce_rps = _coerce_nonnegative_float(
         settings.get("max_enforce_rps"),

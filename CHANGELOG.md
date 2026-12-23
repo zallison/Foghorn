@@ -123,6 +123,7 @@ All notable changes to this project will be documented in this file.
 - etc_hosts and mdns resolve plugins call shared `hosts_common` DNS response builders instead of local duplicates.
 - DNSSEC validation tests reshaped around cached DNSKEY/DS and trust-anchor matching paths.
 - FileDownloader admin UI: `get_admin_ui_descriptor()` (kind `file_downloader`, order 90) makes the plugin appear in `GET /api/v1/plugins/ui` and admin plugin pages; enriched `get_http_snapshot()` adds a `lists` table (per-URL local file, size, mtime, status ok/stale/missing/failing) and `downloader` state (download path, URL/file counts, refresh interval, last run, HEAD-check policy).
+- Removed deprecated config aliases: `server.cache.modify` / `server.cache.decorated_overrides` (use `server.cache.func_caches`), server-level `enable_ede` / `forward_local` (use `server.features.*`), RateLimit `min_boot_rps` / `min_boost_rps` (use `min_burst_threshold`), and zone_records `axfr_zones[].masters` (use `upstreams`); old keys now fail validation loudly instead of mapping silently. The ignored `axfr_notify_all` key no longer logs a deprecation warning.
 
 ### Fixed
 - TSIG response re-sign failures that are expected to succeed now warn instead of failing silently.

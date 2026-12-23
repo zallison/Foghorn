@@ -175,19 +175,19 @@ def test_normalize_axfr_notify_targets_valid_and_invalid() -> None:
     assert out[1]["transport"] == "dot"
 
 
-def test_normalize_axfr_config_handles_legacy_and_poll_interval() -> None:
-    """Brief: normalize_axfr_config accepts legacy masters and poll intervals.
+def test_normalize_axfr_config_handles_upstreams_and_poll_interval() -> None:
+    """Brief: normalize_axfr_config normalizes upstreams and poll intervals.
 
     Inputs:
       - None.
 
     Outputs:
-      - Asserts legacy masters are used and poll interval <=0 is omitted.
+      - Asserts upstreams are kept and poll interval <=0 is omitted.
     """
     raw = [
         {
             "zone": "example.com.",
-            "masters": [{"host": "192.0.2.1"}],
+            "upstreams": [{"host": "192.0.2.1"}],
             "poll_interval_seconds": 0,
         }
     ]

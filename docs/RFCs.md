@@ -168,8 +168,7 @@ RFC 8914 Extended DNS Error options to certain synthetic responses (for example
 policy denies, rate limits, and upstream failures) while leaving RCODE semantics
 unchanged.
 
-- EDE is **enabled by default** (`server.features.enable_ede`; legacy alias
-  `server.enable_ede` is still accepted).
+- EDE is **enabled by default** (`server.features.enable_ede`).
 - Upstream-provided EDE options are forwarded opaquely.
 - RateLimit can attach EDE code 17 (“Rate-Limited”).
 - Query-log filtering and admin diagnostics can use `ede_code`.
@@ -293,7 +292,7 @@ ZoneRecords owns inbound DNS NOTIFY handling through plugin opcode dispatch:
 - Optional TSIG verification on signed NOTIFY before plugin dispatch.
 - Valid NOTIFY can schedule/coalesce AXFR refresh for matching `axfr_zones`, subject to `minimum_reload_time` and backoff.
 - Outbound NOTIFY uses the static `axfr_notify` target list only (TCP or DoT).
-  - Targets are not auto-learned from AXFR clients (`axfr_notify_all` is deprecated and ignored).
+  - Targets are not auto-learned from AXFR clients (the removed `axfr_notify_all` key is ignored).
   - Controls include private-target policy, target allowlist, min interval, and per-target rate limits.
   - Local listener endpoints are skipped to avoid self-loop NOTIFY storms.
 - DNS UPDATE commits can also emit NOTIFY according to `dns_update.replication` settings.

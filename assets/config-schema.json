@@ -4278,7 +4278,7 @@
         ],
         "config_schema": {
           "additionalProperties": true,
-          "description": "Brief: Typed configuration model for RateLimit.\n\nInputs:\n  - mode: 'per_client' (default), 'per_client_domain', or 'per_domain'\n    controlling how rate profiles are keyed.\n  - window_seconds: Measurement window size in seconds (>= 1).\n  - warmup_windows: Number of completed windows to observe before enforcing.\n  - alpha: EWMA smoothing factor when the new RPS is >= the learned average\n    (controls how quickly we ramp *up*).\n  - alpha_down: Optional EWMA factor when the new RPS is < the learned\n    average (controls how quickly we ramp *down*). Defaults to alpha when\n    omitted.\n  - burst_factor: Allowed multiplier over learned average RPS when enforcing.\n  - burst_windows: Number of consecutive burst windows allowed before the\n    burst factor is disabled (0 means unlimited).\n  - burst_reset_windows: Number of consecutive completed windows at or below\n    threshold required to reset burst state back to zero.\n  - min_enforce_rps: Minimum RPS threshold for enforcement.\n  - min_burst_threshold: Minimum burst-threshold floor used when deriving\n    avg_rps * burst_factor; defaults to min_boot_rps/min_boost_rps when\n    provided, otherwise defaults to min_enforce_rps.\n  - min_boot_rps: Deprecated alias for min_burst_threshold.\n  - min_boost_rps: Deprecated alias for min_burst_threshold.\n  - max_enforce_rps: Hard upper bound on allowed RPS per key (0 disables).\n  - global_max_rps: Optional hard upper bound on total RPS across all keys\n    (0 disables).\n  - db_path: Path to sqlite3 database storing learned profiles.\n\n  - max_profiles: Maximum number of rows permitted in rate_profiles (>= 1).\n  - active_window_max_keys: Maximum number of keys tracked in-memory for the\n    currently active request window (>= 1). This bounds request-path memory\n    overhead for admin snapshot visibility and rollover flush handling.\n  - profile_ttl_seconds: Best-effort TTL for profiles; rows older than this\n    are pruned during periodic maintenance (0 disables TTL pruning).\n  - prune_interval_seconds: Minimum seconds between prune passes (>= 0).\n\n  - assume_udp_when_listener_missing: When True, treat missing/unknown\n    listener values on insecure transports as UDP for spoofing mitigation.\n  - bucket_network_prefix_v4: IPv4 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - bucket_network_prefix_v6: IPv6 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - limit_recalc_windows: Number of completed windows between per-bucket\n    allowed-RPS recalculations. Default 10 windows.\n  - warmup_max_rps: Optional hard RPS cap enforced during warmup\n    (0 disables).\n  - bootstrap_rps: Optional baseline RPS used to seed profiles when\n    no historical samples exist. When omitted, defaults to global_max_rps\n    when explicitly set; otherwise defaults to 50. Set to 0 to disable\n    bootstrap seeding.\n\n  - deny_response: Policy for limited queries ('nxdomain', 'refused', 'servfail',\n    'noerror_empty'/'nodata', 'ip', or 'drop'). Defaults to 'nxdomain'.\n  - deny_response_ip4 / deny_response_ip6: Optional IPs used when deny_response=='ip'.\n  - ttl: Optional TTL used when synthesizing IP responses.\n  - stats_log_interval_seconds: Interval for periodic rate-limit summary logs\n    (0 disables).\n  - stats_window_seconds: Optional lookback window in seconds applied when\n    computing periodic summary avg/max values (0 uses all profiles).\n  - deny_log_interval_seconds: Minimum seconds between per-key deny log\n    messages (0 logs every deny; default 60).  Suppressed denies are\n    counted and the total is included in the next emitted message.\n  - deny_log_first_n: Number of denied queries to write a persistent\n    query-log row for at the start of each blocked episode per key.\n    After this many logged denies the query-log row is suppressed for the\n    remainder of the episode; counting resets when the key's rate drops\n    back below the allowed threshold.  0 suppresses all query-log rows\n    for rate-limited queries (previous behavior).  Default 3.\n  - psl_strict: When True, fail startup if PSL extraction is unavailable\n    in domain-based modes.\n  - use_effective_target_ip: When true, use ctx.effective_target_ip for\n    rate-limit identity instead of transport source ctx.client_ip.\n\nOutputs:\n  - RateLimitConfig instance with normalized field types.",
+          "description": "Brief: Typed configuration model for RateLimit.\n\nInputs:\n  - mode: 'per_client' (default), 'per_client_domain', or 'per_domain'\n    controlling how rate profiles are keyed.\n  - window_seconds: Measurement window size in seconds (>= 1).\n  - warmup_windows: Number of completed windows to observe before enforcing.\n  - alpha: EWMA smoothing factor when the new RPS is >= the learned average\n    (controls how quickly we ramp *up*).\n  - alpha_down: Optional EWMA factor when the new RPS is < the learned\n    average (controls how quickly we ramp *down*). Defaults to alpha when\n    omitted.\n  - burst_factor: Allowed multiplier over learned average RPS when enforcing.\n  - burst_windows: Number of consecutive burst windows allowed before the\n    burst factor is disabled (0 means unlimited).\n  - burst_reset_windows: Number of consecutive completed windows at or below\n    threshold required to reset burst state back to zero.\n  - min_enforce_rps: Minimum RPS threshold for enforcement.\n  - min_burst_threshold: Minimum burst-threshold floor used when deriving\n    avg_rps * burst_factor; defaults to min_enforce_rps when unset.\n  - max_enforce_rps: Hard upper bound on allowed RPS per key (0 disables).\n  - global_max_rps: Optional hard upper bound on total RPS across all keys\n    (0 disables).\n  - db_path: Path to sqlite3 database storing learned profiles.\n\n  - max_profiles: Maximum number of rows permitted in rate_profiles (>= 1).\n  - active_window_max_keys: Maximum number of keys tracked in-memory for the\n    currently active request window (>= 1). This bounds request-path memory\n    overhead for admin snapshot visibility and rollover flush handling.\n  - profile_ttl_seconds: Best-effort TTL for profiles; rows older than this\n    are pruned during periodic maintenance (0 disables TTL pruning).\n  - prune_interval_seconds: Minimum seconds between prune passes (>= 0).\n\n  - assume_udp_when_listener_missing: When True, treat missing/unknown\n    listener values on insecure transports as UDP for spoofing mitigation.\n  - bucket_network_prefix_v4: IPv4 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - bucket_network_prefix_v6: IPv6 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - limit_recalc_windows: Number of completed windows between per-bucket\n    allowed-RPS recalculations. Default 10 windows.\n  - warmup_max_rps: Optional hard RPS cap enforced during warmup\n    (0 disables).\n  - bootstrap_rps: Optional baseline RPS used to seed profiles when\n    no historical samples exist. When omitted, defaults to global_max_rps\n    when explicitly set; otherwise defaults to 50. Set to 0 to disable\n    bootstrap seeding.\n\n  - deny_response: Policy for limited queries ('nxdomain', 'refused', 'servfail',\n    'noerror_empty'/'nodata', 'ip', or 'drop'). Defaults to 'nxdomain'.\n  - deny_response_ip4 / deny_response_ip6: Optional IPs used when deny_response=='ip'.\n  - ttl: Optional TTL used when synthesizing IP responses.\n  - stats_log_interval_seconds: Interval for periodic rate-limit summary logs\n    (0 disables).\n  - stats_window_seconds: Optional lookback window in seconds applied when\n    computing periodic summary avg/max values (0 uses all profiles).\n  - deny_log_interval_seconds: Minimum seconds between per-key deny log\n    messages (0 logs every deny; default 60).  Suppressed denies are\n    counted and the total is included in the next emitted message.\n  - deny_log_first_n: Number of denied queries to write a persistent\n    query-log row for at the start of each blocked episode per key.\n    After this many logged denies the query-log row is suppressed for the\n    remainder of the episode; counting resets when the key's rate drops\n    back below the allowed threshold.  0 suppresses all query-log rows\n    for rate-limited queries (previous behavior).  Default 3.\n  - psl_strict: When True, fail startup if PSL extraction is unavailable\n    in domain-based modes.\n  - use_effective_target_ip: When true, use ctx.effective_target_ip for\n    rate-limit identity instead of transport source ctx.client_ip.\n\nOutputs:\n  - RateLimitConfig instance with normalized field types.",
           "properties": {
             "active_window_max_keys": {
               "default": 2048,
@@ -5475,7 +5475,7 @@
             },
             "AxfrZoneConfig": {
               "additionalProperties": false,
-              "description": "Brief: Configuration for a single AXFR-backed zone.\n\nInputs:\n  - zone: Zone apex (e.g. \"example.com\").\n  - upstreams: List of upstream servers to transfer from.\n  - masters: Legacy alias for upstreams (deprecated).\n  - allow_no_dnssec: When true (default), accept AXFR even if apex DNSKEY/RRSIG\n    material is missing/incomplete. When false, reject dnssec_state=none/partial\n    transfers (material check only, not full DNSSEC validation).\n  - minimum_reload_time: Minimum seconds between AXFR reloads. Reloads will\n    only occur after this time has elapsed since the original load or since\n    the last NOTIFY was received for the zone.\n  - poll_interval_seconds: Optional polling interval for periodic AXFR refreshes.\n  - allow_private_upstreams: Allow non-public upstream addresses (default True).\n  - allow_public_upstreams: Allow public upstream addresses (default True).\n  - max_rrs_per_zone: Maximum RR count for a single AXFR transfer\n    (default 100_000).\n  - max_bytes_per_zone: Maximum total bytes for a single AXFR transfer\n    (default 32 MiB).\n  - max_retries_per_zone: Optional maximum consecutive transfer failures.\n  - failure_backoff_initial_seconds: Initial backoff delay after failure.\n  - failure_backoff_max_seconds: Maximum backoff delay after failures.\n\nOutputs:\n  - AxfrZoneConfig instance.",
+              "description": "Brief: Configuration for a single AXFR-backed zone.\n\nInputs:\n  - zone: Zone apex (e.g. \"example.com\").\n  - upstreams: List of upstream servers to transfer from.\n  - allow_no_dnssec: When true (default), accept AXFR even if apex DNSKEY/RRSIG\n    material is missing/incomplete. When false, reject dnssec_state=none/partial\n    transfers (material check only, not full DNSSEC validation).\n  - minimum_reload_time: Minimum seconds between AXFR reloads. Reloads will\n    only occur after this time has elapsed since the original load or since\n    the last NOTIFY was received for the zone.\n  - poll_interval_seconds: Optional polling interval for periodic AXFR refreshes.\n  - allow_private_upstreams: Allow non-public upstream addresses (default True).\n  - allow_public_upstreams: Allow public upstream addresses (default True).\n  - max_rrs_per_zone: Maximum RR count for a single AXFR transfer\n    (default 100_000).\n  - max_bytes_per_zone: Maximum total bytes for a single AXFR transfer\n    (default 32 MiB).\n  - max_retries_per_zone: Optional maximum consecutive transfer failures.\n  - failure_backoff_initial_seconds: Initial backoff delay after failure.\n  - failure_backoff_max_seconds: Maximum backoff delay after failures.\n\nOutputs:\n  - AxfrZoneConfig instance.",
               "properties": {
                 "allow_no_dnssec": {
                   "default": true,
@@ -5508,24 +5508,6 @@
                   "minimum": 0,
                   "title": "Failure Backoff Max Seconds",
                   "type": "number"
-                },
-                "masters": {
-                  "anyOf": [
-                    {
-                      "description": "Type: array.",
-                      "items": {
-                        "$ref": "#/$defs/AxfrUpstreamConfig"
-                      },
-                      "type": "array"
-                    },
-                    {
-                      "description": "Type: null.",
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "Legacy alias for upstreams (deprecated).",
-                  "title": "Masters"
                 },
                 "max_bytes_per_zone": {
                   "anyOf": [
@@ -6434,7 +6416,7 @@
                 }
               ],
               "default": null,
-              "description": "Deprecated compatibility field for legacy learned-target NOTIFY behavior. Parsed but ignored.",
+              "description": "Legacy compatibility field; parsed and stored, but not consumed by the NOTIFY send path.",
               "title": "Axfr Notify Scheduled"
             },
             "axfr_notify_target_allowlist": {
@@ -8060,24 +8042,6 @@
           "description": "Opaque cache-backend configuration mapping.",
           "title": "Config"
         },
-        "decorated_overrides": {
-          "anyOf": [
-            {
-              "description": "Type: array.",
-              "items": {
-                "$ref": "#/$defs/DecoratedCacheOverride"
-              },
-              "type": "array"
-            },
-            {
-              "description": "Type: null.",
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Deprecated alias for func_caches.",
-          "title": "Decorated Overrides"
-        },
         "func_caches": {
           "anyOf": [
             {
@@ -8093,7 +8057,7 @@
             }
           ],
           "default": null,
-          "description": "Decorated helper cache overrides (preferred key).",
+          "description": "Decorated helper cache overrides.",
           "title": "Func Caches"
         },
         "id": {
@@ -8111,24 +8075,6 @@
           "default": null,
           "description": "Optional human metadata string (max 254 characters).",
           "title": "Id"
-        },
-        "modify": {
-          "anyOf": [
-            {
-              "description": "Type: array.",
-              "items": {
-                "$ref": "#/$defs/DecoratedCacheOverride"
-              },
-              "type": "array"
-            },
-            {
-              "description": "Type: null.",
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Deprecated alias for func_caches.",
-          "title": "Modify"
         },
         "module": {
           "anyOf": [
@@ -8151,7 +8097,7 @@
     },
     "ServerConfig": {
       "additionalProperties": false,
-      "description": "Brief: Top-level server configuration block.\n\nInputs:\n  - require_rate_limit / listen / resolver / cache / dnssec / limits / http / axfr / features.\n  - data_root: Optional base directory for local file path containment.\n  - Legacy enable_ede / forward_local aliases.\n\nOutputs:\n  - ServerConfig model for FoghornConfig.server.",
+      "description": "Brief: Top-level server configuration block.\n\nInputs:\n  - require_rate_limit / listen / resolver / cache / dnssec / limits / http / axfr / features.\n  - data_root: Optional base directory for local file path containment.\n\nOutputs:\n  - ServerConfig model for FoghornConfig.server.",
       "properties": {
         "axfr": {
           "anyOf": [
@@ -8228,21 +8174,6 @@
           "default": null,
           "description": "Type: null."
         },
-        "enable_ede": {
-          "anyOf": [
-            {
-              "description": "Type: boolean.",
-              "type": "boolean"
-            },
-            {
-              "description": "Type: null.",
-              "type": "null"
-            }
-          ],
-          "default": false,
-          "description": "Deprecated legacy alias for server.features.enable_ede. Default: false.",
-          "title": "Enable Ede"
-        },
         "features": {
           "anyOf": [
             {
@@ -8255,21 +8186,6 @@
           ],
           "default": null,
           "description": "Type: null."
-        },
-        "forward_local": {
-          "anyOf": [
-            {
-              "description": "Type: boolean.",
-              "type": "boolean"
-            },
-            {
-              "description": "Type: null.",
-              "type": "null"
-            }
-          ],
-          "default": false,
-          "description": "Deprecated legacy alias for server.features.forward_local. Default: false.",
-          "title": "Forward Local"
         },
         "http": {
           "anyOf": [
@@ -13408,7 +13324,7 @@
         ],
         "config_schema": {
           "additionalProperties": true,
-          "description": "Brief: Typed configuration model for RateLimit.\n\nInputs:\n  - mode: 'per_client' (default), 'per_client_domain', or 'per_domain'\n    controlling how rate profiles are keyed.\n  - window_seconds: Measurement window size in seconds (>= 1).\n  - warmup_windows: Number of completed windows to observe before enforcing.\n  - alpha: EWMA smoothing factor when the new RPS is >= the learned average\n    (controls how quickly we ramp *up*).\n  - alpha_down: Optional EWMA factor when the new RPS is < the learned\n    average (controls how quickly we ramp *down*). Defaults to alpha when\n    omitted.\n  - burst_factor: Allowed multiplier over learned average RPS when enforcing.\n  - burst_windows: Number of consecutive burst windows allowed before the\n    burst factor is disabled (0 means unlimited).\n  - burst_reset_windows: Number of consecutive completed windows at or below\n    threshold required to reset burst state back to zero.\n  - min_enforce_rps: Minimum RPS threshold for enforcement.\n  - min_burst_threshold: Minimum burst-threshold floor used when deriving\n    avg_rps * burst_factor; defaults to min_boot_rps/min_boost_rps when\n    provided, otherwise defaults to min_enforce_rps.\n  - min_boot_rps: Deprecated alias for min_burst_threshold.\n  - min_boost_rps: Deprecated alias for min_burst_threshold.\n  - max_enforce_rps: Hard upper bound on allowed RPS per key (0 disables).\n  - global_max_rps: Optional hard upper bound on total RPS across all keys\n    (0 disables).\n  - db_path: Path to sqlite3 database storing learned profiles.\n\n  - max_profiles: Maximum number of rows permitted in rate_profiles (>= 1).\n  - active_window_max_keys: Maximum number of keys tracked in-memory for the\n    currently active request window (>= 1). This bounds request-path memory\n    overhead for admin snapshot visibility and rollover flush handling.\n  - profile_ttl_seconds: Best-effort TTL for profiles; rows older than this\n    are pruned during periodic maintenance (0 disables TTL pruning).\n  - prune_interval_seconds: Minimum seconds between prune passes (>= 0).\n\n  - assume_udp_when_listener_missing: When True, treat missing/unknown\n    listener values on insecure transports as UDP for spoofing mitigation.\n  - bucket_network_prefix_v4: IPv4 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - bucket_network_prefix_v6: IPv6 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - limit_recalc_windows: Number of completed windows between per-bucket\n    allowed-RPS recalculations. Default 10 windows.\n  - warmup_max_rps: Optional hard RPS cap enforced during warmup\n    (0 disables).\n  - bootstrap_rps: Optional baseline RPS used to seed profiles when\n    no historical samples exist. When omitted, defaults to global_max_rps\n    when explicitly set; otherwise defaults to 50. Set to 0 to disable\n    bootstrap seeding.\n\n  - deny_response: Policy for limited queries ('nxdomain', 'refused', 'servfail',\n    'noerror_empty'/'nodata', 'ip', or 'drop'). Defaults to 'nxdomain'.\n  - deny_response_ip4 / deny_response_ip6: Optional IPs used when deny_response=='ip'.\n  - ttl: Optional TTL used when synthesizing IP responses.\n  - stats_log_interval_seconds: Interval for periodic rate-limit summary logs\n    (0 disables).\n  - stats_window_seconds: Optional lookback window in seconds applied when\n    computing periodic summary avg/max values (0 uses all profiles).\n  - deny_log_interval_seconds: Minimum seconds between per-key deny log\n    messages (0 logs every deny; default 60).  Suppressed denies are\n    counted and the total is included in the next emitted message.\n  - deny_log_first_n: Number of denied queries to write a persistent\n    query-log row for at the start of each blocked episode per key.\n    After this many logged denies the query-log row is suppressed for the\n    remainder of the episode; counting resets when the key's rate drops\n    back below the allowed threshold.  0 suppresses all query-log rows\n    for rate-limited queries (previous behavior).  Default 3.\n  - psl_strict: When True, fail startup if PSL extraction is unavailable\n    in domain-based modes.\n  - use_effective_target_ip: When true, use ctx.effective_target_ip for\n    rate-limit identity instead of transport source ctx.client_ip.\n\nOutputs:\n  - RateLimitConfig instance with normalized field types.",
+          "description": "Brief: Typed configuration model for RateLimit.\n\nInputs:\n  - mode: 'per_client' (default), 'per_client_domain', or 'per_domain'\n    controlling how rate profiles are keyed.\n  - window_seconds: Measurement window size in seconds (>= 1).\n  - warmup_windows: Number of completed windows to observe before enforcing.\n  - alpha: EWMA smoothing factor when the new RPS is >= the learned average\n    (controls how quickly we ramp *up*).\n  - alpha_down: Optional EWMA factor when the new RPS is < the learned\n    average (controls how quickly we ramp *down*). Defaults to alpha when\n    omitted.\n  - burst_factor: Allowed multiplier over learned average RPS when enforcing.\n  - burst_windows: Number of consecutive burst windows allowed before the\n    burst factor is disabled (0 means unlimited).\n  - burst_reset_windows: Number of consecutive completed windows at or below\n    threshold required to reset burst state back to zero.\n  - min_enforce_rps: Minimum RPS threshold for enforcement.\n  - min_burst_threshold: Minimum burst-threshold floor used when deriving\n    avg_rps * burst_factor; defaults to min_enforce_rps when unset.\n  - max_enforce_rps: Hard upper bound on allowed RPS per key (0 disables).\n  - global_max_rps: Optional hard upper bound on total RPS across all keys\n    (0 disables).\n  - db_path: Path to sqlite3 database storing learned profiles.\n\n  - max_profiles: Maximum number of rows permitted in rate_profiles (>= 1).\n  - active_window_max_keys: Maximum number of keys tracked in-memory for the\n    currently active request window (>= 1). This bounds request-path memory\n    overhead for admin snapshot visibility and rollover flush handling.\n  - profile_ttl_seconds: Best-effort TTL for profiles; rows older than this\n    are pruned during periodic maintenance (0 disables TTL pruning).\n  - prune_interval_seconds: Minimum seconds between prune passes (>= 0).\n\n  - assume_udp_when_listener_missing: When True, treat missing/unknown\n    listener values on insecure transports as UDP for spoofing mitigation.\n  - bucket_network_prefix_v4: IPv4 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - bucket_network_prefix_v6: IPv6 prefix length used for UDP client-IP\n    bucketing on insecure transports.\n  - limit_recalc_windows: Number of completed windows between per-bucket\n    allowed-RPS recalculations. Default 10 windows.\n  - warmup_max_rps: Optional hard RPS cap enforced during warmup\n    (0 disables).\n  - bootstrap_rps: Optional baseline RPS used to seed profiles when\n    no historical samples exist. When omitted, defaults to global_max_rps\n    when explicitly set; otherwise defaults to 50. Set to 0 to disable\n    bootstrap seeding.\n\n  - deny_response: Policy for limited queries ('nxdomain', 'refused', 'servfail',\n    'noerror_empty'/'nodata', 'ip', or 'drop'). Defaults to 'nxdomain'.\n  - deny_response_ip4 / deny_response_ip6: Optional IPs used when deny_response=='ip'.\n  - ttl: Optional TTL used when synthesizing IP responses.\n  - stats_log_interval_seconds: Interval for periodic rate-limit summary logs\n    (0 disables).\n  - stats_window_seconds: Optional lookback window in seconds applied when\n    computing periodic summary avg/max values (0 uses all profiles).\n  - deny_log_interval_seconds: Minimum seconds between per-key deny log\n    messages (0 logs every deny; default 60).  Suppressed denies are\n    counted and the total is included in the next emitted message.\n  - deny_log_first_n: Number of denied queries to write a persistent\n    query-log row for at the start of each blocked episode per key.\n    After this many logged denies the query-log row is suppressed for the\n    remainder of the episode; counting resets when the key's rate drops\n    back below the allowed threshold.  0 suppresses all query-log rows\n    for rate-limited queries (previous behavior).  Default 3.\n  - psl_strict: When True, fail startup if PSL extraction is unavailable\n    in domain-based modes.\n  - use_effective_target_ip: When true, use ctx.effective_target_ip for\n    rate-limit identity instead of transport source ctx.client_ip.\n\nOutputs:\n  - RateLimitConfig instance with normalized field types.",
           "properties": {
             "active_window_max_keys": {
               "default": 2048,
@@ -14605,7 +14521,7 @@
             },
             "AxfrZoneConfig": {
               "additionalProperties": false,
-              "description": "Brief: Configuration for a single AXFR-backed zone.\n\nInputs:\n  - zone: Zone apex (e.g. \"example.com\").\n  - upstreams: List of upstream servers to transfer from.\n  - masters: Legacy alias for upstreams (deprecated).\n  - allow_no_dnssec: When true (default), accept AXFR even if apex DNSKEY/RRSIG\n    material is missing/incomplete. When false, reject dnssec_state=none/partial\n    transfers (material check only, not full DNSSEC validation).\n  - minimum_reload_time: Minimum seconds between AXFR reloads. Reloads will\n    only occur after this time has elapsed since the original load or since\n    the last NOTIFY was received for the zone.\n  - poll_interval_seconds: Optional polling interval for periodic AXFR refreshes.\n  - allow_private_upstreams: Allow non-public upstream addresses (default True).\n  - allow_public_upstreams: Allow public upstream addresses (default True).\n  - max_rrs_per_zone: Maximum RR count for a single AXFR transfer\n    (default 100_000).\n  - max_bytes_per_zone: Maximum total bytes for a single AXFR transfer\n    (default 32 MiB).\n  - max_retries_per_zone: Optional maximum consecutive transfer failures.\n  - failure_backoff_initial_seconds: Initial backoff delay after failure.\n  - failure_backoff_max_seconds: Maximum backoff delay after failures.\n\nOutputs:\n  - AxfrZoneConfig instance.",
+              "description": "Brief: Configuration for a single AXFR-backed zone.\n\nInputs:\n  - zone: Zone apex (e.g. \"example.com\").\n  - upstreams: List of upstream servers to transfer from.\n  - allow_no_dnssec: When true (default), accept AXFR even if apex DNSKEY/RRSIG\n    material is missing/incomplete. When false, reject dnssec_state=none/partial\n    transfers (material check only, not full DNSSEC validation).\n  - minimum_reload_time: Minimum seconds between AXFR reloads. Reloads will\n    only occur after this time has elapsed since the original load or since\n    the last NOTIFY was received for the zone.\n  - poll_interval_seconds: Optional polling interval for periodic AXFR refreshes.\n  - allow_private_upstreams: Allow non-public upstream addresses (default True).\n  - allow_public_upstreams: Allow public upstream addresses (default True).\n  - max_rrs_per_zone: Maximum RR count for a single AXFR transfer\n    (default 100_000).\n  - max_bytes_per_zone: Maximum total bytes for a single AXFR transfer\n    (default 32 MiB).\n  - max_retries_per_zone: Optional maximum consecutive transfer failures.\n  - failure_backoff_initial_seconds: Initial backoff delay after failure.\n  - failure_backoff_max_seconds: Maximum backoff delay after failures.\n\nOutputs:\n  - AxfrZoneConfig instance.",
               "properties": {
                 "allow_no_dnssec": {
                   "default": true,
@@ -14638,24 +14554,6 @@
                   "minimum": 0,
                   "title": "Failure Backoff Max Seconds",
                   "type": "number"
-                },
-                "masters": {
-                  "anyOf": [
-                    {
-                      "description": "Type: array.",
-                      "items": {
-                        "$ref": "#/$defs/AxfrUpstreamConfig"
-                      },
-                      "type": "array"
-                    },
-                    {
-                      "description": "Type: null.",
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "Legacy alias for upstreams (deprecated).",
-                  "title": "Masters"
                 },
                 "max_bytes_per_zone": {
                   "anyOf": [
@@ -15564,7 +15462,7 @@
                 }
               ],
               "default": null,
-              "description": "Deprecated compatibility field for legacy learned-target NOTIFY behavior. Parsed but ignored.",
+              "description": "Legacy compatibility field; parsed and stored, but not consumed by the NOTIFY send path.",
               "title": "Axfr Notify Scheduled"
             },
             "axfr_notify_target_allowlist": {
@@ -18881,130 +18779,6 @@
                   "description": "Opaque cache-backend configuration mapping.",
                   "title": "Config"
                 },
-                "decorated_overrides": {
-                  "anyOf": [
-                    {
-                      "description": "Type: array.",
-                      "items": {
-                        "additionalProperties": false,
-                        "description": "Brief: Runtime override for a decorated helper cache.\n\nInputs:\n  - module / name: Target callable identity (required).\n  - backend / ttl / maxsize / reset_on_ttl_change: Optional overrides.\n\nOutputs:\n  - DecoratedCacheOverride model ($defs.DecoratedCacheOverride).",
-                        "properties": {
-                          "backend": {
-                            "default": null,
-                            "description": "Optional backend filter (ttlcache, lru_cache, foghorn_ttl, sqlite_ttl, lfu_cache, or rr_cache).",
-                            "enum": [
-                              "ttlcache",
-                              "lru_cache",
-                              "foghorn_ttl",
-                              "sqlite_ttl",
-                              "lfu_cache",
-                              "rr_cache"
-                            ],
-                            "title": "Backend",
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "comment": {
-                            "anyOf": [
-                              {
-                                "description": "Type: string.",
-                                "maxLength": 254,
-                                "type": "string"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Optional human metadata string (max 254 characters).",
-                            "title": "Comment"
-                          },
-                          "id": {
-                            "anyOf": [
-                              {
-                                "description": "Type: string.",
-                                "maxLength": 254,
-                                "type": "string"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Optional human metadata string (max 254 characters).",
-                            "title": "Id"
-                          },
-                          "maxsize": {
-                            "anyOf": [
-                              {
-                                "description": "Type: integer.",
-                                "minimum": 0,
-                                "type": "integer"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Types: integer, null.",
-                            "title": "Maxsize"
-                          },
-                          "module": {
-                            "description": "Fully-qualified module name of the decorated function (e.g. 'foghorn.dnssec.dnssec_validate').",
-                            "title": "Module",
-                            "type": "string"
-                          },
-                          "name": {
-                            "description": "Function name / qualified name for the decorated callable (e.g. '_find_zone_apex_cached').",
-                            "title": "Name",
-                            "type": "string"
-                          },
-                          "reset_on_ttl_change": {
-                            "default": false,
-                            "description": "Type: boolean. Default: false.",
-                            "title": "Reset On Ttl Change",
-                            "type": "boolean"
-                          },
-                          "ttl": {
-                            "anyOf": [
-                              {
-                                "description": "Type: integer.",
-                                "minimum": 0,
-                                "type": "integer"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Types: integer, null.",
-                            "title": "Ttl"
-                          }
-                        },
-                        "required": [
-                          "module",
-                          "name"
-                        ],
-                        "title": "DecoratedCacheOverride",
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    {
-                      "description": "Type: null.",
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "Deprecated alias for func_caches.",
-                  "title": "Decorated Overrides"
-                },
                 "func_caches": {
                   "anyOf": [
                     {
@@ -19126,7 +18900,7 @@
                     }
                   ],
                   "default": null,
-                  "description": "Decorated helper cache overrides (preferred key).",
+                  "description": "Decorated helper cache overrides.",
                   "title": "Func Caches"
                 },
                 "id": {
@@ -19144,130 +18918,6 @@
                   "default": null,
                   "description": "Optional human metadata string (max 254 characters).",
                   "title": "Id"
-                },
-                "modify": {
-                  "anyOf": [
-                    {
-                      "description": "Type: array.",
-                      "items": {
-                        "additionalProperties": false,
-                        "description": "Brief: Runtime override for a decorated helper cache.\n\nInputs:\n  - module / name: Target callable identity (required).\n  - backend / ttl / maxsize / reset_on_ttl_change: Optional overrides.\n\nOutputs:\n  - DecoratedCacheOverride model ($defs.DecoratedCacheOverride).",
-                        "properties": {
-                          "backend": {
-                            "default": null,
-                            "description": "Optional backend filter (ttlcache, lru_cache, foghorn_ttl, sqlite_ttl, lfu_cache, or rr_cache).",
-                            "enum": [
-                              "ttlcache",
-                              "lru_cache",
-                              "foghorn_ttl",
-                              "sqlite_ttl",
-                              "lfu_cache",
-                              "rr_cache"
-                            ],
-                            "title": "Backend",
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "comment": {
-                            "anyOf": [
-                              {
-                                "description": "Type: string.",
-                                "maxLength": 254,
-                                "type": "string"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Optional human metadata string (max 254 characters).",
-                            "title": "Comment"
-                          },
-                          "id": {
-                            "anyOf": [
-                              {
-                                "description": "Type: string.",
-                                "maxLength": 254,
-                                "type": "string"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Optional human metadata string (max 254 characters).",
-                            "title": "Id"
-                          },
-                          "maxsize": {
-                            "anyOf": [
-                              {
-                                "description": "Type: integer.",
-                                "minimum": 0,
-                                "type": "integer"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Types: integer, null.",
-                            "title": "Maxsize"
-                          },
-                          "module": {
-                            "description": "Fully-qualified module name of the decorated function (e.g. 'foghorn.dnssec.dnssec_validate').",
-                            "title": "Module",
-                            "type": "string"
-                          },
-                          "name": {
-                            "description": "Function name / qualified name for the decorated callable (e.g. '_find_zone_apex_cached').",
-                            "title": "Name",
-                            "type": "string"
-                          },
-                          "reset_on_ttl_change": {
-                            "default": false,
-                            "description": "Type: boolean. Default: false.",
-                            "title": "Reset On Ttl Change",
-                            "type": "boolean"
-                          },
-                          "ttl": {
-                            "anyOf": [
-                              {
-                                "description": "Type: integer.",
-                                "minimum": 0,
-                                "type": "integer"
-                              },
-                              {
-                                "description": "Type: null.",
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "description": "Types: integer, null.",
-                            "title": "Ttl"
-                          }
-                        },
-                        "required": [
-                          "module",
-                          "name"
-                        ],
-                        "title": "DecoratedCacheOverride",
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    {
-                      "description": "Type: null.",
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "Deprecated alias for func_caches.",
-                  "title": "Modify"
                 },
                 "module": {
                   "anyOf": [
@@ -19689,21 +19339,6 @@
             "object",
             "null"
           ]
-        },
-        "enable_ede": {
-          "anyOf": [
-            {
-              "description": "Type: boolean.",
-              "type": "boolean"
-            },
-            {
-              "description": "Type: null.",
-              "type": "null"
-            }
-          ],
-          "default": false,
-          "description": "Deprecated legacy alias for server.features.enable_ede. Default: false.",
-          "title": "Enable Ede"
         },
         "features": {
           "additionalProperties": false,
@@ -20296,21 +19931,6 @@
             "object",
             "null"
           ]
-        },
-        "forward_local": {
-          "anyOf": [
-            {
-              "description": "Type: boolean.",
-              "type": "boolean"
-            },
-            {
-              "description": "Type: null.",
-              "type": "null"
-            }
-          ],
-          "default": false,
-          "description": "Deprecated legacy alias for server.features.forward_local. Default: false.",
-          "title": "Forward Local"
         },
         "http": {
           "additionalProperties": false,
@@ -22999,3 +22619,4 @@
   "title": "Foghorn Config",
   "type": "object"
 }
+

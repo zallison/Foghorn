@@ -226,23 +226,20 @@ There are two distinct caching layers in Foghorn:
    - Used by the resolver to cache full DNS responses keyed by `(qname, qtype)`.
    - Backends such as the in-memory TTL cache, SQLite, Redis, Memcached, and MongoDB share the same interface.
 
-2. **Function/helper caches** (configured via `server.cache.modify` / `decorated_overrides` / `func_caches`)
+2. **Function/helper caches** (configured via `server.cache.func_caches`)
    - Implemented in `foghorn.utils.register_caches`.
    - Helpers such as `registered_cached`, `registered_lru_cache`, `registered_foghorn_ttl`, and `registered_sqlite_ttl` wrap individual functions or methods.
    - Each decorated function creates a registry entry containing module, name, backend type (`ttlcache`, `lru_cache`, `foghorn_ttl`, `sqlite_ttl`, `lfu_cache`, `rr_cache`), TTL and maxsize hints, and hit/miss counters.
    - `apply_decorated_cache_overrides()` reads an array of overrides from configuration and can adjust TTL or maxsize at runtime without code changes.
 
-The JSON Schema exposes a `DecoratedCacheOverride` definition and adds two array properties under `server.cache`:
-
-- `decorated_overrides`: legacy name for overrides.
-- `modify`: preferred name; both share the same item schema.
+The JSON Schema exposes a `DecoratedCacheOverride` definition and adds a `func_caches` array property under `server.cache`.
 
 Example override snippet:
 
 ```yaml
 server:
   cache:
-    modify:
+    func_caches:
       - module: foghorn.dnssec.dnssec_validate
         name: dnssec_validate
         backend: ttlcache          # ttlcache | lru_cache | foghorn_ttl | sqlite_ttl | lfu_cache | rr_cache

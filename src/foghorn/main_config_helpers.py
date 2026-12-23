@@ -313,24 +313,7 @@ def _apply_cache_overrides_from_config(
         cache_block = server_cfg.get("cache") if isinstance(server_cfg, dict) else None
         raw_overrides = []
         if isinstance(cache_block, dict):
-            # Preferred key: server.cache.func_caches (list of DecoratedCacheOverride).
             candidate = cache_block.get("func_caches")
-            used_key = "func_caches"
-
-            # Backwards-compatible fallbacks for older configs/tests.
-            if not isinstance(candidate, list):
-                candidate = cache_block.get("modify")
-                used_key = "modify"
-            if not isinstance(candidate, list):
-                candidate = cache_block.get("decorated_overrides")
-                used_key = "decorated_overrides"
-
-            if used_key != "func_caches" and isinstance(candidate, list):
-                logger.warning(
-                    "server.cache.%s is deprecated; use server.cache.func_caches",
-                    used_key,
-                )
-
             if isinstance(candidate, list):
                 raw_overrides = [o for o in candidate if isinstance(o, dict)]
         apply_decorated_cache_overrides(raw_overrides)

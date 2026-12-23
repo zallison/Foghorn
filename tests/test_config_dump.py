@@ -247,8 +247,8 @@ def test_expand_server_feature_flags_and_axfr_allow_clients_type_coercion() -> N
 
     config_dump._expand_server_feature_flags(server_cfg)
 
-    assert server_cfg["enable_ede"] is False
-    assert server_cfg["forward_local"] is False
+    assert server_cfg["features"]["enable_ede"] is False
+    assert server_cfg["features"]["forward_local"] is False
     assert server_cfg["axfr"]["enabled"] is False
     assert server_cfg["axfr"]["allow_clients"] == []
     assert server_cfg["axfr"]["tsig"] == {"keys": [], "key_sources": []}

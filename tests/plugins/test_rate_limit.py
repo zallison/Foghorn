@@ -1814,7 +1814,7 @@ def test_prefix_normalization_and_validator_passthrough_branches():
     assert rate_limit_module._normalize_prefix_length_value(24) == 24
 
     payload = {"other": 1}
-    assert rate_limit_module.RateLimitConfig._reject_client_prefix_keys("raw") == "raw"
+    assert rate_limit_module.RateLimitConfig._reject_removed_keys("raw") == "raw"
     assert (
         rate_limit_module.RateLimitConfig._normalize_bucket_network_prefix_v4(payload)
         is payload

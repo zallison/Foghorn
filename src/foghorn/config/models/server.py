@@ -371,15 +371,7 @@ class ServerCacheConfig(StrictModel):
     )
     func_caches: list[DecoratedCacheOverride] | None = Field(
         default=None,
-        description="Decorated helper cache overrides (preferred key).",
-    )
-    modify: list[DecoratedCacheOverride] | None = Field(
-        default=None,
-        description="Deprecated alias for func_caches.",
-    )
-    decorated_overrides: list[DecoratedCacheOverride] | None = Field(
-        default=None,
-        description="Deprecated alias for func_caches.",
+        description="Decorated helper cache overrides.",
     )
 
 
@@ -894,7 +886,6 @@ class ServerConfig(StrictModel):
     Inputs:
       - require_rate_limit / listen / resolver / cache / dnssec / limits / http / axfr / features.
       - data_root: Optional base directory for local file path containment.
-      - Legacy enable_ede / forward_local aliases.
 
     Outputs:
       - ServerConfig model for FoghornConfig.server.
@@ -926,11 +917,3 @@ class ServerConfig(StrictModel):
     http: ServerHttpConfig | None = None
     axfr: ServerAxfrConfig | None = None
     features: ServerFeaturesConfig | None = None
-    enable_ede: bool | None = Field(
-        default=False,
-        description="Deprecated legacy alias for server.features.enable_ede.",
-    )
-    forward_local: bool | None = Field(
-        default=False,
-        description="Deprecated legacy alias for server.features.forward_local.",
-    )

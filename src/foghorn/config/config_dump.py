@@ -577,13 +577,8 @@ def _expand_server_feature_flags(server_cfg: dict[str, Any]) -> None:
         features_cfg = {}
         server_cfg["features"] = features_cfg
 
-    legacy_enable_ede = bool(server_cfg.get("enable_ede", False))
-    legacy_forward_local = bool(server_cfg.get("forward_local", False))
-
-    features_cfg["enable_ede"] = bool(features_cfg.get("enable_ede", legacy_enable_ede))
-    features_cfg["forward_local"] = bool(
-        features_cfg.get("forward_local", legacy_forward_local)
-    )
+    features_cfg["enable_ede"] = bool(features_cfg.get("enable_ede", False))
+    features_cfg["forward_local"] = bool(features_cfg.get("forward_local", False))
     features_cfg["refuse_any"] = bool(features_cfg.get("refuse_any", False))
 
     cookies_cfg = features_cfg.get("cookies")
@@ -701,10 +696,6 @@ def _expand_server_feature_flags(server_cfg: dict[str, Any]) -> None:
     ecs_cfg["use_for_plugin_targeting"] = bool(
         ecs_cfg.get("use_for_plugin_targeting", False)
     )
-
-    # Preserve legacy keys for backward compatibility in config-dump views.
-    server_cfg["enable_ede"] = bool(features_cfg.get("enable_ede", False))
-    server_cfg["forward_local"] = bool(features_cfg.get("forward_local", False))
 
     axfr_cfg = server_cfg.get("axfr")
     if not isinstance(axfr_cfg, dict):

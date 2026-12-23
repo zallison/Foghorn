@@ -464,8 +464,7 @@ def normalize_axfr_config(raw: object) -> list[dict[str, object]]:
 
     Inputs:
       - raw: Value expected to be a list of mappings, each with a "zone" key
-        and an "upstreams" key. For backward compatibility a legacy "masters"
-        key is also accepted and treated as "upstreams".
+        and an "upstreams" key.
 
     Outputs:
       - list[dict]: Each entry contains:
@@ -503,11 +502,7 @@ def normalize_axfr_config(raw: object) -> list[dict[str, object]]:
             continue
 
         zone_val = entry.get("zone")
-        # Prefer the new "upstreams" key, but continue to accept legacy
-        # "masters" for backwards compatibility with existing configs.
-        masters_val = entry.get("upstreams")
-        if masters_val is None and "masters" in entry:
-            masters_val = entry.get("masters")
+        upstreams_val = entry.get("upstreams")
 
         # Optional per-zone polling interval (seconds).
         poll_interval_val = entry.get("poll_interval_seconds")
@@ -529,10 +524,10 @@ def normalize_axfr_config(raw: object) -> list[dict[str, object]]:
             continue
 
         upstreams: list[dict[str, object]] = []
-        if isinstance(masters_val, dict):
-            masters_val = [masters_val]
-        if isinstance(masters_val, list):
-            for midx, m in enumerate(masters_val):
+        if isinstance(upstreams_val, dict):
+            upstreams_val = [upstreams_val]
+        if isinstance(upstreams_val, list):
+            for midx, m in enumerate(upstreams_val):
                 if not isinstance(m, dict):
                     logger.warning(
                         "ZoneRecords axfr_zones[%d].upstreams[%d] ignored: expected mapping, got %r",

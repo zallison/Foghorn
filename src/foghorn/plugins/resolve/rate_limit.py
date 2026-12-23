@@ -122,10 +122,7 @@ class RateLimitConfig(BaseModel):
         threshold required to reset burst state back to zero.
       - min_enforce_rps: Minimum RPS threshold for enforcement.
       - min_burst_threshold: Minimum burst-threshold floor used when deriving
-        avg_rps * burst_factor; defaults to min_boot_rps/min_boost_rps when
-        provided, otherwise defaults to min_enforce_rps.
-      - min_boot_rps: Deprecated alias for min_burst_threshold.
-      - min_boost_rps: Deprecated alias for min_burst_threshold.
+        avg_rps * burst_factor; defaults to min_enforce_rps when unset.
       - max_enforce_rps: Hard upper bound on allowed RPS per key (0 disables).
       - global_max_rps: Optional hard upper bound on total RPS across all keys
         (0 disables).
@@ -222,31 +219,7 @@ class RateLimitConfig(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _normalize_min_boot_rps_alias(cls, data: object) -> object:
-        """Brief: Map deprecated min_boot_rps/min_boost_rps to min_burst_threshold.
-
-        Inputs:
-          - data: Raw configuration payload before field validation.
-
-        Outputs:
-          - object: Configuration payload with min_burst_threshold populated
-            from min_boot_rps/min_boost_rps when min_burst_threshold is unset.
-        """
-
-        if not isinstance(data, Mapping):
-            return data
-        if "min_burst_threshold" in data:
-            return data
-        if "min_boot_rps" not in data and "min_boost_rps" not in data:
-            return data
-
-        out = dict(data)
-        out["min_burst_threshold"] = data.get("min_boot_rps", data.get("min_boost_rps"))
-        return out
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_client_prefix_keys(cls, data: object) -> object:
+    def _reject_removed_keys(cls, data: object) -> object:
         """Brief: Reject removed RateLimit config keys.
 
         Inputs:
@@ -257,19 +230,20 @@ class RateLimitConfig(BaseModel):
         """
 
         if isinstance(data, Mapping):
-            disallowed = [
-                key
-                for key in ("client_prefix_v4", "client_prefix_v6", "udp_keying")
-                if key in data
-            ]
-            if disallowed:
-                keys = ", ".join(f"'{key}'" for key in disallowed)
-                raise ValueError(
-                    f"unsupported config key(s) {keys}; "
+            removed_hints = {
+                "client_prefix_v4": "use 'bucket_network_prefix_v4'",
+                "client_prefix_v6": "use 'bucket_network_prefix_v6'",
+                "udp_keying": (
                     "use UDP prefix bucketing via "
-                    "'bucket_network_prefix_v4' and/or "
-                    "'bucket_network_prefix_v6'."
-                )
+                    "'bucket_network_prefix_v4'/'bucket_network_prefix_v6'"
+                ),
+                "min_boot_rps": "use 'min_burst_threshold'",
+                "min_boost_rps": "use 'min_burst_threshold'",
+            }
+            found = [key for key in removed_hints if key in data]
+            if found:
+                hints = "; ".join(f"'{key}' -> {removed_hints[key]}" for key in found)
+                raise ValueError(f"unsupported config key(s); {hints}.")
         return data
 
     @model_validator(mode="before")
@@ -421,19 +395,20 @@ class RateLimit(BasePlugin):
         self._missing_listener_warned = False
 
         cfg_map = dict(self.config or {})
-        disallowed_client_prefix = [
-            key
-            for key in ("client_prefix_v4", "client_prefix_v6", "udp_keying")
-            if key in cfg_map
-        ]
-        if disallowed_client_prefix:
-            keys = ", ".join(f"'{key}'" for key in disallowed_client_prefix)
-            raise ValueError(
-                f"unsupported config key(s) {keys}; "
+        removed_hints = {
+            "client_prefix_v4": "use 'bucket_network_prefix_v4'",
+            "client_prefix_v6": "use 'bucket_network_prefix_v6'",
+            "udp_keying": (
                 "use UDP prefix bucketing via "
-                "'bucket_network_prefix_v4' and/or "
-                "'bucket_network_prefix_v6'."
-            )
+                "'bucket_network_prefix_v4'/'bucket_network_prefix_v6'"
+            ),
+            "min_boot_rps": "use 'min_burst_threshold'",
+            "min_boost_rps": "use 'min_burst_threshold'",
+        }
+        found = [key for key in removed_hints if key in cfg_map]
+        if found:
+            hints = "; ".join(f"'{key}' -> {removed_hints[key]}" for key in found)
+            raise ValueError(f"unsupported config key(s); {hints}.")
 
         self.bucket_network_prefix_v4 = self._parse_int_config(
             "bucket_network_prefix_v4",
@@ -507,20 +482,8 @@ class RateLimit(BasePlugin):
         self.min_enforce_rps = self._parse_float_config(
             "min_enforce_rps", 50.0, minimum=0.0
         )
-        min_boot_rps = self._parse_float_config(
-            "min_boot_rps",
-            float(self.min_enforce_rps),
-            minimum=0.0,
-        )
-        min_boost_rps = self._parse_float_config(
-            "min_boost_rps",
-            float(min_boot_rps),
-            minimum=0.0,
-        )
         self.min_burst_threshold = self._parse_float_config(
-            "min_burst_threshold",
-            float(min_boost_rps),
-            minimum=0.0,
+            "min_burst_threshold", float(self.min_enforce_rps), minimum=0.0
         )
         self.warmup_max_rps = self._parse_float_config(
             "warmup_max_rps", 0.0, minimum=0.0

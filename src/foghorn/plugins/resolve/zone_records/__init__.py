@@ -525,7 +525,6 @@ class AxfrZoneConfig(BaseModel):
     Inputs:
       - zone: Zone apex (e.g. "example.com").
       - upstreams: List of upstream servers to transfer from.
-      - masters: Legacy alias for upstreams (deprecated).
       - allow_no_dnssec: When true (default), accept AXFR even if apex DNSKEY/RRSIG
         material is missing/incomplete. When false, reject dnssec_state=none/partial
         transfers (material check only, not full DNSSEC validation).
@@ -550,9 +549,6 @@ class AxfrZoneConfig(BaseModel):
     zone: str = Field(..., description="Zone apex (e.g. 'example.com').")
     upstreams: list[AxfrUpstreamConfig] | None = Field(
         default=None, description="List of upstream servers to transfer from."
-    )
-    masters: list[AxfrUpstreamConfig] | None = Field(
-        default=None, description="Legacy alias for upstreams (deprecated)."
     )
     allow_no_dnssec: bool = Field(
         default=True,
@@ -1046,8 +1042,8 @@ class ZoneRecordsConfig(BaseModel):
         default=None,
         ge=0,
         description=(
-            "Deprecated compatibility field for legacy learned-target NOTIFY "
-            "behavior. Parsed but ignored."
+            "Legacy compatibility field; parsed and stored, but not consumed "
+            "by the NOTIFY send path."
         ),
     )
     dnssec_signing: ZoneDnssecSigningConfig | None = None
@@ -1916,10 +1912,6 @@ class ZoneRecords(BasePlugin):
         self._axfr_notify_lock = threading.RLock()
         self._axfr_notify_send_history: dict[str, list[float]] = {}
         self._axfr_notify_last_sent: dict[str, float] = {}
-        if "axfr_notify_all" in self.config:
-            logger.warning(
-                "axfr_notify_all is deprecated and ignored; use axfr_notify targets only."
-            )
 
         # Normalize DNS UPDATE configuration
         dns_update_cfg: Any = self.config.get("dns_update")

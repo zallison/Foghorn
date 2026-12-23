@@ -311,7 +311,7 @@ class ReloadResult:
 
 
 def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
-    """Brief: Resolve canonical server feature flags with legacy-key fallback.
+    """Brief: Resolve canonical server feature flags.
 
     Inputs:
       - server_cfg: Parsed `server` configuration mapping.
@@ -325,8 +325,6 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
 
     Notes:
       - Canonical keys are under `server.features`.
-      - Legacy `server.enable_ede` and `server.forward_local` remain supported.
-      - When both are set, `server.features.*` takes precedence.
     """
 
     cfg = server_cfg if isinstance(server_cfg, dict) else {}
