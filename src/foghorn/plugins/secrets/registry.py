@@ -2,7 +2,10 @@
 
 Inputs:
   - discover_secrets_backends() walks foghorn.plugins.secrets.* modules.
-  - get_secrets_backend_class() resolves alias or dotted import path.
+  - get_secrets_backend_class() resolves alias or dotted import path. Dotted
+    paths are restricted to the foghorn.plugins.secrets package: importing an
+    arbitrary config-supplied module would execute its side effects before any
+    subclass check, so non-allowlisted identifiers fail closed.
 
 Outputs:
   - Mapping of normalized aliases to SecretsStore subclasses.
@@ -23,6 +26,29 @@ from .base import SecretsStore
 
 _CAMEL_1 = re.compile(r"(.)([A-Z][a-z]+)")
 _CAMEL_2 = re.compile(r"([a-z0-9])([A-Z])")
+
+# Only modules under this package may be referenced by dotted import path.
+# The discovery registry walks exactly this package, so it is the only trust
+# boundary for config-supplied dotted identifiers.
+_SECRETS_BACKEND_PACKAGE = "foghorn.plugins.secrets"
+
+
+def _is_allowlisted_module_path(modname: str) -> bool:
+    """Brief: True when a dotted module path lives under the secrets package.
+
+    Inputs:
+      - modname: Module portion of a dotted backend identifier (no trailing
+        class name).
+
+    Outputs:
+      - bool: True only for the secrets package itself or modules strictly
+        under it (the '.' boundary rejects lookalike prefixes such as
+        'foghorn.plugins.secrets_evil').
+    """
+
+    return modname == _SECRETS_BACKEND_PACKAGE or modname.startswith(
+        _SECRETS_BACKEND_PACKAGE + "."
+    )
 
 
 @registered_lru_cache(maxsize=1024)
@@ -138,10 +164,18 @@ def get_secrets_backend_class(identifier: str) -> Type[SecretsStore]:
     """Brief: Resolve identifier to a SecretsStore subclass.
 
     Inputs:
-      - identifier: Dotted import path or alias.
+      - identifier: Dotted import path or alias. Dotted paths must resolve
+        under the foghorn.plugins.secrets package; everything else fails
+        closed without importing.
 
     Outputs:
       - SecretsStore subclass.
+
+    Raises:
+      - ValueError: Malformed dotted path, or a dotted path whose module is
+        not under the foghorn.plugins.secrets allowlist.
+      - TypeError: The resolved dotted path is not a SecretsStore subclass.
+      - KeyError: Unknown alias.
     """
 
     ident = str(identifier).strip()
@@ -149,6 +183,14 @@ def get_secrets_backend_class(identifier: str) -> Type[SecretsStore]:
         modname, _, classname = ident.rpartition(".")
         if not modname or not classname:
             raise ValueError(f"Invalid secrets backend path '{identifier}'")
+        # Fail closed BEFORE importing: a config-supplied dotted path would
+        # otherwise execute arbitrary module side effects before the subclass
+        # check below ever runs (security audit #51).
+        if not _is_allowlisted_module_path(modname):
+            raise ValueError(
+                f"Secrets backend path '{identifier}' must resolve under the "
+                f"{_SECRETS_BACKEND_PACKAGE} package (or use a backend alias)"
+            )
         module = importlib.import_module(modname)
         cls = getattr(module, classname)
         if not issubclass(cls, SecretsStore):

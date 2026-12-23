@@ -18,6 +18,8 @@ Outputs:
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +60,15 @@ _INLINE_FIELD_KEYS = frozenset(
         "password",
         "private_key_pem",
     }
+)
+
+# TLS entry path fields: (SecretRecord PEM attribute, accepted config keys in
+# precedence order). Explicit paths fail closed when missing/unreadable; only
+# keys_dir discovery warns and skips.
+_TLS_FILE_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("cert_pem", ("cert_file", "cert")),
+    ("key_pem", ("key_file", "key")),
+    ("ca_pem", ("ca_file", "ca")),
 )
 
 
@@ -161,6 +172,49 @@ def _sanitize_zone_name(zone_name: str) -> str:
     return name.replace(".", "_")
 
 
+def _write_private_key(path: Path, pem: bytes) -> None:
+    """Brief: Atomically write DNSSEC key material at 0600 permissions.
+
+    Inputs:
+      - path: Final key file path (under keys_dir).
+      - pem: Private key PEM bytes.
+
+    Outputs:
+      - None.
+
+    Raises:
+      - OSError when the temp file cannot be created/written/renamed, or when
+        the final file's 0600 permissions cannot be enforced; chmod failures
+        on key material are fatal (fail closed).
+
+    Notes:
+      - The temp file is created 0600 (mkstemp) and atomically renamed into
+        place, so the final path never exists with umask-default (e.g. 0644)
+        permissions; a failed chmod raises instead of warning.
+    """
+
+    fd, tmp_s = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(pem)
+        os.chmod(tmp_s, 0o600)
+        os.replace(tmp_s, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_s)
+        except OSError:
+            pass
+        raise
+    try:
+        path.chmod(0o600)
+    except OSError as exc:
+        raise OSError(
+            f"failed to chmod DNSSEC key file {path} to 0o600: {exc}"
+        ) from exc
+
+
 @secret_aliases("file", "files", "filesystem", "local")
 class FileSecrets(SecretsStore):
     """Brief: Local filesystem secrets backend.
@@ -250,29 +304,42 @@ class FileSecrets(SecretsStore):
         rec = SecretRecord(id=sid, type=secret_type, backend_id=self.backend_id)
 
         if secret_type == "tls":
-            cert_path = _resolve_path(
-                entry.get("cert_file") or entry.get("cert"), base=self._base
-            )
-            key_path = _resolve_path(
-                entry.get("key_file") or entry.get("key"), base=self._base
-            )
-            ca_path = _resolve_path(
-                entry.get("ca_file") or entry.get("ca"), base=self._base
-            )
-            if cert_path and cert_path.is_file():
-                rec.cert_pem = _read_bytes(cert_path)
-                rec.cert_path = str(cert_path)
-            if key_path and key_path.is_file():
-                rec.key_pem = _read_bytes(key_path)
-                rec.key_path = str(key_path)
-            if ca_path and ca_path.is_file():
-                rec.ca_pem = _read_bytes(ca_path)
-                rec.ca_path = str(ca_path)
-            if rec.cert_pem is None and rec.key_pem is None and rec.ca_pem is None:
+            tls_fields: list[tuple[str, str, Path]] = []
+            for pem_attr, config_keys in _TLS_FILE_FIELDS:
+                field_key = next((k for k in config_keys if entry.get(k)), None)
+                if field_key is None:
+                    continue
+                path = _resolve_path(entry.get(field_key), base=self._base)
+                if path is None:
+                    continue
+                if not path.is_file():
+                    raise ValueError(
+                        f"file secrets entry {sid!r} type=tls {field_key} file "
+                        f"{str(path)!r} is missing or not readable"
+                    )
+                tls_fields.append((pem_attr, field_key, path))
+            if not tls_fields:
                 raise ValueError(
                     f"file secrets entry {sid!r} type=tls requires readable "
                     "cert_file and/or key_file and/or ca_file"
                 )
+            for pem_attr, field_key, path in tls_fields:
+                try:
+                    pem = _read_bytes(path)
+                except OSError as exc:
+                    raise ValueError(
+                        f"file secrets entry {sid!r} type=tls {field_key} file "
+                        f"{str(path)!r} is not readable: {exc}"
+                    ) from exc
+                if pem_attr == "cert_pem":
+                    rec.cert_pem = pem
+                    rec.cert_path = str(path)
+                elif pem_attr == "key_pem":
+                    rec.key_pem = pem
+                    rec.key_path = str(path)
+                else:
+                    rec.ca_pem = pem
+                    rec.ca_path = str(path)
 
         elif secret_type == "tsig":
             rec.name = str(entry.get("name") or sid).strip() or None
@@ -283,6 +350,11 @@ class FileSecrets(SecretsStore):
                     f"file secrets entry {sid!r} type=tsig requires readable secret_file"
                 )
             rec.secret = _read_text(secret_file)
+            if not rec.secret:
+                raise ValueError(
+                    f"file secrets entry {sid!r} type=tsig secret_file file "
+                    f"{str(secret_file)!r} must be non-empty"
+                )
             extra: dict[str, Any] = {}
             for k in _TSIG_EXTRA_KEYS:
                 if k in entry:
@@ -290,18 +362,27 @@ class FileSecrets(SecretsStore):
             rec.extra = extra
 
         elif secret_type == "token":
-            value_file = _resolve_path(
-                entry.get("value_file")
-                or entry.get("token_file")
-                or entry.get("secret_file"),
-                base=self._base,
+            field_key = next(
+                (
+                    k
+                    for k in ("value_file", "token_file", "secret_file")
+                    if entry.get(k)
+                ),
+                None,
             )
+            raw_path = entry.get(field_key) if field_key else None
+            value_file = _resolve_path(raw_path, base=self._base)
             if not value_file or not value_file.is_file():
                 raise ValueError(
                     f"file secrets entry {sid!r} type=token requires readable "
                     "value_file (or token_file/secret_file)"
                 )
             rec.token = _read_text(value_file)
+            if not rec.token:
+                raise ValueError(
+                    f"file secrets entry {sid!r} type=token {field_key} file "
+                    f"{str(value_file)!r} must be non-empty"
+                )
 
         elif secret_type == "credentials":
             user_file = _resolve_path(
@@ -553,11 +634,7 @@ class FileSecrets(SecretsStore):
             self._keys_dir.mkdir(parents=True, exist_ok=True)
             sanitized = _sanitize_zone_name(stored.zone)
             key_path = self._keys_dir / f"domainkey_{sanitized}.{stored.key_type}.key"
-            key_path.write_bytes(stored.private_key_pem)
-            try:
-                key_path.chmod(0o600)
-            except Exception as exc:
-                logger.warning("Failed to chmod %s to 0o600: %s", key_path, exc)
+            _write_private_key(key_path, stored.private_key_pem)
 
     def reload(self) -> None:
         """Brief: Rebuild catalog from original config.

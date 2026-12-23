@@ -243,15 +243,25 @@ def test_file_tls_reads_pems_paths_and_aliases(tmp_path):
 
 
 def test_file_tls_missing_material_raises(tmp_path):
-    """Brief: TLS entry whose paths are all absent raises ValueError.
+    """Brief: TLS entries fail closed on absent explicit paths and no fields.
 
     Inputs:
-      - cert_file pointing at a nonexistent file; no key/ca fields.
+      - Entry with no path fields; cert_file missing; cert present but
+        key_file missing; missing 'cert' alias; path pointing at a directory.
     Outputs:
-      - ValueError mentioning type=tls requires readable.
+      - ValueError naming the offending field, or the requires-readable list
+        when no path field is set at all.
     """
 
-    with pytest.raises(ValueError, match="type=tls requires readable"):
+    with pytest.raises(
+        ValueError,
+        match=(r"type=tls requires readable cert_file and/or key_file and/or ca_file"),
+    ):
+        FileSecrets(entries=[{"id": "t", "type": "tls"}])
+
+    with pytest.raises(
+        ValueError, match=r"cert_file file .* is missing or not readable"
+    ):
         FileSecrets(
             entries=[
                 {
@@ -261,6 +271,77 @@ def test_file_tls_missing_material_raises(tmp_path):
                 }
             ]
         )
+
+    cert = _write(tmp_path / "c.pem", b"CERT")
+    with pytest.raises(
+        ValueError, match=r"key_file file .* is missing or not readable"
+    ):
+        FileSecrets(
+            entries=[
+                {
+                    "id": "t",
+                    "type": "tls",
+                    "cert_file": str(cert),
+                    "key_file": str(tmp_path / "nope.key"),
+                }
+            ]
+        )
+
+    with pytest.raises(ValueError, match=r"cert file .* is missing or not readable"):
+        FileSecrets(
+            entries=[{"id": "t", "type": "tls", "cert": str(tmp_path / "nope")}]
+        )
+
+    # A directory is not a readable file either.
+    with pytest.raises(
+        ValueError, match=r"cert_file file .* is missing or not readable"
+    ):
+        FileSecrets(entries=[{"id": "t", "type": "tls", "cert_file": str(tmp_path)}])
+
+
+def test_file_tls_unreadable_file_raises_value_error(tmp_path, monkeypatch):
+    """Brief: An existing but unreadable cert file raises ValueError, not OSError.
+
+    Inputs:
+      - cert_file exists; module _read_bytes patched to raise PermissionError.
+    Outputs:
+      - ValueError naming the entry id and cert_file field.
+    """
+
+    cert = _write(tmp_path / "c.pem", b"CERT")
+
+    def _boom(path: Path) -> bytes:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("foghorn.plugins.secrets.file._read_bytes", _boom)
+    with pytest.raises(ValueError, match=r"cert_file file .* is not readable"):
+        FileSecrets(entries=[{"id": "t", "type": "tls", "cert_file": str(cert)}])
+
+
+def test_file_tls_raise_names_entry_id_and_field(tmp_path):
+    """Brief: TLS failures name the entry id and the offending field.
+
+    Inputs:
+      - Entry with a distinct id whose explicit cert_file is missing.
+
+    Outputs:
+      - None; asserts the ValueError message contains both the entry id
+        and the cert_file field (never other entries' material).
+    """
+
+    with pytest.raises(ValueError) as excinfo:
+        FileSecrets(
+            entries=[
+                {
+                    "id": "web-tls",
+                    "type": "tls",
+                    "cert_file": str(tmp_path / "nope.pem"),
+                }
+            ]
+        )
+    message = str(excinfo.value)
+    assert "web-tls" in message
+    assert "cert_file" in message
 
 
 def test_file_tls_empty_file_accepted(tmp_path):
@@ -353,20 +434,21 @@ def test_file_token_field_precedence(tmp_path):
 
 
 def test_file_token_missing_and_empty(tmp_path):
-    """Brief: Token without readable file raises; empty file reads as ''.
+    """Brief: Token without readable file raises; empty file contents raise.
 
     Inputs:
       - Entry with no value field, and one whose file is empty.
     Outputs:
-      - ValueError for the missing file; empty-string token for the empty file.
+      - ValueError for the missing file; ValueError naming the entry id and
+        value_file for empty file contents (fail closed, audit #48).
     """
 
     with pytest.raises(ValueError, match="type=token requires readable"):
         FileSecrets(entries=[{"id": "a", "type": "token"}])
 
     v = _write(tmp_path / "v", b"")
-    store = FileSecrets(entries=[{"id": "b", "type": "token", "value_file": str(v)}])
-    assert store.get("b").token == ""
+    with pytest.raises(ValueError, match=r"entry 'b' type=token value_file"):
+        FileSecrets(entries=[{"id": "b", "type": "token", "value_file": str(v)}])
 
 
 def test_file_dnssec_reads_key_and_normalizes(tmp_path):
@@ -531,6 +613,37 @@ def test_file_keys_dir_not_a_directory_warns(tmp_path, caplog):
     assert store.list() == []
 
 
+def test_file_keys_dir_unreadable_key_warns_and_skips(tmp_path, monkeypatch, caplog):
+    """Brief: Discovery warns and skips unreadable keys; readable ones index.
+
+    Inputs:
+      - keys_dir with two domainkey_*.ksk.key files; read_bytes fails for one.
+
+    Outputs:
+      - The unreadable key is skipped with a warning naming the path; the
+        readable key is still indexed (discovery never raises).
+    """
+
+    keys = tmp_path / "keys"
+    _write(keys / "domainkey_ok_org.ksk.key", b"KEY-OK")
+    _write(keys / "domainkey_bad_org.ksk.key", b"KEY-BAD")
+
+    real_read_bytes = Path.read_bytes
+
+    def _boom(path):
+        if path.name.startswith("domainkey_bad_org"):
+            raise PermissionError("denied")
+        return real_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", _boom)
+    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.file"):
+        store = FileSecrets(keys_dir=str(keys))
+
+    assert store.get("ok.org-ksk") is not None
+    assert store.get("bad.org-ksk") is None
+    assert "Failed reading DNSSEC key" in caplog.text
+
+
 def test_file_validate_connection_tolerates_missing_keys_dir(tmp_path, caplog):
     """Brief: validate_connection returns True and debug-logs a missing keys_dir.
 
@@ -556,7 +669,7 @@ def test_file_get_strips_id_and_returns_copy(tmp_path):
       - Record with backend_id applied; None for misses; store unchanged.
     """
 
-    v = _write(tmp_path / "v", b"")
+    v = _write(tmp_path / "v", b"tok")
     store = FileSecrets(entries=[{"id": "s1", "type": "token", "value_file": str(v)}])
     store.backend_id = "backend-1"
 
@@ -634,13 +747,13 @@ def test_file_put_dnssec_writes_keys_dir_with_mode_600(tmp_path):
     assert store.get("new.org-ksk").private_key_pem == b"NEWKEY"
 
 
-def test_file_put_dnssec_chmod_failure_warns(tmp_path, monkeypatch, caplog):
-    """Brief: chmod failure while writing a dnssec key logs a warning.
+def test_file_put_dnssec_chmod_failure_raises(tmp_path, monkeypatch):
+    """Brief: chmod failure while writing a dnssec key is fatal (audit #11).
 
     Inputs:
       - Path.chmod patched to raise; put() with a dnssec record.
     Outputs:
-      - Key file still written; 'Failed to chmod' warning logged.
+      - put() raises OSError naming the chmod failure instead of only warning.
     """
 
     keys = tmp_path / "keys"
@@ -651,7 +764,7 @@ def test_file_put_dnssec_chmod_failure_warns(tmp_path, monkeypatch, caplog):
         raise OSError("chmod denied")
 
     monkeypatch.setattr(Path, "chmod", _boom)
-    with caplog.at_level(logging.WARNING, logger="foghorn.plugins.secrets.file"):
+    with pytest.raises(OSError, match="failed to chmod"):
         store.put(
             SecretRecord(
                 id="c.org-ksk",
@@ -661,8 +774,6 @@ def test_file_put_dnssec_chmod_failure_warns(tmp_path, monkeypatch, caplog):
                 private_key_pem=b"K",
             )
         )
-    assert "Failed to chmod" in caplog.text
-    assert (keys / "domainkey_c_org.ksk.key").read_bytes() == b"K"
 
 
 def test_file_put_dnssec_without_keys_dir_or_fields_no_write(tmp_path):

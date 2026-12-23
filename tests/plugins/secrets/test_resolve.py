@@ -601,16 +601,17 @@ def test_materialize_unresolvable_config_path_falls_back_to_temp(
     assert "keys" not in written.parent.name
 
 
-def test_materialize_staging_chmod_failures_are_tolerated(
-    router_with_tls, tmp_path, monkeypatch
+def test_materialize_staging_chmod_failures_are_logged(
+    router_with_tls, tmp_path, monkeypatch, caplog
 ):
-    """Brief: chmod failures while staging PEMs are swallowed.
+    """Brief: chmod failures while staging PEMs are logged, not swallowed (#12).
 
     Inputs:
       - router_with_tls fixture; Path.chmod patched to raise OSError.
 
     Outputs:
-      - Asserts the PEM is still written with correct content.
+      - Asserts the PEM is still written at 0600 (mkstemp-from-creation) and
+        both staging-dir and final-file chmod failures are logged.
     """
 
     rt, _store = router_with_tls
@@ -620,14 +621,73 @@ def test_materialize_staging_chmod_failures_are_tolerated(
 
     monkeypatch.setattr(Path, "chmod", _boom)
     config_path = tmp_path / "conf" / "foghorn.yaml"
+    with caplog.at_level(logging.WARNING, logger=resolve_mod.logger.name):
+        out = materialize_tls_paths(
+            {"cert_secret": {"id": "b1", "key": "tls1"}},
+            router=rt,
+            prefix="fh",
+            config_path=str(config_path),
+        )
+    staged = Path(out["cert_file"])
+    assert staged.read_bytes() == b"CERT"
+    assert staged.stat().st_mode & 0o777 == 0o600
+    assert "Failed to chmod TLS staging dir" in caplog.text
+    assert "Failed to chmod" in caplog.text
+
+
+def test_materialize_staging_leaves_no_temp_files(router_with_tls, tmp_path):
+    """Brief: Staged PEM writes rename atomically leaving no temp residue (#12).
+
+    Inputs:
+      - router_with_tls fixture; config_path forcing the staging branch.
+
+    Outputs:
+      - Asserts the staging dir holds only the final PEM.
+    """
+
+    rt, _store = router_with_tls
+    config_path = tmp_path / "conf" / "foghorn.yaml"
     out = materialize_tls_paths(
         {"cert_secret": {"id": "b1", "key": "tls1"}},
         router=rt,
         prefix="fh",
         config_path=str(config_path),
     )
-    staged = Path(out["cert_file"])
-    assert staged.read_bytes() == b"CERT"
+    staging = tmp_path / "conf" / "keys" / ".foghorn-secrets-tls"
+    assert sorted(p.name for p in staging.iterdir()) == ["fh-cert.pem"]
+    assert Path(out["cert_file"]).read_bytes() == b"CERT"
+
+
+def test_materialize_staging_write_failure_is_caught(
+    router_with_tls, tmp_path, monkeypatch, caplog
+):
+    """Brief: A staging rename failure is logged and skipped, not propagated.
+
+    Inputs:
+      - router_with_tls fixture; os.replace patched to raise OSError.
+
+    Outputs:
+      - Asserts no cert_file key added, warning logged, no temp residue.
+    """
+
+    rt, _store = router_with_tls
+    config_path = tmp_path / "conf" / "foghorn.yaml"
+
+    def _boom(src: str, dst: str) -> None:
+        raise OSError("rename denied")
+
+    monkeypatch.setattr(resolve_mod.os, "replace", _boom)
+    with caplog.at_level(logging.WARNING, logger=resolve_mod.logger.name):
+        out = materialize_tls_paths(
+            {"cert_secret": {"id": "b1", "key": "tls1"}},
+            router=rt,
+            prefix="fh",
+            config_path=str(config_path),
+        )
+    assert "cert_file" not in out
+    assert "Failed materializing TLS cert path" in caplog.text
+    staging = tmp_path / "conf" / "keys" / ".foghorn-secrets-tls"
+    assert not any(p.name.endswith(".tmp") for p in staging.iterdir())
 
 
 def test_materialize_blank_config_path_uses_temp_dir(router_with_tls, tmp_path):

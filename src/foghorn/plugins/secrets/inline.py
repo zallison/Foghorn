@@ -52,6 +52,9 @@ _FILE_FIELD_KEYS = frozenset(
         "secret_file",
         "value_file",
         "token_file",
+        "username_file",
+        "user_file",
+        "password_file",
         "private_key_file",
         "keys_dir",
         "root",
@@ -178,7 +181,12 @@ class InlineSecrets(SecretsStore):
                 raise ValueError(
                     f"inline secrets entry {sid!r} type=tsig requires secret"
                 )
-            rec.secret = str(entry.get("secret"))
+            secret_s = str(entry.get("secret")).strip()
+            if not secret_s:
+                raise ValueError(
+                    f"inline secrets entry {sid!r} type=tsig secret must be non-empty"
+                )
+            rec.secret = secret_s
             extra: dict[str, Any] = {}
             for k in _TSIG_EXTRA_KEYS:
                 if k in entry:
@@ -186,17 +194,21 @@ class InlineSecrets(SecretsStore):
             rec.extra = extra
 
         elif secret_type == "token":
-            if entry.get("token") is not None:
-                rec.token = str(entry.get("token"))
-            elif entry.get("value") is not None:
-                rec.token = str(entry.get("value"))
-            elif entry.get("secret") is not None:
-                rec.token = str(entry.get("secret"))
-            else:
+            token_field = next(
+                (k for k in ("token", "value", "secret") if entry.get(k) is not None),
+                None,
+            )
+            if token_field is None:
                 raise ValueError(
                     f"inline secrets entry {sid!r} type=token requires "
                     "token, value, or secret"
                 )
+            token_s = str(entry.get(token_field)).strip()
+            if not token_s:
+                raise ValueError(
+                    f"inline secrets entry {sid!r} type=token {token_field} must be non-empty"
+                )
+            rec.token = token_s
 
         elif secret_type == "credentials":
             user = entry.get("username")

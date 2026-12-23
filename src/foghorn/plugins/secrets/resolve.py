@@ -11,6 +11,7 @@ Outputs:
 from __future__ import annotations
 
 import logging
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -240,6 +241,47 @@ def resolve_tls_material(
     return None
 
 
+def _write_staged_pem(staging_dir: Path, path: Path, pem: bytes) -> None:
+    """Brief: Write staged TLS PEM material atomically at 0600 permissions.
+
+    Inputs:
+      - staging_dir: Directory for the temp file (same filesystem as the final
+        path so the rename is atomic).
+      - path: Final PEM path to atomically replace.
+      - pem: PEM bytes to write.
+
+    Outputs:
+      - None.
+
+    Raises:
+      - OSError when the temp file cannot be created/written/renamed.
+
+    Notes:
+      - The temp file is created 0600 (mkstemp) and atomically renamed into
+        place, so the final path never exists with umask-default permissions.
+        A failed final chmod is logged (the file is already 0600 from creation).
+    """
+
+    fd, tmp_s = tempfile.mkstemp(
+        dir=str(staging_dir), prefix=f"{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(pem)
+        os.chmod(tmp_s, 0o600)
+        os.replace(tmp_s, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_s)
+        except OSError:
+            pass
+        raise
+    try:
+        path.chmod(0o600)
+    except OSError as exc:
+        logger.warning("Failed to chmod %s to 0o600: %s", path, exc)
+
+
 def materialize_tls_paths(
     cfg: dict[str, Any],
     *,
@@ -324,14 +366,14 @@ def materialize_tls_paths(
                 staging_dir.mkdir(parents=True, exist_ok=True)
                 try:
                     staging_dir.chmod(0o700)
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.warning(
+                        "Failed to chmod TLS staging dir %s to 0o700: %s",
+                        staging_dir,
+                        exc,
+                    )
                 path = staging_dir / f"{prefix}-{field}.pem"
-                path.write_bytes(pem)
-                try:
-                    path.chmod(0o600)
-                except Exception:
-                    pass
+                _write_staged_pem(staging_dir, path, pem)
                 out[path_key] = str(path)
             else:
                 fd, path_s = tempfile.mkstemp(

@@ -29,8 +29,9 @@ Notes:
     ``yaml``, ``yaml_files`` (``json*`` kept for backward compatibility).
   - put() updates the in-memory catalog only; source files are never rewritten
     (a JSONC/YAML round-trip would destroy comments).
-  - Explicitly listed files fail startup when missing/malformed; files
-    discovered under ``dir`` that fail to load are warned and skipped.
+  - Explicitly listed files fail startup when missing, malformed, or
+    unreadable; files discovered under ``dir`` that fail to load are warned
+    and skipped.
 """
 
 from __future__ import annotations
@@ -728,8 +729,9 @@ class CatalogSecrets(SecretsStore):
             (``<variant>:<id>`` keys).
 
         Notes:
-          - Explicit files raise on missing/malformed content; dir-discovered
-            files warn and skip.
+          - Explicit files raise on any load failure (missing, malformed,
+            unreadable, or undecodable content); dir-discovered files warn
+            and skip.
         """
 
         self._records.clear()
@@ -741,7 +743,11 @@ class CatalogSecrets(SecretsStore):
             fmt = _resolved_format(spec, backend_format=self._backend_format)
             try:
                 pairs = self._load_file(spec, fmt=fmt)
-            except ValueError:
+            except (ValueError, OSError, UnicodeDecodeError):
+                # UnicodeDecodeError is a ValueError subclass; it is listed
+                # explicitly so discovered-file skipping covers decode and I/O
+                # failures too (security audit #50). Explicit files always
+                # re-raise: configured secrets paths fail closed (AGENTS.md).
                 if not spec.explicit:
                     logger.warning(
                         "Failed loading catalog secrets file %s; skipping",

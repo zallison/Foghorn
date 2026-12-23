@@ -425,3 +425,119 @@ def test_unknown_type_meta_strips_secrets(tmp_path: Path) -> None:
     assert rec.meta.get("note") == "keep"
     assert "token" not in rec.meta
     assert rec.token is None
+
+
+def test_dir_discovered_undecodable_file_warns_and_skips(
+    tmp_path: Path, caplog
+) -> None:
+    """Brief: A dir-discovered file with invalid UTF-8 is skipped (#50).
+
+    Inputs:
+      - good.json with a valid entry, bad.json with invalid UTF-8 bytes.
+
+    Outputs:
+      - None; asserts the good file loads, the bad one is skipped with a
+        warning naming its path (no decode error escapes).
+    """
+
+    (tmp_path / "good.json").write_text(
+        json.dumps([{"id": "ok", "type": "token", "token": "v"}]),
+        encoding="utf-8",
+    )
+    (tmp_path / "bad.json").write_bytes(b'{"id": "bad", "token": "\xff\xfe"}')
+
+    with caplog.at_level("WARNING", logger="foghorn.plugins.secrets.catalog_secrets"):
+        store = CatalogSecrets(dir=str(tmp_path))
+
+    assert store.get("ok") is not None
+    assert store.get("bad") is None
+    assert any(
+        "bad.json" in r.message and "skipping" in r.message for r in caplog.records
+    )
+
+
+def test_dir_discovered_unreadable_file_warns_and_skips(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """Brief: A dir-discovered file whose read fails with OSError is skipped.
+
+    Inputs:
+      - good.json (valid) and locked.json (content fine, read simulated to
+        fail with PermissionError via monkeypatch).
+
+    Outputs:
+      - None; asserts the good file loads and the unreadable one is skipped
+        with a warning, rather than aborting startup.
+    """
+
+    (tmp_path / "good.json").write_text(
+        json.dumps([{"id": "ok", "type": "token", "token": "v"}]),
+        encoding="utf-8",
+    )
+    locked = tmp_path / "locked.json"
+    locked.write_text(
+        json.dumps([{"id": "locked", "type": "token", "token": "v"}]),
+        encoding="utf-8",
+    )
+
+    real_read_text = Path.read_text
+
+    def _fake_read_text(self, *args, **kwargs):
+        if self == locked:
+            raise PermissionError(13, "Permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _fake_read_text)
+
+    with caplog.at_level("WARNING", logger="foghorn.plugins.secrets.catalog_secrets"):
+        store = CatalogSecrets(dir=str(tmp_path))
+
+    assert store.get("ok") is not None
+    assert store.get("locked") is None
+    assert any(
+        "locked.json" in r.message and "skipping" in r.message for r in caplog.records
+    )
+
+
+def test_explicit_undecodable_file_raises(tmp_path: Path) -> None:
+    """Brief: An explicitly listed file with invalid UTF-8 fails closed (#50).
+
+    Inputs:
+      - secrets.json containing invalid UTF-8 bytes, listed in files.
+
+    Outputs:
+      - None; asserts UnicodeDecodeError propagates (explicit secrets paths
+        are never silently skipped).
+    """
+
+    path = tmp_path / "secrets.json"
+    path.write_bytes(b'{"id": "x", "token": "\xff\xfe"}')
+
+    with pytest.raises(UnicodeDecodeError):
+        CatalogSecrets(files=[str(path)])
+
+
+def test_explicit_unreadable_file_raises(tmp_path: Path, monkeypatch) -> None:
+    """Brief: An explicitly listed file whose read fails raises (#50).
+
+    Inputs:
+      - secrets.json with valid content, read simulated to fail with
+        PermissionError via monkeypatch.
+
+    Outputs:
+      - None; asserts PermissionError propagates instead of being skipped.
+    """
+
+    path = _write(tmp_path, "secrets.json", "[]")
+
+    real_read_text = Path.read_text
+
+    def _fake_read_text(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "Permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _fake_read_text)
+
+    with pytest.raises(PermissionError):
+        CatalogSecrets(files=[str(path)])

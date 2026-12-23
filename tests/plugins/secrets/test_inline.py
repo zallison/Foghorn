@@ -469,3 +469,80 @@ def test_inline_unknown_type_meta_strips_secrets():
     assert rec.meta.get("note") == "keep"
     assert "token" not in rec.meta
     assert rec.token is None
+
+
+def test_inline_tsig_empty_secret_raises():
+    """Brief: TSIG secret present but empty/whitespace fails closed (audit #48).
+
+    Inputs:
+      - tsig entries with empty and whitespace-only secret values.
+
+    Outputs:
+      - Asserts ValueError naming the entry id and the secret field.
+    """
+
+    for secret in ("", "   ", "\n\t"):
+        with pytest.raises(
+            ValueError, match=r"entry 'ts' type=tsig secret must be non-empty"
+        ):
+            InlineSecrets(
+                entries=[_entry(id="ts", type="tsig", token=None, secret=secret)]
+            )
+
+
+def test_inline_token_empty_values_raise_without_fallthrough():
+    """Brief: Empty token/value/secret raise naming the field, no fall-through.
+
+    Inputs:
+      - Token entries with an empty preferred field and non-empty others.
+
+    Outputs:
+      - Asserts ValueError names the explicitly-present empty field.
+    """
+
+    with pytest.raises(
+        ValueError, match=r"entry 'a' type=token token must be non-empty"
+    ):
+        InlineSecrets(entries=[_entry(id="a", token="", value="vl", secret="sc")])
+
+    with pytest.raises(
+        ValueError, match=r"entry 'b' type=token value must be non-empty"
+    ):
+        InlineSecrets(
+            entries=[_entry(id="b", type="token", token=None, value="  ", secret=None)]
+        )
+
+    with pytest.raises(
+        ValueError, match=r"entry 'c' type=token secret must be non-empty"
+    ):
+        InlineSecrets(
+            entries=[_entry(id="c", type="token", token=None, value=None, secret=" \n")]
+        )
+
+
+def test_inline_rejects_username_user_password_file_fields():
+    """Brief: username_file/user_file/password_file are refused on inline entries.
+
+    Inputs:
+      - Entries carrying each of the three credential file fields (audit #49).
+
+    Outputs:
+      - Asserts ValueError lists the offending field; None-valued fields pass.
+    """
+
+    for field in ("username_file", "user_file", "password_file"):
+        with pytest.raises(ValueError, match=rf"has file fields \['{field}'\]"):
+            InlineSecrets(entries=[_entry(id="f1", **{field: "/etc/secret"})])
+
+    store = InlineSecrets(
+        entries=[
+            _entry(
+                id="f2",
+                cert_file=None,
+                username_file=None,
+                user_file=None,
+                password_file=None,
+            )
+        ]
+    )
+    assert store.list()[0].id == "f2"

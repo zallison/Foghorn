@@ -163,11 +163,52 @@ def test_get_secrets_backend_class_dotted_path_wrong_type_raises() -> None:
       - None.
 
     Outputs:
-      - None; asserts the issubclass guard rejects foreign classes.
+      - None; asserts the issubclass guard rejects foreign classes that live
+        under the allowlisted secrets package.
     """
 
     with pytest.raises(TypeError, match="not a SecretsStore subclass"):
-        get_secrets_backend_class("collections.OrderedDict")
+        get_secrets_backend_class("foghorn.plugins.secrets.base.SecretRecord")
+
+
+@pytest.mark.parametrize(
+    "ident",
+    [
+        "os.path.splitext",
+        "foghorn.plugins.secrets_evil.Evil",
+        "collections.OrderedDict",
+    ],
+)
+def test_get_secrets_backend_class_non_allowlisted_path_raises(ident: str) -> None:
+    """Brief: Dotted paths outside the secrets package fail closed.
+
+    Inputs:
+      - ident: Dotted identifier whose module is not under
+        foghorn.plugins.secrets (including a lookalike prefix).
+
+    Outputs:
+      - None; asserts ValueError naming the identifier. The gate runs before
+        importlib.import_module, so importable targets like os.path cannot
+        slip through to the TypeError branch.
+    """
+
+    with pytest.raises(ValueError, match="must resolve under the foghorn"):
+        get_secrets_backend_class(ident)
+
+
+def test_get_secrets_backend_class_package_itself_resolves_reexport() -> None:
+    """Brief: The secrets package itself is allowlisted for re-exported classes.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts 'foghorn.plugins.secrets.SecretsStore' resolves to the
+        base class re-exported by the package __init__.
+    """
+
+    cls = get_secrets_backend_class("foghorn.plugins.secrets.SecretsStore")
+    assert cls is SecretsStore
 
 
 def test_get_secrets_backend_class_unknown_alias_raises_with_suggestions() -> None:
