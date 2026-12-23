@@ -300,22 +300,16 @@ def configure_trust_anchors_from_dnssec_cfg(
     """
 
     cfg = dnssec_cfg if isinstance(dnssec_cfg, dict) else {}
-    ta_mode = str(
-        cfg.get("trust_anchor_mode") or cfg.get("trust_anchors_mode") or "static"
-    ).lower()
+    ta_mode = str(cfg.get("trust_anchor_mode") or cfg.get("trust_anchors_mode") or "static").lower()
     raw_store = (
-        cfg.get("trust_anchor_store_path")
-        or cfg.get("store_path")
-        or cfg.get("trust_anchors_path")
+        cfg.get("trust_anchor_store_path") or cfg.get("store_path") or cfg.get("trust_anchors_path")
     )
     store_path = None
     if raw_store is not None and str(raw_store).strip():
         if enforce_data_root:
             from foghorn.utils.safe_paths import enforce_data_root_path
 
-            store_path = enforce_data_root_path(
-                raw_store, kind="DNSSEC trust_anchor_store_path"
-            )
+            store_path = enforce_data_root_path(raw_store, kind="DNSSEC trust_anchor_store_path")
         else:
             store_path = str(raw_store).strip()
     try:
@@ -359,9 +353,7 @@ def apply_dnssec_validation_runtime(
       - None. Raises ValueError on bad store paths.
     """
 
-    configure_trust_anchors_from_dnssec_cfg(
-        dnssec_cfg, enforce_data_root=enforce_data_root
-    )
+    configure_trust_anchors_from_dnssec_cfg(dnssec_cfg, enforce_data_root=enforce_data_root)
     mode = str(dnssec_mode or "ignore").lower()
     validation = str(dnssec_validation or "upstream_ad").lower()
     if mode == "validate" and validation in {"local", "local_extended"}:
@@ -440,7 +432,7 @@ class _RecursiveValidationResolver:
         if isinstance(rdtype, str):
             rdtype_text = rdtype
         else:
-            rdtype_text = dns.rdatatype.to_text(rdtype)
+            rdtype_text = dns.rdatatype.to_text(dns.rdatatype.RdataType(rdtype))
 
         # Build a DNS query with EDNS(0) + DO bit set so that upstream
         # authorities can return DNSSEC material when available.
@@ -473,6 +465,13 @@ class _RecursiveValidationResolver:
             raise dns.resolver.NoAnswer(f"No RRset for {owner} {rdtype_text}")
 
         return _RecursiveAnswer(rrset, resp)
+
+
+# Resolver objects the DNSSEC helper chain accepts: either dnspython's
+# Resolver or the RecursiveResolver-backed shim above. Both expose
+# resolve(name, rdtype, raise_on_no_answer) returning an object with
+# .rrset / .response, so they are used interchangeably downstream.
+_ResolverArg = dns.resolver.Resolver | _RecursiveValidationResolver
 
 
 def _resolver(
@@ -521,8 +520,8 @@ def _resolver(
 
 
 def _fetch(
-    r: dns.resolver.Resolver, name: dns.name.Name, rdtype: str
-) -> dns.resolver.Answer:
+    r: _ResolverArg, name: dns.name.Name, rdtype: str
+) -> dns.resolver.Answer | _RecursiveAnswer:
     return r.resolve(name, rdtype, raise_on_no_answer=True)
 
 
@@ -550,9 +549,7 @@ def _baked_in_root_dnskey_rrset() -> dns.rrset.RRset:
     return rrset
 
 
-def _merge_dnskey_rrset(
-    base: dns.rrset.RRset | None, extra: list | None
-) -> dns.rrset.RRset | None:
+def _merge_dnskey_rrset(base: dns.rrset.RRset | None, extra: list | None) -> dns.rrset.RRset | None:
     """Brief: Merge extra DNSKEY rdatas into a copy of base.
 
     Inputs:
@@ -647,9 +644,7 @@ def _root_dnskey_rrset() -> dns.rrset.RRset | None:
         return None
 
 
-def _maybe_rfc5011_update_from_live_dnskey(
-    zone: str, live_dnskey: dns.rrset.RRset
-) -> None:
+def _maybe_rfc5011_update_from_live_dnskey(zone: str, live_dnskey: dns.rrset.RRset) -> None:
     """Brief: Feed an authenticated live DNSKEY set into the RFC 5011 store.
 
     Inputs:
@@ -734,8 +729,7 @@ def _ds_matches_dnskey(
             for algorithm in (dns.dnssec.DSDigest.SHA256, dns.dnssec.DSDigest.SHA1):
                 computed = dns.dnssec.make_ds(child, dnskey, algorithm)
                 if any(
-                    x.digest == computed.digest and x.key_tag == computed.key_tag
-                    for x in ds_rrset
+                    x.digest == computed.digest and x.key_tag == computed.key_tag for x in ds_rrset
                 ):
                     return True
         except Exception:
@@ -743,9 +737,7 @@ def _ds_matches_dnskey(
     return False
 
 
-def _find_zone_apex(
-    r: dns.resolver.Resolver, qname: dns.name.Name
-) -> dns.name.Name | None:
+def _find_zone_apex(r: _ResolverArg, qname: dns.name.Name) -> dns.name.Name | None:
     """Return the closest zone apex that publishes a DNSKEY for qname.
 
     Inputs:
@@ -786,9 +778,7 @@ def _evict_expired_cache_entries(
     Outputs:
       - None
     """
-    expired_keys = [
-        key for key, (_rrset, expires_at) in cache.items() if now >= expires_at
-    ]
+    expired_keys = [key for key, (_rrset, expires_at) in cache.items() if now >= expires_at]
     for key in expired_keys:
         cache.pop(key, None)
 
@@ -813,9 +803,7 @@ def _enforce_cache_entry_limit(
         cache.pop(key, None)
 
 
-def _fetch_dnskey_cached(
-    r: dns.resolver.Resolver, name: dns.name.Name
-) -> dns.rrset.RRset:
+def _fetch_dnskey_cached(r: _ResolverArg, name: dns.name.Name) -> dns.rrset.RRset:
     """Fetch and cache the DNSKEY RRset for name.
 
     Cache lifetime is based on the RRset TTL, clamped to
@@ -832,6 +820,8 @@ def _fetch_dnskey_cached(
         _DNSKEY_CACHE.pop(key, None)
         # Expired entry; fall through to refresh.
     rr = _fetch(r, name, "DNSKEY").rrset
+    if rr is None:  # pragma: no cover - raise_on_no_answer=True guarantees an RRset
+        raise dns.resolver.NoAnswer(f"No DNSKEY RRset for {name}")
     ttl = getattr(rr, "ttl", _MAX_KEY_CACHE_TTL_SECONDS)
     ttl = max(0, min(int(ttl), _MAX_KEY_CACHE_TTL_SECONDS))
     _DNSKEY_CACHE[key] = (rr, now + ttl)
@@ -839,7 +829,7 @@ def _fetch_dnskey_cached(
     return rr
 
 
-def _fetch_ds_cached(r: dns.resolver.Resolver, name: dns.name.Name) -> dns.rrset.RRset:
+def _fetch_ds_cached(r: _ResolverArg, name: dns.name.Name) -> dns.rrset.RRset:
     """Fetch and cache the DS RRset for name.
 
     Cache lifetime is based on the RRset TTL, clamped to
@@ -855,6 +845,8 @@ def _fetch_ds_cached(r: dns.resolver.Resolver, name: dns.name.Name) -> dns.rrset
             return rrset
         _DS_CACHE.pop(key, None)
     rr = _fetch(r, name, "DS").rrset
+    if rr is None:  # pragma: no cover - raise_on_no_answer=True guarantees an RRset
+        raise dns.resolver.NoAnswer(f"No DS RRset for {name}")
     ttl = getattr(rr, "ttl", _MAX_KEY_CACHE_TTL_SECONDS)
     ttl = max(0, min(int(ttl), _MAX_KEY_CACHE_TTL_SECONDS))
     _DS_CACHE[key] = (rr, now + ttl)
@@ -918,7 +910,7 @@ def _rrset_contains_any_dnskey(
 
 
 def _fetch_rrset_and_rrsig(
-    r: dns.resolver.Resolver,
+    r: _ResolverArg,
     name: dns.name.Name,
     rdtype: str,
     covered_type: int,
@@ -958,7 +950,7 @@ def _fetch_rrset_and_rrsig(
 
 
 def _fetch_dnskey_and_rrsig(
-    r: dns.resolver.Resolver, name: dns.name.Name
+    r: _ResolverArg, name: dns.name.Name
 ) -> tuple[dns.rrset.RRset, dns.rrset.RRset | None]:
     """Fetch DNSKEY RRset and its covering RRSIG(DNSKEY) for the given owner.
 
@@ -973,7 +965,7 @@ def _fetch_dnskey_and_rrsig(
 
 
 def _fetch_ds_and_rrsig(
-    r: dns.resolver.Resolver, name: dns.name.Name
+    r: _ResolverArg, name: dns.name.Name
 ) -> tuple[dns.rrset.RRset, dns.rrset.RRset | None]:
     """Fetch DS RRset and its covering RRSIG(DS) for the given owner.
 
@@ -988,7 +980,7 @@ def _fetch_ds_and_rrsig(
 
 
 def _validate_chain(
-    r: dns.resolver.Resolver, apex: dns.name.Name
+    r: _ResolverArg, apex: dns.name.Name
 ) -> (
     dns.rrset.RRset | None
 ):  # pragma: no cover - networked DNSSEC chain validation exercised via higher-level tests
@@ -1016,9 +1008,7 @@ def _validate_chain(
             parent = custom_start
             anchor_keys = _dnskey_rrset_for_zone(parent.to_text())
             if anchor_keys is None:
-                logger.debug(
-                    "_validate_chain: missing custom DNSKEY anchors for %s", parent
-                )
+                logger.debug("_validate_chain: missing custom DNSKEY anchors for %s", parent)
                 return None
             try:
                 parent_dnskey, parent_dnskey_sig = _fetch_dnskey_and_rrsig(r, parent)
@@ -1036,14 +1026,10 @@ def _validate_chain(
                 )
                 return None
             if parent_dnskey_sig is None:
-                logger.debug(
-                    "_validate_chain: missing RRSIG(DNSKEY) at custom TA %s", parent
-                )
+                logger.debug("_validate_chain: missing RRSIG(DNSKEY) at custom TA %s", parent)
                 return None
             try:
-                dns.dnssec.validate(
-                    parent_dnskey, parent_dnskey_sig, {parent: anchor_keys}
-                )
+                dns.dnssec.validate(parent_dnskey, parent_dnskey_sig, {parent: anchor_keys})
             except Exception as e:
                 logger.warning(
                     "_validate_chain: custom-TA DNSKEY RRSIG validation failed for %s: %s",
@@ -1069,9 +1055,7 @@ def _validate_chain(
             )
             # Fail closed: live root DNSKEY must contain our trust anchor material.
             if not _rrset_contains_any_dnskey(parent_dnskey, root_keys):
-                logger.warning(
-                    "_validate_chain: live root DNSKEY does not contain trust anchor"
-                )
+                logger.warning("_validate_chain: live root DNSKEY does not contain trust anchor")
                 return None
             if parent_dnskey_sig is None:
                 logger.debug("_validate_chain: missing RRSIG(DNSKEY) at root")
@@ -1079,13 +1063,9 @@ def _validate_chain(
             try:
                 # Validate using anchor keys only so a forged self-consistent root
                 # set (attacker ZSK + included public KSK) cannot pass.
-                dns.dnssec.validate(
-                    parent_dnskey, parent_dnskey_sig, {dns.name.root: root_keys}
-                )
+                dns.dnssec.validate(parent_dnskey, parent_dnskey_sig, {dns.name.root: root_keys})
             except Exception as e:
-                logger.warning(
-                    "_validate_chain: root DNSKEY RRSIG validation failed: %s", e
-                )
+                logger.warning("_validate_chain: root DNSKEY RRSIG validation failed: %s", e)
                 return None
             # Authenticated live root set may drive RFC 5011 store updates.
             _maybe_rfc5011_update_from_live_dnskey(".", parent_dnskey)
@@ -1108,14 +1088,10 @@ def _validate_chain(
             cur = cur.parent()
         if cur != parent and parent != dns.name.root:
             # apex is not under the chosen custom TA
-            logger.debug(
-                "_validate_chain: apex %s is not under trust start %s", apex, parent
-            )
+            logger.debug("_validate_chain: apex %s is not under trust start %s", apex, parent)
             return None
         for child in reversed(labels):
-            logger.debug(
-                "_validate_chain: descending to child=%s from parent=%s", child, parent
-            )
+            logger.debug("_validate_chain: descending to child=%s from parent=%s", child, parent)
             child_text = child.to_text()
             custom_ds_list = list(_CUSTOM_DS_ANCHORS.get(child_text) or [])
             ds = None
@@ -1136,9 +1112,7 @@ def _validate_chain(
                 except Exception as e:
                     # No DS for this child — treat the delegation as insecure and
                     # stop strict validation.
-                    logger.debug(
-                        "_validate_chain: DS fetch failed for %s: %s", child, e
-                    )
+                    logger.debug("_validate_chain: DS fetch failed for %s: %s", child, e)
                     return None
                 if ds_sig is None:
                     logger.debug("_validate_chain: missing RRSIG(DS) for %s", child)
@@ -1172,9 +1146,7 @@ def _validate_chain(
             try:
                 child_dnskey, child_dnskey_sig = _fetch_dnskey_and_rrsig(r, child)
             except Exception as e:
-                logger.debug(
-                    "_validate_chain: DNSKEY/RRSIG fetch failed for %s: %s", child, e
-                )
+                logger.debug("_validate_chain: DNSKEY/RRSIG fetch failed for %s: %s", child, e)
                 return None
             if not _ds_matches_dnskey(child, ds, child_dnskey):
                 logger.debug("_validate_chain: no DS/DNSKEY match for %s", child)
@@ -1184,9 +1156,7 @@ def _validate_chain(
                 logger.debug("_validate_chain: missing RRSIG(DNSKEY) for %s", child)
                 return None
             try:
-                dns.dnssec.validate(
-                    child_dnskey, child_dnskey_sig, {child: child_dnskey}
-                )
+                dns.dnssec.validate(child_dnskey, child_dnskey_sig, {child: child_dnskey})
             except Exception as e:
                 # If missing/invalid, fail
                 logger.warning(
@@ -1206,9 +1176,7 @@ def _validate_chain(
 
 
 @registered_ttl_cache(maxsize=1024, ttl=120)
-def _find_zone_apex_cached(
-    qname_text: str, udp_payload_size: int
-) -> dns.name.Name | None:
+def _find_zone_apex_cached(qname_text: str, udp_payload_size: int) -> dns.name.Name | None:
     """Resolve and cache the DNSSEC apex for a given qname/UDP payload size.
 
     Inputs:
@@ -1227,9 +1195,7 @@ def _find_zone_apex_cached(
 
 
 @registered_ttl_cache(maxsize=4096, ttl=900)
-def _validate_chain_cached(
-    apex_text: str, udp_payload_size: int
-) -> dns.rrset.RRset | None:
+def _validate_chain_cached(apex_text: str, udp_payload_size: int) -> dns.rrset.RRset | None:
     """Validate and cache the DNSKEY rrset at apex back to the root anchor.
 
     Inputs:
@@ -1272,9 +1238,7 @@ def validate_response_local(
         msg = dns.message.from_wire(response_wire)
         qname = dns.name.from_text(qname_text)
         rdtype = (
-            dns.rdatatype.from_text(str(qtype_num))
-            if isinstance(qtype_num, str)
-            else qtype_num
+            dns.rdatatype.from_text(str(qtype_num)) if isinstance(qtype_num, str) else qtype_num
         )
 
         # Attempt to locate a positive answer RRset, following a simple CNAME
@@ -1305,9 +1269,7 @@ def validate_response_local(
                 # With the answer chain validated, also sanity-check any
                 # DNSKEY/DS/NS/SOA RRsets in the authority section that are
                 # covered by this zone and carry signatures.
-                if not _validate_authority_rrsets(
-                    msg, qname, rdtype, apex, zone_dnskey
-                ):
+                if not _validate_authority_rrsets(msg, qname, rdtype, apex, zone_dnskey):
                     return False
                 return True
             except Exception:
@@ -1811,9 +1773,7 @@ def _validate_authority_rrsets(
                 return False
 
         return True
-    except (
-        Exception
-    ):  # pragma: no cover - defensive: unexpected authority parsing error
+    except Exception:  # pragma: no cover - defensive: unexpected authority parsing error
         # Treat any unexpected failure while inspecting authority data as a
         # reason to downgrade the response security.
         return False
@@ -1900,9 +1860,7 @@ def _classify_dnssec_local_extended(
     """
 
     # Step 1: baseline local classification on the original response.
-    base_status = _classify_dnssec_local(
-        qname_text, qtype_num, response_wire, udp_payload_size
-    )
+    base_status = _classify_dnssec_local(qname_text, qtype_num, response_wire, udp_payload_size)
     if base_status in {"dnssec_secure", "dnssec_bogus"} or base_status is None:
         # Already have a strong or indeterminate verdict; do not second-guess it.
         return base_status
@@ -1947,9 +1905,7 @@ def _classify_dnssec_local_extended(
     try:
         r = _resolver(payload_size=udp_payload_size)
         rdtype = (
-            qtype_num
-            if isinstance(qtype_num, int)
-            else dns.rdatatype.from_text(str(qtype_num))
+            qtype_num if isinstance(qtype_num, int) else dns.rdatatype.from_text(str(qtype_num))
         )
         qname = dns.name.from_text(qname_text)
         answer = _fetch(r, qname, dns.rdatatype.to_text(rdtype))  # type: ignore[arg-type]
@@ -1980,9 +1936,7 @@ def _classify_dnssec_local_extended(
                 # The RRset is claimed to be signed but does not validate.
                 return "dnssec_bogus"
     except Exception as e:  # pragma: no cover - defensive
-        logger.debug(
-            "Extended local DNSSEC: error while inspecting enriched RRset: %s", e
-        )
+        logger.debug("Extended local DNSSEC: error while inspecting enriched RRset: %s", e)
         # Fall back to the baseline classification if inspection fails.
 
     # No usable RRSIG for the specific RRset; even though the zone's
@@ -2033,9 +1987,7 @@ def classify_dnssec_status(
         strategy = str(dnssec_validation or "upstream_ad").lower()
 
         if strategy == "local":
-            return _classify_dnssec_local(
-                qname_text, qtype_num, response_wire, udp_payload_size
-            )
+            return _classify_dnssec_local(qname_text, qtype_num, response_wire, udp_payload_size)
 
         if strategy == "local_extended":
             return _classify_dnssec_local_extended(

@@ -353,9 +353,7 @@ def verify_request_tsig(
 
     keyring, by_name = build_tsig_keyring(configs, min_algorithm=min_algorithm)
     if keyring is None:
-        has_valid = any(
-            isinstance(c, dict) and c.get("name") and c.get("secret") for c in configs
-        )
+        has_valid = any(isinstance(c, dict) and c.get("name") and c.get("secret") for c in configs)
         if not has_valid:
             return TsigVerifyResult(
                 ok=False,
@@ -436,6 +434,7 @@ def verify_request_tsig(
             request_msg=None,
         )
     except Exception as exc:
+        logger.debug("Unexpected TSIG verification error: %s", exc)
         return TsigVerifyResult(
             ok=False,
             error_code="dns",
@@ -462,7 +461,8 @@ def verify_request_tsig(
     try:
         tsig_rr = msg.tsig[0]  # type: ignore[index]
         fudge = int(getattr(tsig_rr, "fudge", 0) or 0)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Failed to read TSIG fudge; using 0: %s", exc)
         fudge = 0
 
     max_fudge = int(max_fudge_seconds or DEFAULT_TSIG_MAX_FUDGE_SECONDS)
@@ -506,9 +506,7 @@ def verify_request_tsig(
         return TsigVerifyResult(
             ok=False,
             error_code="badalg",
-            error_text=(
-                f"TSIG algorithm mismatch (expected {expected_alg}, got {keyalgorithm})"
-            ),
+            error_text=(f"TSIG algorithm mismatch (expected {expected_alg}, got {keyalgorithm})"),
             key_config=None,
             keyname=keyname,
             algorithm=keyalgorithm,
@@ -545,10 +543,12 @@ def strip_tsig_from_wire(wire: bytes | bytearray | memoryview | None) -> bytes:
         return raw
     try:
         msg = dns.message.from_wire(raw, ignore_trailing=True)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Malformed query wire; retrying lenient parse: %s", exc)
         try:
             msg = dns.message.from_wire(raw, continue_on_error=True)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Unparseable query wire; returning raw: %s", exc)
             return raw
     try:
         if getattr(msg, "tsig", None):
@@ -572,6 +572,10 @@ def strip_tsig_from_wire(wire: bytes | bytearray | memoryview | None) -> bytes:
                 )
         return msg.to_wire()
     except Exception:
+        warn_suppressed_exception(
+            "failed to strip TSIG records; returning raw wire",
+            logger=logger,
+        )
         return raw
 
 
@@ -605,6 +609,10 @@ def sign_response_tsig(
     try:
         resp = dns.message.from_wire(raw, ignore_trailing=True)
     except Exception:
+        warn_suppressed_exception(
+            "failed to re-parse response wire for TSIG signing",
+            logger=logger,
+        )
         return raw
     # Drop any existing TSIG before re-signing.
     try:
@@ -658,7 +666,8 @@ def build_tsig_error_response(
     recovered: Any = None
     try:
         recovered = dns.message.from_wire(request_data, continue_on_error=True)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Unparseable request wire for error response: %s", exc)
         recovered = None
 
     if recovered is not None:
@@ -683,11 +692,13 @@ def build_tsig_error_response(
 
     try:
         mid = int.from_bytes(request_data[0:2], "big") if len(request_data) >= 2 else 0
-        flags = (
-            int.from_bytes(request_data[2:4], "big") if len(request_data) >= 4 else 0
-        )
+        flags = int.from_bytes(request_data[2:4], "big") if len(request_data) >= 4 else 0
         opcode = int((flags >> 11) & 0xF)
     except Exception:
+        warn_suppressed_exception(
+            "failed to read request header for error response",
+            logger=logger,
+        )
         mid = 0
         opcode = 0
     resp = dns.message.Message(id=int(mid))
@@ -703,6 +714,10 @@ def build_tsig_error_response(
     try:
         return resp.to_wire()
     except Exception:
+        warn_suppressed_exception(
+            "failed to serialize TSIG error response; using minimal header",
+            logger=logger,
+        )
         # Last-resort minimal header.
         try:
             hdr = bytearray(12)
@@ -712,6 +727,7 @@ def build_tsig_error_response(
             hdr[2:4] = int(fl).to_bytes(2, "big")
             return bytes(hdr)
         except Exception:
+            logger.debug("Minimal error header construction failed; dropping response")
             return b""
 
 
@@ -730,15 +746,16 @@ def resolve_features_tsig_keys(tsig_cfg: dict | None) -> List[dict]:
     try:
         from foghorn.plugins.resolve.zone_records import update_helpers
     except Exception:
+        warn_suppressed_exception(
+            "zone_records update_helpers unavailable; using inline TSIG keys only",
+            logger=logger,
+        )
         # Fallback: inline keys only.
         keys = tsig_cfg.get("keys") or []
         return [dict(k) for k in keys if isinstance(k, dict)]
     zone_like = {"tsig": tsig_cfg}
     try:
-        return list(
-            update_helpers.resolve_tsig_key_configs(zone_like, source_loaders=None)
-            or []
-        )
+        return list(update_helpers.resolve_tsig_key_configs(zone_like, source_loaders=None) or [])
     except Exception as exc:
         # Loud: key resolution failed, so the QUERY TSIG feature loads no keys
         # and degrades to unsigned (optional mode) or NOTAUTH (require mode,
@@ -750,6 +767,7 @@ def resolve_features_tsig_keys(tsig_cfg: dict | None) -> List[dict]:
                 if isinstance(k, dict) and k.get("name")
             ]
         except Exception:  # pragma: no cover - defensive against malformed shapes
+            logger.debug("Malformed TSIG key shapes; key_names left empty")
             key_names = []
         logger.warning(
             "server.features.tsig key resolution failed (%s); "
@@ -853,10 +871,12 @@ def sign_query_wire_tsig(
         return raw
     try:
         msg = dns.message.from_wire(strip_tsig_from_wire(raw), ignore_trailing=True)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Malformed upstream wire for re-signing: %s", exc)
         try:
             msg = dns.message.from_wire(raw, ignore_trailing=True)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Unparseable upstream wire; returning raw: %s", exc)
             return raw
     try:
         msg.tsig = []  # type: ignore[assignment]
@@ -919,6 +939,7 @@ def verify_response_tsig_wire(
     except dns.exception.DNSException as exc:
         return False, f"upstream TSIG verification error: {exc}"
     except Exception as exc:
+        logger.debug("Unexpected upstream TSIG verification error: %s", exc)
         return False, f"upstream TSIG verification error: {exc}"
     if not getattr(msg, "had_tsig", False):
         if require_tsig:

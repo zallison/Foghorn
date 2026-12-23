@@ -1,18 +1,13 @@
 """SQLite-backed implementation of the BaseStatsStore interface.
 
 Inputs:
-  - Constructed via the same configuration fields historically used for the
-    legacy StatsSQLiteStore (db_path, batch_writes, batch_time_sec,
-    batch_max_size), typically through load_stats_store_backend().
+  - Constructed via the statistics.persistence configuration fields
+    (db_path, batch_writes, batch_time_sec, batch_max_size), typically
+    through load_stats_store_backend().
 
 Outputs:
   - Concrete backend instance that can be passed to StatsCollector and
     StatsReporter for persistent statistics and query-log storage.
-
-Notes:
-  - This module ports the prior StatsSQLiteStore implementation into
-    SqliteStatsStore so that the SQLite backend can live under
-    foghorn.plugins.querylog without changing its runtime behavior.
 """
 
 from __future__ import annotations
@@ -78,12 +73,7 @@ _SQLITE_LOCK_BACKOFF_CAP = 0.2
 
 
 class SqliteStatsStore(BaseStatsStore):
-    """SQLite-backed persistent statistics and query-log backend.
-
-    This class is a direct port of the legacy StatsSQLiteStore implementation
-    so that it satisfies the BaseStatsStore interface while preserving
-    existing SQLite behavior.
-    """
+    """SQLite-backed persistent statistics and query-log backend."""
 
     # Aliases used by the stats backend registry. The default alias derived from
     # the class name is "sqlite", but we also accept "sqlite3" for convenience.
@@ -132,9 +122,7 @@ class SqliteStatsStore(BaseStatsStore):
         """
 
         self._db_path = db_path
-        self._sqlite_auto_vacuum = self._normalize_sqlite_auto_vacuum(
-            sqlite_auto_vacuum
-        )
+        self._sqlite_auto_vacuum = self._normalize_sqlite_auto_vacuum(sqlite_auto_vacuum)
         self._server_id = BaseStatsStore._resolve_server_id(server_id)
         self._conn = self._init_connection()
 
@@ -145,14 +133,12 @@ class SqliteStatsStore(BaseStatsStore):
             self._max_logging_queue = int(max_logging_queue)
         except Exception:
             self._max_logging_queue = 16384
-        self._query_log_retention_max_records = (
-            BaseStatsStore._normalize_retention_max_records(retention_max_records)
+        self._query_log_retention_max_records = BaseStatsStore._normalize_retention_max_records(
+            retention_max_records
         )
-        self._query_log_retention_days = BaseStatsStore._normalize_retention_days(
-            retention_days
-        )
-        self._query_log_retention_max_bytes = (
-            BaseStatsStore._normalize_retention_max_bytes(retention_max_bytes)
+        self._query_log_retention_days = BaseStatsStore._normalize_retention_days(retention_days)
+        self._query_log_retention_max_bytes = BaseStatsStore._normalize_retention_max_bytes(
+            retention_max_bytes
         )
         self._query_log_retention_prune_interval_seconds = (
             BaseStatsStore._normalize_retention_prune_interval_seconds(
@@ -334,10 +320,7 @@ class SqliteStatsStore(BaseStatsStore):
         # before this backend can start. Fresh installs take the CREATE TABLE
         # above (full schema) and are unaffected; a failed init never alters
         # the database.
-        cols = {
-            str(row[1])
-            for row in conn.execute("PRAGMA table_info(query_log)").fetchall()
-        }
+        cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(query_log)").fetchall()}
         ensure_query_log_columns(
             backend="sqlite",
             required=QUERY_LOG_REQUIRED_COLUMNS,
@@ -435,9 +418,7 @@ class SqliteStatsStore(BaseStatsStore):
                             )
                         )
                         continue
-                    logger.error(
-                        "SqliteStatsStore execute error: %s", exc, exc_info=True
-                    )
+                    logger.error("SqliteStatsStore execute error: %s", exc, exc_info=True)
                     return
             return
 
@@ -483,10 +464,7 @@ class SqliteStatsStore(BaseStatsStore):
                 self._last_flush = time.time()
                 return
             except Exception as exc:
-                if (
-                    is_transient_sqlite_lock_error(exc)
-                    and attempt < _SQLITE_LOCK_RETRY_ATTEMPTS
-                ):
+                if is_transient_sqlite_lock_error(exc) and attempt < _SQLITE_LOCK_RETRY_ATTEMPTS:
                     time.sleep(
                         min(
                             _SQLITE_LOCK_BACKOFF_BASE * (2 ** (attempt - 1)),
@@ -511,9 +489,7 @@ class SqliteStatsStore(BaseStatsStore):
             )
             self._execute(sql, (scope, key, int(delta)))
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error(
-                "SqliteStatsStore increment_count error: %s", exc, exc_info=True
-            )
+            logger.error("SqliteStatsStore increment_count error: %s", exc, exc_info=True)
 
     def set_count(self, scope: str, key: str, value: int) -> None:
         """Set an aggregate counter in the counts table."""
@@ -589,9 +565,7 @@ class SqliteStatsStore(BaseStatsStore):
             self._execute(sql, params)
             self._apply_query_log_retention()
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error(
-                "SqliteStatsStore insert_query_log error: %s", exc, exc_info=True
-            )
+            logger.error("SqliteStatsStore insert_query_log error: %s", exc, exc_info=True)
 
     def _apply_query_log_retention(self) -> None:
         """Brief: Enforce configured query-log retention limits.
@@ -634,24 +608,16 @@ class SqliteStatsStore(BaseStatsStore):
 
                     if max_records is not None:
                         changed = (
-                            self._prune_query_log_to_max_records_locked(
-                                int(max_records)
-                            )
-                            or changed
+                            self._prune_query_log_to_max_records_locked(int(max_records)) or changed
                         )
 
                 if max_bytes is not None:
-                    changed = (
-                        self._prune_query_log_to_max_bytes_locked(int(max_bytes))
-                        or changed
-                    )
+                    changed = self._prune_query_log_to_max_bytes_locked(int(max_bytes)) or changed
 
                 if changed:
                     self._maybe_run_retention_vacuum_locked(now_ts=now_ts)
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error(
-                "SqliteStatsStore retention prune failed: %s", exc, exc_info=True
-            )
+            logger.error("SqliteStatsStore retention prune failed: %s", exc, exc_info=True)
 
     def _prune_query_log_to_max_records_locked(self, max_records: int) -> bool:
         """Brief: Remove oldest rows beyond a max-record retention boundary.
@@ -667,10 +633,7 @@ class SqliteStatsStore(BaseStatsStore):
             return False
 
         cutoff_row = self._conn.execute(
-            (
-                "SELECT ts, id FROM query_log "
-                "ORDER BY ts DESC, id DESC LIMIT 1 OFFSET ?"
-            ),
+            ("SELECT ts, id FROM query_log " "ORDER BY ts DESC, id DESC LIMIT 1 OFFSET ?"),
             (int(max_records),),
         ).fetchone()
         if cutoff_row is None:
@@ -919,27 +882,19 @@ class SqliteStatsStore(BaseStatsStore):
                         "client_ip": str(client_ip_row),
                         "qname": str(name),
                         "qtype": str(qtype_row),
-                        "upstream_id": (
-                            str(upstream_id) if upstream_id is not None else None
-                        ),
+                        "upstream_id": (str(upstream_id) if upstream_id is not None else None),
                         "rcode": str(rcode_row) if rcode_row is not None else None,
                         "status": str(status_row) if status_row is not None else None,
                         "error": str(error_row) if error_row is not None else None,
                         "first": str(first_row) if first_row is not None else None,
                         "result": result_obj,
                         "latency_ms": (
-                            round(float(latency_ms_row), 3)
-                            if latency_ms_row is not None
-                            else None
+                            round(float(latency_ms_row), 3) if latency_ms_row is not None else None
                         ),
                         "client_host": (
-                            str(client_host_row)
-                            if client_host_row is not None
-                            else None
+                            str(client_host_row) if client_host_row is not None else None
                         ),
-                        "server_id": (
-                            str(server_id_row) if server_id_row is not None else None
-                        ),
+                        "server_id": (str(server_id_row) if server_id_row is not None else None),
                     }
                 )
         except Exception as exc:  # pragma: no cover - defensive
@@ -1045,9 +1000,7 @@ class SqliteStatsStore(BaseStatsStore):
         # (bucket, count, avg_latency_ms, max_latency_ms). Percentiles are
         # computed by a separate window-function query into pct_by_bucket.
         lat_rows: List[Tuple[int, int, Optional[float], Optional[float]]] = []
-        pct_by_bucket: Dict[
-            int, Tuple[Optional[float], Optional[float], Optional[float]]
-        ] = {}
+        pct_by_bucket: Dict[int, Tuple[Optional[float], Optional[float], Optional[float]]] = {}
         try:
             if group_col:
                 # where_sql/group_col from QueryLogWhereBuilder + identifier allowlist
@@ -1069,15 +1022,11 @@ class SqliteStatsStore(BaseStatsStore):
                 for bucket, group_value, c in cur:
                     try:
                         b_i = int(bucket)
-                    except (
-                        Exception
-                    ):  # pragma: nocover - SQLite CAST yields integer-like bucket
+                    except Exception:  # pragma: nocover - SQLite CAST yields integer-like bucket
                         continue
                     try:
                         c_i = int(c)
-                    except (
-                        Exception
-                    ):  # pragma: nocover - SQLite COUNT yields integer-like values
+                    except Exception:  # pragma: nocover - SQLite COUNT yields integer-like values
                         c_i = 0
                     rows.append(
                         (
@@ -1100,15 +1049,11 @@ class SqliteStatsStore(BaseStatsStore):
                 for bucket, c, avg_ms, max_ms in cur:
                     try:
                         b_i = int(bucket)
-                    except (
-                        Exception
-                    ):  # pragma: nocover - SQLite CAST yields integer-like bucket
+                    except Exception:  # pragma: nocover - SQLite CAST yields integer-like bucket
                         continue
                     try:
                         c_i = int(c)
-                    except (
-                        Exception
-                    ):  # pragma: nocover - SQLite COUNT yields integer-like values
+                    except Exception:  # pragma: nocover - SQLite COUNT yields integer-like values
                         c_i = 0
                     try:
                         avg_f = float(avg_ms) if avg_ms is not None else None
@@ -1130,9 +1075,7 @@ class SqliteStatsStore(BaseStatsStore):
                     # " AND ..." below is safe; the guard makes that invariant
                     # explicit instead of assuming it (audit #30).
                     if not where_sql:
-                        raise ValueError(
-                            "percentile query requires a non-empty WHERE clause"
-                        )
+                        raise ValueError("percentile query requires a non-empty WHERE clause")
                     pct_sql = sql_concat(
                         "SELECT bucket, "
                         "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "
@@ -1179,13 +1122,9 @@ class SqliteStatsStore(BaseStatsStore):
         # Dense fill for the common single-series case.
         if not group_col:
             try:
-                num = enforce_query_log_aggregate_bucket_limit(
-                    start_f, end_f, interval_i
-                )
+                num = enforce_query_log_aggregate_bucket_limit(start_f, end_f, interval_i)
             except ValueError as exc:
-                logger.warning(
-                    "SqliteStatsStore aggregate_query_log_counts rejected: %s", exc
-                )
+                logger.warning("SqliteStatsStore aggregate_query_log_counts rejected: %s", exc)
                 return QueryLogAggregateResult(
                     start_ts=start_f,
                     end_ts=end_f,
@@ -1206,12 +1145,8 @@ class SqliteStatsStore(BaseStatsStore):
                         "bucket_start_ts": b_start,
                         "bucket_end_ts": b_end,
                         "count": int(count),
-                        "avg_latency_ms": (
-                            round(avg_ms, 3) if avg_ms is not None else None
-                        ),
-                        "max_latency_ms": (
-                            round(max_ms, 3) if max_ms is not None else None
-                        ),
+                        "avg_latency_ms": (round(avg_ms, 3) if avg_ms is not None else None),
+                        "max_latency_ms": (round(max_ms, 3) if max_ms is not None else None),
                         "p50_ms": (round(p50, 3) if p50 is not None else None),
                         "p90_ms": (round(p90, 3) if p90 is not None else None),
                         "p99_ms": (round(p99, 3) if p99 is not None else None),
@@ -1284,9 +1219,7 @@ class SqliteStatsStore(BaseStatsStore):
             "window": {
                 "start_ts": float(start_ts) if start_ts is not None else 0.0,
                 "end_ts": float(end_ts) if end_ts is not None else 0.0,
-                "bucket_seconds": (
-                    int(bucket_seconds) if bucket_seconds is not None else 0
-                ),
+                "bucket_seconds": (int(bucket_seconds) if bucket_seconds is not None else 0),
             },
             "blocks": {"window": 0, "all_time": 0},
             "queries": {"window": 0},
@@ -1350,9 +1283,7 @@ class SqliteStatsStore(BaseStatsStore):
                 "GROUP BY name ORDER BY 2 DESC, name ASC LIMIT ?",
                 [start_f, end_f] + attrib_params + [top_i],
             )
-            top_domains = [
-                {"name": str(r[0]), "count": int(r[1])} for r in cur.fetchall()
-            ]
+            top_domains = [{"name": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
 
             cur = self._conn.execute(
                 "SELECT COUNT(*) FROM query_log WHERE " + attrib, attrib_params
@@ -1681,9 +1612,7 @@ class SqliteStatsStore(BaseStatsStore):
             "filters": normalized,
         }
 
-    def rebuild_counts_from_query_log(
-        self, logger_obj: Optional[logging.Logger] = None
-    ) -> None:
+    def rebuild_counts_from_query_log(self, logger_obj: Optional[logging.Logger] = None) -> None:
         """Brief: Recompute aggregate counters by scanning all query_log rows.
 
         Inputs:
@@ -1698,9 +1627,7 @@ class SqliteStatsStore(BaseStatsStore):
         self, force_rebuild: bool = False, logger_obj: Optional[logging.Logger] = None
     ) -> None:
         """Conditionally rebuild counts table based on current DB state and flags."""
-        super().rebuild_counts_if_needed(
-            force_rebuild=force_rebuild, logger_obj=logger_obj
-        )
+        super().rebuild_counts_if_needed(force_rebuild=force_rebuild, logger_obj=logger_obj)
 
     def close(self) -> None:
         """Close the underlying SQLite connection, flushing any pending writes."""

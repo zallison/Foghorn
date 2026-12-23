@@ -82,10 +82,12 @@ def classify_local_zones_dnssec(
         try:
             dnskey_code_all = int(QTYPE.DNSKEY)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.DNSKEY coercion failed; using 48")
             dnskey_code_all = 48
         try:
             rrsig_code_all = int(QTYPE.RRSIG)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.RRSIG coercion failed; using 46")
             rrsig_code_all = 46
 
         for apex_owner in list(zone_soa.keys()):
@@ -211,6 +213,7 @@ def _add_nsec3_chain_to_zone(
                 if not owner_abs.is_absolute():
                     owner_abs = owner_abs.derelativize(origin)
             except Exception:  # pragma: no cover - defensive
+                log.debug("owner-name parse failed; skipping node")
                 continue
 
             try:
@@ -221,6 +224,7 @@ def _add_nsec3_chain_to_zone(
                     int(algorithm),
                 )
             except Exception:  # pragma: no cover - defensive
+                log.debug("NSEC3 hash failed; skipping name")
                 continue
 
             types: set[str] = set()
@@ -230,7 +234,7 @@ def _add_nsec3_chain_to_zone(
                         continue
                     types.add(_dns_rdatatype.to_text(rdataset.rdtype).upper())
             except Exception:  # pragma: no cover - defensive
-                pass
+                log.debug("rdataset scan failed; using collected types")
 
             # All signed names will have an RRSIG; NSEC3 is always present.
             types.add("RRSIG")
@@ -242,7 +246,7 @@ def _add_nsec3_chain_to_zone(
                     types.add("DNSKEY")
                     types.add("NSEC3PARAM")
             except Exception:  # pragma: no cover - defensive
-                pass
+                log.debug("apex type check failed")
 
             hash_to_types[str(h).upper()] = sorted(types)
 
@@ -268,6 +272,7 @@ def _add_nsec3_chain_to_zone(
                     ),
                 )
             except Exception:  # pragma: no cover - defensive
+                log.debug("NSEC3 rdata parse failed; skipping")
                 continue
 
             nsec3_rrset = _dns_rrset.RRset(
@@ -281,6 +286,7 @@ def _add_nsec3_chain_to_zone(
                 node_h = zone_obj.find_node(hashed_owner, create=True)
                 node_h.replace_rdataset(nsec3_rrset)
             except Exception:  # pragma: no cover - defensive
+                log.debug("NSEC3 node insert failed; skipping")
                 continue
 
     except Exception:  # pragma: no cover - defensive
@@ -341,18 +347,22 @@ def auto_sign_zones(
         try:
             dnskey_code_all = int(QTYPE.DNSKEY)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.DNSKEY coercion failed; using 48")
             dnskey_code_all = 48
         try:
             rrsig_code_all = int(QTYPE.RRSIG)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.RRSIG coercion failed; using 46")
             rrsig_code_all = 46
         try:
             nsec3_code_all = int(QTYPE.NSEC3)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.NSEC3 coercion failed; using 50")
             nsec3_code_all = 50
         try:
             nsec3param_code_all = int(QTYPE.NSEC3PARAM)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.NSEC3PARAM coercion failed; using 51")
             nsec3param_code_all = 51
 
         for apex_owner in list(zone_soa.keys()):
@@ -364,9 +374,7 @@ def auto_sign_zones(
             for owner, rrsets in name_index.items():
                 owner_norm = dns_names.normalize_name(owner)
 
-                if owner_norm != apex_owner and not owner_norm.endswith(
-                    "." + apex_owner
-                ):
+                if owner_norm != apex_owner and not owner_norm.endswith("." + apex_owner):
                     continue
 
                 owner_name = _dns_name.from_text(owner_norm + ".")
@@ -382,6 +390,7 @@ def auto_sign_zones(
                     try:
                         rdtype = _dns_rdatatype.from_text(str(rr_type_name))
                     except Exception:  # pragma: no cover - defensive
+                        log.debug("rdtype parse failed; skipping record")
                         continue
 
                     rrset_obj = _dns_rrset.RRset(
@@ -391,10 +400,9 @@ def auto_sign_zones(
                     )
                     for v in list(vals):
                         try:
-                            rdata_obj = _dns_rdata.from_text(
-                                _dns_rdataclass.IN, rdtype, str(v)
-                            )
+                            rdata_obj = _dns_rdata.from_text(_dns_rdataclass.IN, rdtype, str(v))
                         except Exception:  # pragma: no cover - defensive
+                            log.debug("rdata parse failed; skipping value")
                             continue
                         rrset_obj.add(rdata_obj, int(ttl_val))
 
@@ -406,6 +414,7 @@ def auto_sign_zones(
                 soa_ttl_entry = zone_soa.get(apex_owner)
                 nsec3_ttl = int(soa_ttl_entry[0]) if soa_ttl_entry else 300
             except Exception:  # pragma: no cover - defensive
+                log.debug("SOA TTL parse failed; using 300")
                 nsec3_ttl = 300
 
             nsec3_salt = "-"
@@ -418,10 +427,7 @@ def auto_sign_zones(
                 if isinstance(nsec3_cfg, dict):
                     if "salt" in nsec3_cfg and nsec3_cfg.get("salt") is not None:
                         nsec3_salt = str(nsec3_cfg.get("salt"))
-                    if (
-                        "iterations" in nsec3_cfg
-                        and nsec3_cfg.get("iterations") is not None
-                    ):
+                    if "iterations" in nsec3_cfg and nsec3_cfg.get("iterations") is not None:
                         nsec3_iterations = int(nsec3_cfg.get("iterations"))  # type: ignore[arg-type]
                         # Cap iterations to bound SHA-1 work on sign/reload.
                         if nsec3_iterations < 0:
@@ -433,6 +439,7 @@ def auto_sign_zones(
                             )
                             nsec3_iterations = 100
             except Exception:  # pragma: no cover - defensive
+                log.debug("NSEC3 salt/iterations parse failed; using defaults")
                 nsec3_salt = "-"
                 nsec3_iterations = 10
 
@@ -507,6 +514,7 @@ def auto_sign_zones(
                         owner_abs = owner_abs.derelativize(origin)
                     owner_norm = dns_names.normalize_name(owner_abs.to_text())
                 except Exception:  # pragma: no cover - defensive
+                    log.debug("owner-name normalization failed; using raw name")
                     owner_norm = dns_names.normalize_name(owner_name)
 
                 for rdataset in node_obj:
@@ -544,6 +552,7 @@ def auto_sign_zones(
                         try:
                             value_text = rdata_obj.to_text()
                         except Exception:  # pragma: no cover - defensive
+                            log.debug("rdata to_text failed; skipping value")
                             continue
                         if value_text not in vals_list:
                             vals_list.append(value_text)
@@ -588,6 +597,7 @@ def build_dnssec_helper_mapping(
         try:
             rrsig_code_idx = int(QTYPE.RRSIG)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.RRSIG coercion failed; using 46")
             rrsig_code_idx = 46
 
         rrsig_cover: Dict[Tuple[str, int], List[str]] = {}
@@ -604,6 +614,7 @@ def build_dnssec_helper_mapping(
                 try:
                     parts = str(v_idx).split()
                 except Exception:  # pragma: no cover - defensive
+                    log.debug("RRSIG value split failed; skipping")
                     continue
                 if not parts:
                     continue
@@ -612,6 +623,7 @@ def build_dnssec_helper_mapping(
                 try:
                     attr_val = getattr(QTYPE, covered_name)
                 except Exception:
+                    log.debug("QTYPE attribute lookup failed")
                     attr_val = None
                 if isinstance(attr_val, int):
                     covered_code = int(attr_val)
@@ -619,6 +631,7 @@ def build_dnssec_helper_mapping(
                     try:
                         qval = QTYPE.get(covered_name, None)
                     except Exception:
+                        log.debug("QTYPE lookup failed")
                         qval = None
                     if isinstance(qval, int):
                         covered_code = int(qval)
@@ -631,10 +644,12 @@ def build_dnssec_helper_mapping(
         try:
             nsec3_code_idx = int(QTYPE.NSEC3)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.NSEC3 coercion failed; using 50")
             nsec3_code_idx = 50
         try:
             nsec3param_code_idx = int(QTYPE.NSEC3PARAM)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.NSEC3PARAM coercion failed; using 51")
             nsec3param_code_idx = 51
 
         mapping_by_qtype: Dict[int, Dict[str, List[RR]]] = {}
@@ -683,15 +698,15 @@ def build_dnssec_helper_mapping(
                             )
                         )
                     except Exception:  # pragma: no cover - defensive
+                        log.debug("RR build failed; skipping")
                         continue
                     continue
 
-                zone_line_idx = (
-                    f"{owner_norm_idx}. {int(ttl_idx)} IN {rr_type_name_idx} {v_idx}"
-                )
+                zone_line_idx = f"{owner_norm_idx}. {int(ttl_idx)} IN {rr_type_name_idx} {v_idx}"
                 try:
                     built = RR.fromZone(zone_line_idx)
                 except Exception:  # pragma: no cover - defensive
+                    log.debug("zone-line parse failed; skipping")
                     continue
                 rr_list.extend(built)
 
@@ -702,6 +717,7 @@ def build_dnssec_helper_mapping(
                 try:
                     built_sig = RR.fromZone(zone_line_sig)
                 except Exception:  # pragma: no cover - defensive
+                    log.debug("RRSIG zone-line parse failed; skipping")
                     continue
                 rr_list.extend(built_sig)
 
@@ -742,6 +758,7 @@ def build_nsec3_owner_index(
         try:
             nsec3_code_idx = int(QTYPE.NSEC3)
         except Exception:  # pragma: no cover - defensive
+            log.debug("QTYPE.NSEC3 coercion failed; using 50")
             nsec3_code_idx = 50
 
         nsec3_by_name = mapping_by_qtype.get(int(nsec3_code_idx), {}) or {}
@@ -773,9 +790,7 @@ def build_nsec3_owner_index(
             if not first:
                 continue
 
-            bucket = index.setdefault(
-                matched_apex, {"hash_to_owner": {}, "hashes_sorted": []}
-            )
+            bucket = index.setdefault(matched_apex, {"hash_to_owner": {}, "hashes_sorted": []})
             hash_to_owner = bucket.get("hash_to_owner")
             if isinstance(hash_to_owner, dict):
                 hash_to_owner[first.upper()] = owner_norm

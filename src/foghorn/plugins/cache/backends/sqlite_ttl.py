@@ -63,7 +63,11 @@ def _retries_on_lock(fn: Callable[..., Any]) -> Callable[..., Any]:
                             _SQLITE_LOCK_BACKOFF_CAP,
                         )
                     )
-        raise last_exc  # pragma: no cover - loop always returns or raises
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError(
+            "sqlite lock retry loop exhausted without an exception"
+        )  # pragma: no cover - loop always returns or raises
 
     return wrapper
 
@@ -204,9 +208,7 @@ class SQLite3TTLCache:
             "value_is_pickle INTEGER NOT NULL DEFAULT 0"
             ")"
         )
-        conn.execute(
-            f"CREATE INDEX IF NOT EXISTS {table}_expiry_idx ON {table}(expiry)"
-        )
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {table}_expiry_idx ON {table}(expiry)")
         conn.commit()
         return conn
 
@@ -327,9 +329,7 @@ class SQLite3TTLCache:
         return value
 
     @_retries_on_lock
-    def get_with_meta(
-        self, key: Any
-    ) -> Tuple[Any | None, Optional[float], Optional[int]]:
+    def get_with_meta(self, key: Any) -> Tuple[Any | None, Optional[float], Optional[int]]:
         """Brief: Lookup a cached entry and return metadata.
 
         Inputs:
