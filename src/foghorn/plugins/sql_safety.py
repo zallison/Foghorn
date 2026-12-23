@@ -33,25 +33,43 @@ DEFAULT_QUERY_LOG_GROUP_BY_COLUMNS: dict[str, str] = {
 # Driver placeholders accepted by query-log SQL backends.
 ALLOWED_QUERY_LOG_PLACEHOLDERS: frozenset[str] = frozenset({"%s", "?"})
 
-QnameMode = Literal["exact", "subdomain", "subdomain_escaped"]
+# SQL literal for the LIKE escape character used by dialects without a
+# default escape character (SQLite, PostgreSQL): ESCAPE '\'. MySQL/MariaDB
+# instead omit the clause entirely (like_escape_sql=None): backslash is the
+# default LIKE escape character there, and the mariadb connector's
+# client-side placeholder counter treats any quote adjacent to a backslash
+# as escaped, so an explicit backslash literal (single or doubled form)
+# swallows every placeholder that follows it.
+LIKE_ESCAPE_SQL_STANDARD = "'\\'"
+ALLOWED_LIKE_ESCAPE_SQL: frozenset[str] = frozenset({LIKE_ESCAPE_SQL_STANDARD})
 
-# Closed map: predicate id -> (SQL template with '{ph}' slots, expected arity).
-# Templates must never embed caller-controlled text; only {ph} is substituted
-# with a validated placeholder token.
+# qname match modes for query-log filters (audit #17/#32):
+#   - "exact": name = ? — equality against the logged (normalized) name.
+#     MySQL/MariaDB and PostgreSQL select/aggregate paths use this mode.
+#   - "subdomain_escaped": name = ? OR name LIKE ? where the pattern is
+#     '%.<like_escape(name)>' — the name plus any of its subdomains, with
+#     %/_/backslash in the name escaped so they match literally. SQLite
+#     backends and the stats store use this mode.
+# The former unescaped "subdomain" mode (raw '%.<name>' pattern) was removed:
+# it let % and _ in a caller-supplied name act as LIKE wildcards.
+QnameMode = Literal["exact", "subdomain_escaped"]
+
+# Closed map: predicate id -> (SQL template with '{ph}'/'{esc}' slots,
+# expected arity). Templates must never embed caller-controlled text; only
+# {ph} (validated placeholder) and {esc} (validated escape suffix, possibly
+# empty) are substituted.
 _QUERY_LOG_PREDICATES: dict[str, tuple[str, int]] = {
     "client_ip_eq": ("client_ip = {ph}", 1),
     "qtype_eq": ("qtype = {ph}", 1),
     "rcode_eq": ("rcode = {ph}", 1),
     "name_eq": ("name = {ph}", 1),
-    "name_eq_or_subdomain": ("(name = {ph} OR name LIKE {ph})", 2),
     "name_eq_or_subdomain_esc": (
-        "(name = {ph} OR name LIKE {ph} ESCAPE '\\')",
+        "(name = {ph} OR name LIKE {ph}{esc})",
         2,
     ),
     "status_eq_lower": ("LOWER(COALESCE(status, '')) = {ph}", 1),
     "source_in_result_json": (
-        "(LOWER(result_json) LIKE {ph} ESCAPE '\\' OR "
-        "LOWER(result_json) LIKE {ph} ESCAPE '\\')",
+        "(LOWER(result_json) LIKE {ph}{esc} OR " "LOWER(result_json) LIKE {ph}{esc})",
         2,
     ),
     "ede_code_in_result_json": (
@@ -72,6 +90,36 @@ _QUERY_LOG_PREDICATES: dict[str, tuple[str, int]] = {
     "ts_ge": ("ts >= {ph}", 1),
     "ts_lt": ("ts < {ph}", 1),
 }
+
+# Maximum length of a filter string accepted by the query-log WHERE builders
+# (audit #26): cap at the SQL layer instead of trusting callers.
+MAX_QUERY_LOG_FILTER_LENGTH = 255
+
+# Maximum number of items in an add_status_in() IN-list (audit #25).
+MAX_QUERY_LOG_STATUS_IN_SIZE = 64
+
+
+def _validated_filter(value: object, field_name: str) -> str:
+    """Brief: Length-cap a filter string used in query-log WHERE builders.
+
+    Inputs:
+      - value: Raw filter value from a caller.
+      - field_name: Human-readable label used in ValueError messages.
+
+    Outputs:
+      - str: The value coerced to text.
+
+    Raises:
+      - ValueError: When longer than MAX_QUERY_LOG_FILTER_LENGTH (audit #26).
+    """
+
+    text = str(value)
+    if len(text) > MAX_QUERY_LOG_FILTER_LENGTH:
+        raise ValueError(
+            f"{field_name} filter must be <= {MAX_QUERY_LOG_FILTER_LENGTH} "
+            f"characters (got {len(text)})"
+        )
+    return text
 
 
 def validate_sql_identifier(
@@ -177,7 +225,7 @@ def resolve_query_log_group_column(
 
 
 def like_escape(value: str) -> str:
-    """Brief: Escape LIKE metacharacters for use with ESCAPE '\\\\'.
+    """Brief: Escape LIKE metacharacters for use with ESCAPE '\\'.
 
     Inputs:
       - value: Raw string fragment to embed in a SQL LIKE pattern parameter.
@@ -189,8 +237,10 @@ def like_escape(value: str) -> str:
     return str(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def source_like_params(source: str) -> list[str]:
+def _source_like_params(source: str) -> list[str]:
     """Brief: Bound-parameter patterns matching result_json source key forms.
+
+    Module-private (audit #77): only the sql_safety.py builders call this.
 
     Inputs:
       - source: Normalized (usually lowercased) source filter text.
@@ -206,17 +256,27 @@ def source_like_params(source: str) -> list[str]:
     ]
 
 
-def ede_code_like_params(ede_code: int) -> list[str]:
+def _ede_code_like_params(ede_code: int) -> list[str]:
     """Brief: Bound-parameter patterns matching result_json ede_code forms.
+
+    Module-private (audit #77): only the sql_safety.py builders call this.
 
     Inputs:
       - ede_code: Non-negative integer EDE info-code.
 
     Outputs:
       - list[str]: Six LIKE patterns covering numeric/string and spacing forms.
+
+    Raises:
+      - ValueError: When ede_code is negative (audit #19). Callers normalize
+        negative codes to ede_code_invalid before building, so this is a
+        fail-closed guard rather than a reachable path.
     """
 
-    ede_code_txt = str(int(ede_code))
+    code_i = int(ede_code)
+    if code_i < 0:
+        raise ValueError(f"ede_code must be non-negative; got {code_i}")
+    ede_code_txt = str(code_i)
     return [
         f'%"ede_code":{ede_code_txt},%',
         f'%"ede_code":{ede_code_txt}' + "}%",
@@ -278,6 +338,10 @@ class QueryLogWhereBuilder:
 
     Inputs (constructor):
       - placeholder: Driver bind token ('?' or '%s').
+      - like_escape_sql: SQL literal for the LIKE escape character; must be
+        one of ALLOWED_LIKE_ESCAPE_SQL, or None to omit the ESCAPE clause
+        (MySQL/MariaDB pass None — backslash is the default LIKE escape
+        character there).
 
     Outputs:
       - Instance whose as_where_sql()/params() are safe to pass to execute().
@@ -288,20 +352,40 @@ class QueryLogWhereBuilder:
         sql, params = b.as_where_sql(), b.params()
     """
 
-    def __init__(self, placeholder: object) -> None:
+    def __init__(
+        self,
+        placeholder: object,
+        *,
+        like_escape_sql: str | None = LIKE_ESCAPE_SQL_STANDARD,
+    ) -> None:
         """Brief: Create a builder with a validated placeholder token.
 
         Inputs:
           - placeholder: '?' or '%s'.
+          - like_escape_sql: ESCAPE literal from ALLOWED_LIKE_ESCAPE_SQL, or
+            None to omit the ESCAPE clause.
 
         Outputs:
           - None.
+
+        Raises:
+          - ValueError: Unknown placeholder or escape literal.
         """
 
         self._ph = validate_sql_placeholder(
             placeholder,
             allowed_placeholders=ALLOWED_QUERY_LOG_PLACEHOLDERS,
         )
+        if like_escape_sql is None:
+            self._esc = ""
+        else:
+            if like_escape_sql not in ALLOWED_LIKE_ESCAPE_SQL:
+                allowed_sorted = ", ".join(sorted(ALLOWED_LIKE_ESCAPE_SQL))
+                raise ValueError(
+                    f"like_escape_sql must be one of [{allowed_sorted}] or None; "
+                    f"got {like_escape_sql!r}"
+                )
+            self._esc = f" ESCAPE {like_escape_sql}"
         self._clauses: list[str] = []
         self._params: list[Any] = []
 
@@ -345,7 +429,7 @@ class QueryLogWhereBuilder:
                 f"got {len(params)}"
             )
 
-        clause = template.replace("{ph}", self._ph)
+        clause = template.replace("{ph}", self._ph).replace("{esc}", self._esc)
         self._clauses.append(clause)
         if params:
             self._params.extend(params)
@@ -354,18 +438,25 @@ class QueryLogWhereBuilder:
         """Brief: Append LOWER(status) IN (...) with bound status values.
 
         Inputs:
-          - statuses: Non-empty sequence of status strings (bound, not inlined).
+          - statuses: Non-empty sequence of status strings (bound, not inlined),
+            at most MAX_QUERY_LOG_STATUS_IN_SIZE items.
 
         Outputs:
           - None.
 
         Raises:
-          - ValueError: When statuses is empty.
+          - ValueError: When statuses is empty or longer than
+            MAX_QUERY_LOG_STATUS_IN_SIZE (audit #25).
         """
 
         values = [str(item) for item in statuses]
         if not values:
             raise ValueError("statuses must be a non-empty sequence")
+        if len(values) > MAX_QUERY_LOG_STATUS_IN_SIZE:
+            raise ValueError(
+                f"statuses must have <= {MAX_QUERY_LOG_STATUS_IN_SIZE} items "
+                f"(got {len(values)})"
+            )
         placeholders = ", ".join([self._ph] * len(values))
         self._clauses.append("LOWER(COALESCE(status, '')) IN (" + placeholders + ")")
         self._params.extend(values)
@@ -424,10 +515,14 @@ def _add_qname(
     Inputs:
       - builder: Target WHERE builder.
       - qname: Normalized domain name.
-      - qname_mode: exact | subdomain | subdomain_escaped.
+      - qname_mode: exact | subdomain_escaped (see QnameMode for semantics).
 
     Outputs:
       - None.
+
+    Raises:
+      - ValueError: Unknown qname_mode (fail-closed; the unescaped "subdomain"
+        mode was removed by audit #17).
     """
 
     name = str(qname)
@@ -436,9 +531,6 @@ def _add_qname(
         return
     if qname_mode == "subdomain_escaped":
         builder.add("name_eq_or_subdomain_esc", name, f"%.{like_escape(name)}")
-        return
-    if qname_mode == "subdomain":
-        builder.add("name_eq_or_subdomain", name, f"%.{name}")
         return
     raise ValueError(f"unknown qname_mode: {qname_mode!r}")
 
@@ -460,38 +552,49 @@ def build_query_log_select_where(
     max_latency_ms: float | None = None,
     start_ts: float | None = None,
     end_ts: float | None = None,
+    like_escape_sql: str | None = LIKE_ESCAPE_SQL_STANDARD,
 ) -> tuple[str, list[Any]]:
     """Brief: Build select_query_log WHERE SQL and bind params.
 
     Inputs:
       - placeholder: '?' or '%s'.
-      - qname_mode: Dialect qname match mode.
-      - client_ip/qtype/qname/rcode/status/source: Optional filter values.
+      - qname_mode: Dialect qname match mode (see QnameMode; MySQL/PostgreSQL
+        select paths pass "exact", SQLite/stats pass "subdomain_escaped" —
+        audit #32 documents the per-backend difference).
+      - client_ip/qtype/qname/rcode/status/source: Optional filter values
+        (each <= MAX_QUERY_LOG_FILTER_LENGTH characters; ValueError beyond).
       - ede_code/ede_code_invalid/has_ede_code_filter: EDE filter state.
       - min_latency_ms/max_latency_ms/start_ts/end_ts: Optional bounds.
+      - like_escape_sql: ESCAPE literal from ALLOWED_LIKE_ESCAPE_SQL, or None
+        to omit the ESCAPE clause (MySQL/MariaDB backends pass None).
 
     Outputs:
       - tuple[str, list[Any]]: (where_sql, params) for execute().
     """
 
-    b = QueryLogWhereBuilder(placeholder)
+    b = QueryLogWhereBuilder(placeholder, like_escape_sql=like_escape_sql)
     if client_ip:
-        b.add("client_ip_eq", client_ip)
+        b.add("client_ip_eq", _validated_filter(client_ip, "client_ip"))
     if qtype:
-        b.add("qtype_eq", qtype)
+        b.add("qtype_eq", _validated_filter(qtype, "qtype"))
     if qname:
-        _add_qname(b, qname, qname_mode=qname_mode)
+        _add_qname(b, _validated_filter(qname, "qname"), qname_mode=qname_mode)
     if rcode:
-        b.add("rcode_eq", rcode)
+        b.add("rcode_eq", _validated_filter(rcode, "rcode"))
     if status:
-        b.add("status_eq_lower", status)
+        # status_eq_lower compares against LOWER(column); lowercase the bound
+        # value here so mixed-case input cannot silently miss (audit #31).
+        b.add("status_eq_lower", _validated_filter(status, "status").lower())
     if source:
-        b.add("source_in_result_json", *source_like_params(source))
+        b.add(
+            "source_in_result_json",
+            *_source_like_params(_validated_filter(source, "source")),
+        )
     if has_ede_code_filter:
         if ede_code_invalid or ede_code is None:
             b.add("never_match")
         else:
-            b.add("ede_code_in_result_json", *ede_code_like_params(int(ede_code)))
+            b.add("ede_code_in_result_json", *_ede_code_like_params(int(ede_code)))
     if min_latency_ms is not None:
         b.add("latency_ms_ge", min_latency_ms)
     if max_latency_ms is not None:
@@ -507,33 +610,50 @@ def build_query_log_clear_where(
     normalized_filters: Mapping[str, Any],
     *,
     placeholder: object,
-    qname_mode: QnameMode = "subdomain",
+    qname_mode: QnameMode,
 ) -> tuple[str, list[Any]]:
     """Brief: Build clear_query_log WHERE SQL from normalized filters.
 
     Inputs:
       - normalized_filters: Mapping possibly containing before_ts, client_ip,
-        qname, qtype, rcode, status.
+        qname, qtype, rcode, status (text filters <= MAX_QUERY_LOG_FILTER_LENGTH
+        characters; ValueError beyond, audit #26).
       - placeholder: '?' or '%s'.
-      - qname_mode: How qname filters match (clear paths use subdomain today).
+      - qname_mode: Required (audit #24): how qname filters match; every clear
+        path passes "subdomain_escaped" (audit #17).
 
     Outputs:
       - tuple[str, list[Any]]: (where_sql, params).
+
+    Raises:
+      - ValueError: When a text filter exceeds MAX_QUERY_LOG_FILTER_LENGTH.
     """
 
     b = QueryLogWhereBuilder(placeholder)
     if "before_ts" in normalized_filters:
         b.add("ts_lt", float(normalized_filters["before_ts"]))
     if "client_ip" in normalized_filters:
-        b.add("client_ip_eq", normalized_filters["client_ip"])
+        b.add(
+            "client_ip_eq",
+            _validated_filter(normalized_filters["client_ip"], "client_ip"),
+        )
     if "qname" in normalized_filters:
-        _add_qname(b, str(normalized_filters["qname"]), qname_mode=qname_mode)
+        _add_qname(
+            b,
+            _validated_filter(normalized_filters["qname"], "qname"),
+            qname_mode=qname_mode,
+        )
     if "qtype" in normalized_filters:
-        b.add("qtype_eq", normalized_filters["qtype"])
+        b.add("qtype_eq", _validated_filter(normalized_filters["qtype"], "qtype"))
     if "rcode" in normalized_filters:
-        b.add("rcode_eq", normalized_filters["rcode"])
+        b.add("rcode_eq", _validated_filter(normalized_filters["rcode"], "rcode"))
     if "status" in normalized_filters:
-        b.add("status_eq_lower", normalized_filters["status"])
+        # Lowercase the bound value: status_eq_lower compares LOWER(column)
+        # (audit #31).
+        b.add(
+            "status_eq_lower",
+            _validated_filter(normalized_filters["status"], "status").lower(),
+        )
     return b.as_pair()
 
 
@@ -552,7 +672,8 @@ def build_query_log_aggregate_where(
 
     Inputs:
       - placeholder: '?' or '%s'.
-      - qname_mode: Dialect qname match mode.
+      - qname_mode: Dialect qname match mode (see QnameMode; MySQL/PostgreSQL
+        pass "exact", SQLite/stats pass "subdomain_escaped" — audit #32).
       - start_ts/end_ts: Inclusive/exclusive window bounds (always applied).
       - client_ip/qtype/qname/rcode: Optional filters.
 

@@ -16,12 +16,14 @@ import pytest
 
 from foghorn.plugins.querylog.sqlite import SqliteStatsStore
 from foghorn.plugins.sql_safety import (
+    MAX_QUERY_LOG_FILTER_LENGTH,
+    MAX_QUERY_LOG_STATUS_IN_SIZE,
     QueryLogWhereBuilder,
     build_query_log_aggregate_where,
     build_query_log_clear_where,
     build_query_log_select_where,
+    like_escape,
 )
-
 
 INJECTION = "1; DROP TABLE query_log--'"
 INJECTION_QNAME = "evil.com'; DROP--"
@@ -83,7 +85,7 @@ def test_malicious_filter_values_only_in_params() -> None:
 
     where_sql, params = build_query_log_select_where(
         placeholder="?",
-        qname_mode="subdomain",
+        qname_mode="subdomain_escaped",
         client_ip=INJECTION,
         qname=INJECTION_QNAME,
         status=INJECTION,
@@ -101,11 +103,11 @@ def test_malicious_filter_values_only_in_params() -> None:
     assert any(INJECTION_QNAME in str(p) for p in params)
 
 
-def test_qname_mode_exact_vs_subdomain() -> None:
-    """Brief: qname_mode selects exact vs subdomain predicate templates.
+def test_qname_mode_exact_vs_subdomain_escaped() -> None:
+    """Brief: qname_mode selects exact vs escaped-subdomain predicate shapes.
 
     Inputs:
-      - qname "example.com" with exact and subdomain modes.
+      - qname "example.com" with exact and subdomain_escaped modes.
 
     Outputs:
       - None; asserts clause shape and param counts.
@@ -122,12 +124,260 @@ def test_qname_mode_exact_vs_subdomain() -> None:
 
     sub_sql, sub_params = build_query_log_select_where(
         placeholder="?",
-        qname_mode="subdomain",
+        qname_mode="subdomain_escaped",
         qname="example.com",
     )
     assert "name = ?" in sub_sql
     assert "name LIKE ?" in sub_sql
     assert sub_params == ["example.com", "%.example.com"]
+
+
+def test_subdomain_escaped_mode_escapes_like_wildcards() -> None:
+    """Brief: The subdomain pattern escapes %/_ so they match literally.
+
+    Inputs:
+      - qname "a%.com" (contains a % wildcard) with subdomain_escaped mode.
+
+    Outputs:
+      - None; asserts the bound LIKE pattern backslash-escapes the %.
+    """
+
+    _, params = build_query_log_select_where(
+        placeholder="?",
+        qname_mode="subdomain_escaped",
+        qname="a%.com",
+    )
+    # The pattern param must be '%.a\%.com' — the % escaped, not a wildcard.
+    assert params == ["a%.com", "%.a\\%.com"]
+
+
+def test_qname_mode_subdomain_removed_fail_closed() -> None:
+    """Brief: The removed unescaped "subdomain" mode raises ValueError.
+
+    Inputs:
+      - qname_mode="subdomain" (audit #17 removed it: raw '%.<name>' let
+        caller %/_ act as LIKE wildcards).
+
+    Outputs:
+      - None (pytest.raises).
+    """
+
+    with pytest.raises(ValueError, match="unknown qname_mode"):
+        build_query_log_select_where(
+            placeholder="?",
+            qname_mode="subdomain",  # type: ignore[arg-type]
+            qname="example.com",
+        )
+
+
+def test_like_escape_escapes_metacharacters() -> None:
+    """Brief: like_escape backslash-escapes \\, % and _ (audit #18 unit).
+
+    Inputs:
+      - "a%b_c\\d" (all three metacharacters present).
+
+    Outputs:
+      - None; asserts the exact escaped text.
+    """
+
+    assert like_escape("a%b_c\\d") == "a\\%b\\_c\\\\d"
+    # No metacharacters: identity.
+    assert like_escape("example.com") == "example.com"
+    # Empty input: empty output.
+    assert like_escape("") == ""
+
+
+def test_source_filter_like_patterns() -> None:
+    """Brief: source filter binds compact and spaced JSON LIKE patterns.
+
+    Inputs:
+      - select where with source="up1" (audit #73 unit item).
+
+    Outputs:
+      - None; asserts the two bound patterns and that the SQL only has
+        allowlisted structure.
+    """
+
+    where_sql, params = build_query_log_select_where(
+        placeholder="%s",
+        qname_mode="exact",
+        source="up1",
+    )
+    assert '%"source":"up1"%' in params
+    assert '%"source": "up1"%' in params
+    assert "up1" not in where_sql
+    assert "result_json" in where_sql
+
+
+def test_select_builder_filter_length_cap() -> None:
+    """Brief: Over-length select filters raise; the 255 boundary passes.
+
+    Inputs:
+      - client_ip of MAX_QUERY_LOG_FILTER_LENGTH + 1 and + 0 chars (audit #26).
+
+    Outputs:
+      - None; pytest.raises beyond the cap, no raise at the boundary.
+    """
+
+    with pytest.raises(ValueError, match="client_ip filter must be"):
+        build_query_log_select_where(
+            placeholder="?",
+            qname_mode="exact",
+            client_ip="1" * (MAX_QUERY_LOG_FILTER_LENGTH + 1),
+        )
+    build_query_log_select_where(
+        placeholder="?",
+        qname_mode="exact",
+        client_ip="1" * MAX_QUERY_LOG_FILTER_LENGTH,
+    )
+
+
+def test_clear_builder_filter_length_cap() -> None:
+    """Brief: Over-length clear filters raise (audit #26).
+
+    Inputs:
+      - qname of MAX_QUERY_LOG_FILTER_LENGTH + 1 chars.
+
+    Outputs:
+      - None (pytest.raises).
+    """
+
+    with pytest.raises(ValueError, match="qname filter must be"):
+        build_query_log_clear_where(
+            {"qname": "x" * (MAX_QUERY_LOG_FILTER_LENGTH + 1)},
+            placeholder="?",
+            qname_mode="subdomain_escaped",
+        )
+
+
+def test_status_in_list_size_cap() -> None:
+    """Brief: add_status_in rejects empty and oversized IN-lists (audit #25).
+
+    Inputs:
+      - [], one item, MAX_QUERY_LOG_STATUS_IN_SIZE items, and +1 items.
+
+    Outputs:
+      - None; pytest.raises for empty/oversized, success at the boundary.
+    """
+
+    with pytest.raises(ValueError, match="non-empty"):
+        QueryLogWhereBuilder("?").add_status_in([])
+    with pytest.raises(ValueError, match="must have <="):
+        QueryLogWhereBuilder("?").add_status_in(
+            ["s"] * (MAX_QUERY_LOG_STATUS_IN_SIZE + 1)
+        )
+    b = QueryLogWhereBuilder("?")
+    b.add_status_in(["s"] * MAX_QUERY_LOG_STATUS_IN_SIZE)
+    where_sql, params = b.as_pair()
+    assert where_sql.count("?") == MAX_QUERY_LOG_STATUS_IN_SIZE
+    assert len(params) == MAX_QUERY_LOG_STATUS_IN_SIZE
+
+
+def test_status_filter_lowercased_in_builders() -> None:
+    """Brief: status_eq_lower binds lowercase values (audit #31).
+
+    Inputs:
+      - select and clear builders with mixed-case status "NoError".
+
+    Outputs:
+      - None; asserts the bound param is "noerror" in both builders.
+    """
+
+    _, select_params = build_query_log_select_where(
+        placeholder="?",
+        qname_mode="exact",
+        status="NoError",
+    )
+    assert "noerror" in select_params
+    _, clear_params = build_query_log_clear_where(
+        {"status": "NoError"},
+        placeholder="?",
+        qname_mode="subdomain_escaped",
+    )
+    assert "noerror" in clear_params
+
+
+def test_negative_ede_code_raises() -> None:
+    """Brief: A negative ede_code fails closed in the builder (audit #19).
+
+    Inputs:
+      - ede_code=-5 with has_ede_code_filter=True.
+
+    Outputs:
+      - None (pytest.raises). Callers mark negatives ede_code_invalid
+        before building, so this guard is not reachable via normal paths.
+    """
+
+    with pytest.raises(ValueError, match="non-negative"):
+        build_query_log_select_where(
+            placeholder="?",
+            qname_mode="exact",
+            ede_code=-5,
+            has_ede_code_filter=True,
+        )
+
+
+def test_clear_builder_requires_qname_mode() -> None:
+    """Brief: build_query_log_clear_where demands an explicit qname_mode.
+
+    Inputs:
+      - No qname_mode argument (audit #24 removed the implicit default).
+
+    Outputs:
+      - None (pytest.raises TypeError).
+    """
+
+    with pytest.raises(TypeError):
+        build_query_log_clear_where({}, placeholder="?")  # type: ignore[call-arg]
+
+
+def test_builder_rejects_bad_like_escape_sql() -> None:
+    """Brief: Escape literals outside the dialect allowlist raise ValueError.
+
+    Inputs:
+      - QueryLogWhereBuilder with like_escape_sql="''".
+
+    Outputs:
+      - None (pytest.raises).
+    """
+
+    with pytest.raises(ValueError, match="like_escape_sql must be one of"):
+        QueryLogWhereBuilder("%s", like_escape_sql="''")
+
+
+def test_like_escape_sql_is_dialect_aware() -> None:
+    """Brief: Default emits ESCAPE '\\'; None omits the clause entirely.
+
+    Inputs:
+      - select where with source and subdomain_escaped qname built with the
+        default (SQLite/PostgreSQL) escape literal and with None (MySQL).
+
+    Outputs:
+      - None; asserts the default mode embeds ESCAPE '\', the None mode has
+        no ESCAPE clause, and bound params are identical.
+    """
+
+    std_sql, std_params = build_query_log_select_where(
+        placeholder="%s",
+        qname_mode="subdomain_escaped",
+        qname="example.com",
+        source="up1",
+    )
+    # SQLite/PostgreSQL have no default LIKE escape character.
+    assert "ESCAPE '\\'" in std_sql
+
+    my_sql, my_params = build_query_log_select_where(
+        placeholder="%s",
+        qname_mode="subdomain_escaped",
+        qname="example.com",
+        source="up1",
+        like_escape_sql=None,
+    )
+    # MySQL/MariaDB: backslash is the default LIKE escape character, so the
+    # clause is omitted; a backslash-adjacent quote literal would also make
+    # the mariadb connector swallow every placeholder after it.
+    assert "ESCAPE" not in my_sql
+    assert my_params == std_params
 
 
 def test_clear_and_aggregate_builders_bind_values() -> None:
@@ -143,7 +393,7 @@ def test_clear_and_aggregate_builders_bind_values() -> None:
     clear_sql, clear_params = build_query_log_clear_where(
         {"client_ip": INJECTION, "before_ts": 1.5},
         placeholder="?",
-        qname_mode="subdomain",
+        qname_mode="subdomain_escaped",
     )
     assert INJECTION not in clear_sql
     assert "ts < ?" in clear_sql
