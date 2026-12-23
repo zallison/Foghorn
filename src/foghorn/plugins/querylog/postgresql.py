@@ -19,6 +19,7 @@ Notes:
     Foghorn does not require it unless this backend is used.
 """
 
+import functools
 import json
 import logging
 import math
@@ -27,6 +28,11 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from foghorn.plugins.db_drivers import import_postgres_driver
+from foghorn.plugins.sql_reconnect import (
+    OutageWarner,
+    is_connection_lost_error,
+    reconnect_connection,
+)
 from foghorn.plugins.sql_safety import (
     QueryLogWhereBuilder,
     build_query_log_aggregate_where,
@@ -60,6 +66,83 @@ QUERY_LOG_REQUIRED_COLUMNS: tuple[str, ...] = ("latency_ms", "server_id")
 
 # Offline migration script for this backend's query_log schema.
 QUERY_LOG_MIGRATION_SCRIPT = "scripts/migrate_query_log_postgresql.py"
+
+# PostgreSQL reports connection loss via SQLSTATE, not MySQL errno: class 08
+# (connection exception: 08000/08001/08003/08006/08S01) and 57P0 (operator
+# intervention: 57P01 admin_shutdown, 57P02 crash_shutdown, 57P03
+# cannot_connect_now). Message matching covers drivers that omit sqlstate.
+_PG_CONNECTION_LOST_SQLSTATE_PREFIXES = ("08", "57P0")
+_PG_CONNECTION_LOST_MESSAGES = (
+    "server closed the connection",
+    "connection done",
+    "the connection server is gone",
+    "could not connect to server",
+    "the database system is starting up",
+    "could not receive data from server",
+)
+# Driver-level fallback: psycopg and psycopg2 both raise these for
+# interface/connection faults. Checked last, after sqlstate and message.
+_PG_CONNECTION_LOST_ERROR_NAMES = ("InterfaceError", "OperationalError")
+
+# Bounded reconnect for a lost connection: short exponential backoff so a brief
+# server restart recovers without hammering it.
+_FLUSH_MAX_ATTEMPTS = 5
+_RECONNECT_MAX_ATTEMPTS = 3
+_RECONNECT_BACKOFF_BASE = 0.1
+_RECONNECT_BACKOFF_CAP = 0.5
+# Circuit-breaker cooldown after a failed reconnect: while the connection is
+# known down, skip further reconnect/flush attempts for this long so queued
+# writes do not each block on reconnect backoff during a persistent outage.
+_RECONNECT_COOLDOWN = 5.0
+
+
+def _is_postgres_connection_lost(exc: BaseException) -> bool:
+    """Brief: True for PostgreSQL connection-loss errors.
+
+    Inputs:
+        exc: Exception raised by the DB driver (psycopg or psycopg2).
+
+    Outputs:
+        bool: True when the connection is gone and should be re-established.
+    """
+
+    return is_connection_lost_error(
+        exc,
+        messages=_PG_CONNECTION_LOST_MESSAGES,
+        error_names=_PG_CONNECTION_LOST_ERROR_NAMES,
+        sqlstate_prefixes=_PG_CONNECTION_LOST_SQLSTATE_PREFIXES,
+    )
+
+
+def _reconnects_on_loss(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Brief: Decorate a read-only method to reconnect once on connection loss.
+
+    Inputs:
+        fn: The bound method (receives ``self`` as its first argument).
+
+    Outputs:
+        A wrapper that runs ``fn``; on a PostgreSQL connection-lost error it
+        reconnects and retries ``fn`` exactly once, then re-raises any further
+        failure unchanged.
+
+    Notes:
+        Intended for read-only admin queries. Write paths handle reconnect
+        inside ``_execute``/``_flush_ops_locked`` and must not use this
+        decorator, because replaying a write could duplicate side effects.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(self, *args, **kwargs)
+        except Exception as exc:
+            if not _is_postgres_connection_lost(exc):
+                raise
+            if not self._reconnect():
+                raise
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 
 class PostgresStatsStore(BaseStatsStore):
@@ -133,6 +216,8 @@ class PostgresStatsStore(BaseStatsStore):
             kwargs.update(dict(connect_kwargs))
 
         self._driver = driver
+        self._connect_kwargs = dict(kwargs)
+        self._outage = OutageWarner(logger)
         self._server_id = BaseStatsStore._resolve_server_id(server_id)
         self._conn = driver.connect(**kwargs)
 
@@ -150,6 +235,7 @@ class PostgresStatsStore(BaseStatsStore):
         self._pending_ops: List[Tuple[str, Tuple[Any, ...]]] = []
         self._pending_retention = False
         self._last_flush = time.time()
+        self._conn_down_until = 0.0
         self._query_log_retention_max_records = (
             BaseStatsStore._normalize_retention_max_records(retention_max_records)
         )
@@ -288,6 +374,67 @@ class PostgresStatsStore(BaseStatsStore):
 
         conn.commit()
 
+    def _rollback_quiet(self) -> None:
+        """Brief: Best-effort rollback to clear aborted or leftover transactions.
+
+        Inputs:
+            None.
+
+        Outputs:
+            None; connection is rolled back when the driver supports it.
+        """
+
+        conn = getattr(self, "_conn", None)
+        if conn is None:
+            return
+        try:
+            conn.rollback()
+        except Exception:  # pragma: no cover - defensive
+            pass
+
+    def _reconnect(self) -> bool:
+        """Brief: Re-establish the DB connection after a loss.
+
+        Inputs:
+            None. Uses the saved driver and connect kwargs.
+
+        Outputs:
+            bool: True when a fresh connection was established, False otherwise.
+
+        Notes:
+            Rate-limited to one warning per outage episode; the warner is reset
+            on success so a later outage warns again. A failed reconnect arms a
+            short cooldown so queued writes do not each block on reconnect
+            backoff during a persistent outage. On total failure the connection
+            is left as None and queued writes are retained for a later attempt.
+        """
+
+        # Circuit breaker: while in cooldown after a failed reconnect, do not
+        # hammer the server; report failure and let the caller retain work.
+        if self._conn is None and time.time() < self._conn_down_until:
+            return False
+
+        self._outage.warn(
+            "conn_lost",
+            "PostgresStatsStore connection lost; reconnecting (queued writes "
+            "retained until recovery)",
+        )
+        new_conn = reconnect_connection(
+            self._conn,
+            lambda: self._driver.connect(**self._connect_kwargs),
+            max_attempts=_RECONNECT_MAX_ATTEMPTS,
+            backoff_base=_RECONNECT_BACKOFF_BASE,
+            backoff_cap=_RECONNECT_BACKOFF_CAP,
+        )
+        if new_conn is not None:
+            self._conn = new_conn
+            self._outage.reset()
+            self._conn_down_until = 0.0
+            return True
+        self._conn = None
+        self._conn_down_until = time.time() + _RECONNECT_COOLDOWN
+        return False
+
     # ------------------------------------------------------------------
     # Health and lifecycle
     # ------------------------------------------------------------------
@@ -338,9 +485,30 @@ class PostgresStatsStore(BaseStatsStore):
         """
 
         if not self._batch_writes:
-            cur = self._conn.cursor()
-            cur.execute(sql, params)
-            self._conn.commit()
+            last_exc: Optional[BaseException] = None
+            for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
+                try:
+                    if self._conn is None and not self._reconnect():
+                        raise RuntimeError(
+                            "PostgresStatsStore connection unavailable after reconnect"
+                        )
+                    self._rollback_quiet()
+                    cur = self._conn.cursor()
+                    cur.execute(sql, params)
+                    self._conn.commit()
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    self._rollback_quiet()
+                    # Connection loss is checked first: a dead socket
+                    # reconnects and the statement is retried on a fresh
+                    # connection; any other failure is re-raised.
+                    if _is_postgres_connection_lost(exc) and self._reconnect():
+                        continue
+                    raise
+            if last_exc is not None:  # pragma: no cover - loop always breaks or raises
+                raise last_exc
             if mark_query_log_retention:
                 self._apply_query_log_retention()
             return
@@ -367,6 +535,12 @@ class PostgresStatsStore(BaseStatsStore):
         if ops_len == 0:
             return
 
+        # Circuit breaker: while the connection is known down and still in
+        # cooldown, skip the flush entirely so queued writes do not each pay a
+        # reconnect attempt (and a large pending-list copy) during an outage.
+        if self._conn is None and time.time() < self._conn_down_until:
+            return
+
         now = time.time()
         age = now - self._last_flush
         if ops_len >= self._batch_max_size or age >= self._batch_time_sec:
@@ -374,6 +548,14 @@ class PostgresStatsStore(BaseStatsStore):
 
     def _flush_locked(self) -> None:
         """Flush all pending SQL operations in a single commit.
+
+        On a lost connection the batch is retried on a fresh connection, bounded
+        by ``_FLUSH_MAX_ATTEMPTS``. Always rolls back before retry so the
+        connection is not left in an aborted transaction. Successfully committed
+        ops are removed from the pending queue as they flush, so a partial
+        failure retains only the remainder for a later flush. Connection-loss
+        failures are rate-limited to one warning per outage episode instead of
+        one error per queued write.
 
         Inputs:
             None. Caller must hold ``self._lock``.
@@ -385,27 +567,83 @@ class PostgresStatsStore(BaseStatsStore):
         if not self._pending_ops:
             return
 
-        pending_ops = list(self._pending_ops)
         run_retention = bool(self._pending_retention)
-
-        try:
-            cur = self._conn.cursor()
-            for sql, params in pending_ops:
-                cur.execute(sql, params)
-            self._conn.commit()
-            self._pending_ops.clear()
+        self._flush_ops_locked(list(self._pending_ops))
+        if not self._pending_ops:
             self._pending_retention = False
             self._last_flush = time.time()
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.error(
-                "PostgresStatsStore batched flush failed: %s",
-                exc,
-                exc_info=True,
-            )
-            return
+            if run_retention:
+                self._apply_query_log_retention()
 
-        if run_retention:
-            self._apply_query_log_retention()
+    def _flush_ops_locked(self, ops: List[Tuple[str, Tuple[Any, ...]]]) -> bool:
+        """Brief: Commit one batch of ops, reconnecting on connection loss.
+
+        Inputs:
+            ops: SQL statements to execute and commit as a single batch.
+
+        Outputs:
+            bool: True when every op committed, False otherwise. On False, any
+            subset that committed was already removed from ``self._pending_ops``;
+            the remainder stays queued for a later flush.
+
+        Notes:
+            Caller must hold ``self._lock``. A lost connection is checked first
+            so a dead socket reconnects and the whole batch is retried on a
+            fresh connection. PostgreSQL has no MySQL-style packet-size limit,
+            so there is no split-in-half path here.
+        """
+
+        if not ops:
+            return True
+
+        last_exc: Optional[BaseException] = None
+        for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
+            try:
+                if self._conn is None and not self._reconnect():
+                    return False
+                self._rollback_quiet()
+                cur = self._conn.cursor()
+                for sql, params in ops:
+                    cur.execute(sql, params)
+                self._conn.commit()
+                self._remove_ops_locked(ops)
+                return True
+            except Exception as exc:
+                self._rollback_quiet()
+                last_exc = exc
+                if _is_postgres_connection_lost(exc):
+                    if self._reconnect():
+                        continue
+                    return False
+                logger.error(
+                    "PostgresStatsStore batched flush failed: %s",
+                    exc,
+                    exc_info=True,
+                )
+                return False
+
+        logger.error(  # pragma: no cover - defensive; loop always returns
+            "PostgresStatsStore batched flush failed: %s",
+            last_exc,
+            exc_info=True,
+        )
+        return False
+
+    def _remove_ops_locked(self, ops: List[Tuple[str, Tuple[Any, ...]]]) -> None:
+        """Brief: Remove committed ops from the pending queue.
+
+        Inputs:
+            ops: The ops that were committed successfully.
+
+        Outputs:
+            None. Caller must hold ``self._lock``.
+        """
+
+        for op in ops:
+            try:
+                self._pending_ops.remove(op)
+            except ValueError:  # pragma: no cover - defensive
+                pass
 
     def health_check(self) -> bool:
         """Return True when the underlying PostgreSQL store is usable.
@@ -415,14 +653,30 @@ class PostgresStatsStore(BaseStatsStore):
 
         Outputs:
             bool: True when a trivial connectivity probe succeeds, else False.
+
+        Notes:
+            On a connection-lost probe failure the connection is re-established
+            once and re-probed, so a brief outage does not wedge the health
+            endpoint or the startup validation path.
         """
 
         try:
-            cur = self._conn.cursor()
+            conn = self._conn
+            if conn is None and not self._reconnect():
+                return False
+            cur = conn.cursor()
             cur.execute("SELECT 1")
             cur.fetchone()
             return True
-        except Exception:  # pragma: no cover - defensive
+        except Exception as exc:
+            if _is_postgres_connection_lost(exc) and self._reconnect():
+                try:
+                    cur = self._conn.cursor()
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                    return True
+                except Exception:  # pragma: no cover - defensive
+                    return False
             return False
 
     def validate_connection(self) -> bool:
@@ -512,6 +766,7 @@ class PostgresStatsStore(BaseStatsStore):
         )
         self._execute(sql, (scope, key, int(value)))
 
+    @_reconnects_on_loss
     def has_counts(self) -> bool:
         """Return True if the counts table contains at least one row.
 
@@ -527,6 +782,7 @@ class PostgresStatsStore(BaseStatsStore):
         cur.execute("SELECT 1 FROM counts LIMIT 1")
         return cur.fetchone() is not None
 
+    @_reconnects_on_loss
     def export_counts(self) -> Dict[str, Dict[str, int]]:
         """Export all aggregate counters from the counts table.
 
@@ -875,6 +1131,7 @@ class PostgresStatsStore(BaseStatsStore):
                 except Exception:  # pragma: nocover - best-effort autocommit restore
                     pass
 
+    @_reconnects_on_loss
     def has_query_log(self) -> bool:
         """Return True if the query_log table contains at least one row.
 
@@ -902,47 +1159,6 @@ class PostgresStatsStore(BaseStatsStore):
 
         return True
 
-    @staticmethod
-    def _append_optional_text_filter(
-        raw_filters: Dict[str, Any],
-        key: str,
-        *,
-        where: List[str],
-        params: List[Any],
-        normalized: Dict[str, Any],
-        clause: str,
-        normalizer: Callable[[str], str],
-    ) -> None:
-        """Brief: Add a normalized text filter to SQL fragments when present.
-
-        Inputs:
-            raw_filters: Raw filter mapping provided by the caller.
-            key: Filter key to inspect in ``raw_filters``.
-            where: Mutable list of SQL WHERE fragments.
-            params: Mutable SQL bind-parameter list.
-            normalized: Mutable normalized-filter output mapping.
-            clause: SQL clause with one placeholder for the filter value.
-            normalizer: Callable applied to the stripped filter text.
-
-        Outputs:
-            None.
-
-        Example:
-            ``_append_optional_text_filter(raw, 'qtype', where=where, params=params,
-            normalized=normalized, clause='qtype = %s', normalizer=str.upper)``
-        """
-
-        raw_value = raw_filters.get(key)
-        if raw_value is None:
-            return
-        value_text = str(raw_value).strip()
-        if not value_text:
-            return
-        value = normalizer(value_text)
-        where.append(clause)
-        params.append(value)
-        normalized[key] = value
-
     def clear_query_log(
         self,
         *,
@@ -968,7 +1184,9 @@ class PostgresStatsStore(BaseStatsStore):
         where_sql, params = build_query_log_clear_where(
             normalized,
             placeholder="%s",
-            qname_mode="subdomain",
+            # Escaped subdomain match (audit #17): %/_ in the name are
+            # literal, not LIKE wildcards.
+            qname_mode="subdomain_escaped",
         )
 
         self._flush_pending_writes()
@@ -998,6 +1216,7 @@ class PostgresStatsStore(BaseStatsStore):
             "filters": normalized,
         }
 
+    @_reconnects_on_loss
     def select_query_log(
         self,
         client_ip: Optional[str] = None,
@@ -1059,6 +1278,8 @@ class PostgresStatsStore(BaseStatsStore):
 
         where_sql, params = build_query_log_select_where(
             placeholder="%s",
+            # exact match on the logged name (audit #32: SQLite/stats use
+            # subdomain_escaped; see QnameMode in sql_safety).
             qname_mode="exact",
             client_ip=normalized_args["client_ip"],
             qtype=normalized_args["qtype"],
@@ -1146,14 +1367,15 @@ class PostgresStatsStore(BaseStatsStore):
             )
 
         total_pages = (total + page_size_i - 1) // page_size_i if page_size_i > 0 else 0
-        return {
-            "total": total,
-            "page": page_i,
-            "page_size": page_size_i,
-            "total_pages": total_pages,
-            "items": items,
-        }
+        return QueryLogSelectResult(
+            total=total,
+            page=page_i,
+            page_size=page_size_i,
+            total_pages=total_pages,
+            items=items,
+        )
 
+    @_reconnects_on_loss
     def aggregate_query_log_counts(
         self,
         start_ts: float,
@@ -1185,12 +1407,12 @@ class PostgresStatsStore(BaseStatsStore):
             start_ts, end_ts, interval_seconds
         )
         if interval_i <= 0 or end_f <= start_f:
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": [],
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=[],
+            )
 
         client_ip_s = client_ip.strip() if client_ip else None
         qtype_s = qtype.strip().upper() if qtype else None
@@ -1199,6 +1421,8 @@ class PostgresStatsStore(BaseStatsStore):
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder="%s",
+            # exact match on the logged name (audit #32: SQLite/stats use
+            # subdomain_escaped; see QnameMode in sql_safety).
             qname_mode="exact",
             start_ts=start_f,
             end_ts=end_f,
@@ -1297,12 +1521,12 @@ class PostgresStatsStore(BaseStatsStore):
                 logger.warning(
                     "PostgresStatsStore aggregate_query_log_counts rejected: %s", exc
                 )
-                return {
-                    "start_ts": start_f,
-                    "end_ts": end_f,
-                    "interval_seconds": interval_i,
-                    "items": [],
-                }
+                return QueryLogAggregateResult(
+                    start_ts=start_f,
+                    end_ts=end_f,
+                    interval_seconds=interval_i,
+                    items=[],
+                )
             by_bucket = {
                 b: (c, avg, mx, p50, p90, p99)
                 for (b, c, avg, mx, p50, p90, p99) in lat_rows
@@ -1331,12 +1555,12 @@ class PostgresStatsStore(BaseStatsStore):
                         "p99_ms": (round(p99, 3) if p99 is not None else None),
                     }
                 )
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": items,
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=items,
+            )
 
         items2: List[Dict[str, Any]] = []
         for b, g, c in rows:
@@ -1353,13 +1577,14 @@ class PostgresStatsStore(BaseStatsStore):
                 }
             )
 
-        return {
-            "start_ts": start_f,
-            "end_ts": end_f,
-            "interval_seconds": interval_i,
-            "items": items2,
-        }
+        return QueryLogAggregateResult(
+            start_ts=start_f,
+            end_ts=end_f,
+            interval_seconds=interval_i,
+            items=items2,
+        )
 
+    @_reconnects_on_loss
     def top_blocked_query_log(
         self,
         start_ts: Optional[float] = None,
@@ -1402,6 +1627,7 @@ class PostgresStatsStore(BaseStatsStore):
         items = [{"name": str(r[0]), "count": int(r[1])} for r in cur]
         return {"items": items}
 
+    @_reconnects_on_loss
     def top_slow_query_log(
         self,
         start_ts: Optional[float] = None,

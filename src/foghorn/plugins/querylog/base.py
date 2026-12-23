@@ -23,12 +23,40 @@ import queue
 import socket
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypedDict
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class QueryLogSelectResult(TypedDict):
+class _QueryLogResultMapping(BaseModel):
+    """Mapping-protocol compatibility for the query-log result models.
+
+    Backends used to return plain dicts and existing consumers read them with
+    mapping access (``get``/``[]``/``in``), so the result models keep that
+    surface: the declared fields are exposed through ``get``, ``__getitem__``,
+    ``keys`` and ``__contains__``. Iteration and ``dict()`` follow pydantic
+    (field/value pairs). There is no ``items()`` method because the ``items``
+    field shadows any same-named method, and no caller invokes one.
+    """
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key in type(self).model_fields:
+            return getattr(self, key)
+        return default
+
+    def __getitem__(self, key: str) -> Any:
+        if key in type(self).model_fields:
+            return getattr(self, key)
+        raise KeyError(key)
+
+    def keys(self) -> List[str]:
+        return list(type(self).model_fields)
+
+    def __contains__(self, key: object) -> bool:
+        return key in type(self).model_fields
+
+
+class QueryLogSelectResult(_QueryLogResultMapping):
     """Result of a query-log selection with filtering and pagination."""
 
     total: int
@@ -38,7 +66,7 @@ class QueryLogSelectResult(TypedDict):
     items: List[Dict[str, Any]]
 
 
-class QueryLogAggregateResult(TypedDict):
+class QueryLogAggregateResult(_QueryLogResultMapping):
     """Result of a query-log aggregation into time buckets."""
 
     start_ts: float
@@ -1070,7 +1098,7 @@ class BaseStatsStore:
           - page_size: Max rows per page.
 
         Outputs:
-          - Dict with keys at least:
+          - QueryLogSelectResult carrying:
             - total: total matching row count (int).
             - page: current page (int).
             - page_size: page size (int).
@@ -1107,7 +1135,7 @@ class BaseStatsStore:
             "client_ip", "qtype", "qname", "rcode").
 
         Outputs:
-          - Dict with keys at least:
+          - QueryLogAggregateResult carrying:
             - start_ts: float
             - end_ts: float
             - interval_seconds: int

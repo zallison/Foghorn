@@ -24,7 +24,7 @@ import os
 import sqlite3
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from foghorn.plugins.querylog.base import (
     BaseStatsStore,
@@ -37,6 +37,7 @@ from foghorn.plugins.querylog.common import (
     ensure_query_log_columns,
 )
 from foghorn.plugins.querylog.common import normalize_domain as _normalize_domain
+from foghorn.plugins.sql_reconnect import is_transient_sqlite_lock_error
 from foghorn.plugins.sql_safety import (
     QueryLogWhereBuilder,
     build_query_log_aggregate_where,
@@ -64,6 +65,15 @@ QUERY_LOG_REQUIRED_COLUMNS: tuple[str, ...] = (
     "client_host",
     "server_id",
 )
+
+# SQLite is embedded, so there is no server connection to lose. The only
+# transient failure worth retrying is lock contention ("database is locked"),
+# which a brief another-process write can cause. Bounded retry with short
+# backoff keeps a transient lock from wedging the store; pending writes are
+# retained on failure so a later flush retries them.
+_SQLITE_LOCK_RETRY_ATTEMPTS = 5
+_SQLITE_LOCK_BACKOFF_BASE = 0.02
+_SQLITE_LOCK_BACKOFF_CAP = 0.2
 
 
 class SqliteStatsStore(BaseStatsStore):
@@ -404,11 +414,30 @@ class SqliteStatsStore(BaseStatsStore):
         """
 
         if not self._batch_writes:
-            try:
-                with self._conn:
-                    self._conn.execute(sql, params)
-            except Exception as exc:  # pragma: no cover - defensive
-                logger.error("SqliteStatsStore execute error: %s", exc, exc_info=True)
+            for attempt in range(1, _SQLITE_LOCK_RETRY_ATTEMPTS + 1):
+                try:
+                    with self._conn:
+                        self._conn.execute(sql, params)
+                    return
+                except Exception as exc:
+                    # Transient lock contention is retried with bounded
+                    # backoff; any other failure is logged and dropped so one
+                    # bad write cannot wedge the store.
+                    if (
+                        is_transient_sqlite_lock_error(exc)
+                        and attempt < _SQLITE_LOCK_RETRY_ATTEMPTS
+                    ):
+                        time.sleep(
+                            min(
+                                _SQLITE_LOCK_BACKOFF_BASE * (2 ** (attempt - 1)),
+                                _SQLITE_LOCK_BACKOFF_CAP,
+                            )
+                        )
+                        continue
+                    logger.error(
+                        "SqliteStatsStore execute error: %s", exc, exc_info=True
+                    )
+                    return
             return
 
         # Batched mode
@@ -431,19 +460,41 @@ class SqliteStatsStore(BaseStatsStore):
             self._flush_locked()
 
     def _flush_locked(self) -> None:
-        """Flush all pending operations in a single transaction."""
+        """Flush all pending operations in a single transaction.
+
+        Notes:
+            SQLite is embedded, so there is no server connection to lose and
+            no reconnect path. The only transient failure worth retrying is
+            lock contention ("database is locked"), retried with bounded
+            backoff. On failure the pending ops are retained for a later
+            flush, so a transient lock does not wedge the store.
+        """
 
         if not self._pending_ops:
             return
-        try:
-            with self._conn:  # type: ignore[attr-defined]
-                cur = self._conn.cursor()  # type: ignore[attr-defined]
-                for sql, params in self._pending_ops:
-                    cur.execute(sql, params)
-            self._pending_ops.clear()
-            self._last_flush = time.time()
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore flush error: %s", exc, exc_info=True)
+        for attempt in range(1, _SQLITE_LOCK_RETRY_ATTEMPTS + 1):
+            try:
+                with self._conn:  # type: ignore[attr-defined]
+                    cur = self._conn.cursor()  # type: ignore[attr-defined]
+                    for sql, params in self._pending_ops:
+                        cur.execute(sql, params)
+                self._pending_ops.clear()
+                self._last_flush = time.time()
+                return
+            except Exception as exc:
+                if (
+                    is_transient_sqlite_lock_error(exc)
+                    and attempt < _SQLITE_LOCK_RETRY_ATTEMPTS
+                ):
+                    time.sleep(
+                        min(
+                            _SQLITE_LOCK_BACKOFF_BASE * (2 ** (attempt - 1)),
+                            _SQLITE_LOCK_BACKOFF_CAP,
+                        )
+                    )
+                    continue
+                logger.error("SqliteStatsStore flush error: %s", exc, exc_info=True)
+                return
 
     # ------------------------------------------------------------------
     # Public API: counters and query log
@@ -759,7 +810,7 @@ class SqliteStatsStore(BaseStatsStore):
             page_size: Maximum items per page.
 
         Outputs:
-            Dict[str, Any]: Pagination metadata and list of normalized row items.
+            QueryLogSelectResult: Pagination metadata and list of normalized row items.
         """
 
         normalized_args = BaseStatsStore._normalize_query_log_select_args(
@@ -784,7 +835,9 @@ class SqliteStatsStore(BaseStatsStore):
 
         where_sql, params = build_query_log_select_where(
             placeholder="?",
-            qname_mode="subdomain",
+            # Escaped subdomain match (audit #17/#32): %/_ in the name are
+            # literal; see QnameMode in sql_safety for the per-backend modes.
+            qname_mode="subdomain_escaped",
             client_ip=normalized_args["client_ip"],
             qtype=normalized_args["qtype"],
             qname=normalized_args["qname"],
@@ -901,13 +954,13 @@ class SqliteStatsStore(BaseStatsStore):
         else:  # pragma: nocover - page_size_i is clamped to >= 1 above
             total_pages = 0
 
-        return {
-            "total": total,
-            "page": page_i,
-            "page_size": page_size_i,
-            "total_pages": total_pages,
-            "items": items,
-        }
+        return QueryLogSelectResult(
+            total=total,
+            page=page_i,
+            page_size=page_size_i,
+            total_pages=total_pages,
+            items=items,
+        )
 
     def aggregate_query_log_counts(
         self,
@@ -952,12 +1005,12 @@ class SqliteStatsStore(BaseStatsStore):
             interval_i = 0
 
         if interval_i <= 0 or end_f <= start_f:
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": [],
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=[],
+            )
 
         client_ip_s = str(client_ip).strip() if client_ip is not None else None
         qtype_s = str(qtype).strip().upper() if qtype is not None else None
@@ -968,7 +1021,9 @@ class SqliteStatsStore(BaseStatsStore):
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder="?",
-            qname_mode="subdomain",
+            # Escaped subdomain match (audit #17/#32): %/_ in the name are
+            # literal; see QnameMode in sql_safety for the per-backend modes.
+            qname_mode="subdomain_escaped",
             start_ts=start_f,
             end_ts=end_f,
             client_ip=client_ip_s or None,
@@ -1069,6 +1124,14 @@ class SqliteStatsStore(BaseStatsStore):
                 # nearest-rank value (rank ceil(p * n)) server-side. NULL-latency
                 # rows never participate; buckets without samples stay absent.
                 try:
+                    # build_query_log_aggregate_where always emits a WHERE
+                    # clause (ts_ge/ts_lt are unconditional), so appending
+                    # " AND ..." below is safe; the guard makes that invariant
+                    # explicit instead of assuming it (audit #30).
+                    if not where_sql:
+                        raise ValueError(
+                            "percentile query requires a non-empty WHERE clause"
+                        )
                     pct_sql = sql_concat(
                         "SELECT bucket, "
                         "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "
@@ -1122,12 +1185,12 @@ class SqliteStatsStore(BaseStatsStore):
                 logger.warning(
                     "SqliteStatsStore aggregate_query_log_counts rejected: %s", exc
                 )
-                return {
-                    "start_ts": start_f,
-                    "end_ts": end_f,
-                    "interval_seconds": interval_i,
-                    "items": [],
-                }
+                return QueryLogAggregateResult(
+                    start_ts=start_f,
+                    end_ts=end_f,
+                    interval_seconds=interval_i,
+                    items=[],
+                )
 
             by_bucket = {b: (c, avg, mx) for (b, c, avg, mx) in lat_rows}
             items: List[Dict[str, Any]] = []
@@ -1153,12 +1216,12 @@ class SqliteStatsStore(BaseStatsStore):
                         "p99_ms": (round(p99, 3) if p99 is not None else None),
                     }
                 )
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": items,
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=items,
+            )
 
         # Sparse grouped results.
         items2: List[Dict[str, Any]] = []
@@ -1176,12 +1239,12 @@ class SqliteStatsStore(BaseStatsStore):
                 }
             )
 
-        return {
-            "start_ts": start_f,
-            "end_ts": end_f,
-            "interval_seconds": interval_i,
-            "items": items2,
-        }
+        return QueryLogAggregateResult(
+            start_ts=start_f,
+            end_ts=end_f,
+            interval_seconds=interval_i,
+            items=items2,
+        )
 
     # ------------------------------------------------------------------
     # Plugin activity
@@ -1574,43 +1637,6 @@ class SqliteStatsStore(BaseStatsStore):
 
         return True
 
-    @staticmethod
-    def _append_optional_text_filter(
-        raw_filters: Dict[str, Any],
-        key: str,
-        *,
-        where: List[str],
-        params: List[Any],
-        normalized: Dict[str, Any],
-        clause: str,
-        normalizer: Callable[[str], str],
-    ) -> None:
-        """Brief: Add a normalized text filter to SQL fragments when present.
-
-        Inputs:
-            raw_filters: Raw filter mapping provided by the caller.
-            key: Filter key to inspect in ``raw_filters``.
-            where: Mutable list of SQL WHERE fragments.
-            params: Mutable SQL bind-parameter list.
-            normalized: Mutable normalized-filter output mapping.
-            clause: SQL clause with one placeholder for the filter value.
-            normalizer: Callable applied to the stripped filter text.
-
-        Outputs:
-            None.
-        """
-
-        raw_value = raw_filters.get(key)
-        if raw_value is None:
-            return
-        value_text = str(raw_value).strip()
-        if not value_text:
-            return
-        value = normalizer(value_text)
-        where.append(clause)
-        params.append(value)
-        normalized[key] = value
-
     def clear_query_log(
         self,
         *,
@@ -1641,7 +1667,9 @@ class SqliteStatsStore(BaseStatsStore):
         where_sql, params = build_query_log_clear_where(
             normalized,
             placeholder="?",
-            qname_mode="subdomain",
+            # Escaped subdomain match (audit #17): %/_ in the name are
+            # literal, not LIKE wildcards.
+            qname_mode="subdomain_escaped",
         )
 
         if self._batch_writes:

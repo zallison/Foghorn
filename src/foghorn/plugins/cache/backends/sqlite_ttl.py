@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import sqlite3
 import threading
 import time
-from typing import Any, Optional, Tuple
+from types import TracebackType
+from typing import Any, Callable, Optional, Tuple
 
 from foghorn.plugins.cache.safe_codec import (
     RAW_BYTES_FLAG,
@@ -13,10 +15,57 @@ from foghorn.plugins.cache.safe_codec import (
     safe_deserialize,
     safe_serialize,
 )
+from foghorn.plugins.sql_reconnect import is_transient_sqlite_lock_error
 from foghorn.plugins.sql_safety import validate_sql_identifier
 
 _logger = logging.getLogger(__name__)
 _SQLITE_NAMESPACE_MAX_LENGTH = 63
+
+# SQLite is embedded, so there is no server connection to lose and no reconnect
+# path. The only transient failure is lock contention ("database is locked")
+# from another writer; a bounded retry with short backoff recovers from it.
+# Cache writes are idempotent (INSERT OR REPLACE / deletes), so retrying is safe.
+_SQLITE_LOCK_RETRY_ATTEMPTS = 5
+_SQLITE_LOCK_BACKOFF_BASE = 0.02
+_SQLITE_LOCK_BACKOFF_CAP = 0.2
+
+
+def _retries_on_lock(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Brief: Decorate a cache method to retry on transient SQLite lock errors.
+
+    Inputs:
+        fn: The bound method (receives ``self`` as its first argument).
+
+    Outputs:
+        A wrapper that runs ``fn``; on a transient "database is locked" error it
+        retries with bounded backoff, then re-raises any further failure.
+
+    Notes:
+        SQLite is embedded, so there is no server connection to lose — the only
+        transient failure is lock contention from another writer. Diagnostic
+        counters may be incremented twice on the rare lock-retry path.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        last_exc: Optional[BaseException] = None
+        for attempt in range(1, _SQLITE_LOCK_RETRY_ATTEMPTS + 1):
+            try:
+                return fn(self, *args, **kwargs)
+            except Exception as exc:
+                if not is_transient_sqlite_lock_error(exc):
+                    raise
+                last_exc = exc
+                if attempt < _SQLITE_LOCK_RETRY_ATTEMPTS:
+                    time.sleep(
+                        min(
+                            _SQLITE_LOCK_BACKOFF_BASE * (2 ** (attempt - 1)),
+                            _SQLITE_LOCK_BACKOFF_CAP,
+                        )
+                    )
+        raise last_exc  # pragma: no cover - loop always returns or raises
+
+    return wrapper
 
 
 class SQLite3TTLCache:
@@ -196,6 +245,7 @@ class SQLite3TTLCache:
             return safe_deserialize(payload)
         raise ValueError("Unsupported cache payload encoding flag")
 
+    @_retries_on_lock
     def get(self, key: Any) -> Any | None:
         """Brief: Lookup a cached entry enforcing expiry.
 
@@ -276,6 +326,7 @@ class SQLite3TTLCache:
         self.cache_hits += 1
         return value
 
+    @_retries_on_lock
     def get_with_meta(
         self, key: Any
     ) -> Tuple[Any | None, Optional[float], Optional[int]]:
@@ -401,6 +452,7 @@ class SQLite3TTLCache:
                 pass
         return int(removed)
 
+    @_retries_on_lock
     def set(self, key: Any, ttl: int, value: Any) -> None:
         """Brief: Store a value under a key with TTL.
 
@@ -442,6 +494,7 @@ class SQLite3TTLCache:
 
             self._conn.commit()
 
+    @_retries_on_lock
     def delete(self, key: Any) -> int:
         """Brief: Remove a cached entry.
 
@@ -464,6 +517,7 @@ class SQLite3TTLCache:
             self._conn.commit()
         return removed
 
+    @_retries_on_lock
     def purge(self) -> int:
         """Brief: Purge expired entries.
 
@@ -538,7 +592,12 @@ class SQLite3TTLCache:
     def __enter__(self) -> "SQLite3TTLCache":
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:  # type: ignore[no-untyped-def]
+    def __exit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
         self.close()
 
     def __del__(self) -> None:

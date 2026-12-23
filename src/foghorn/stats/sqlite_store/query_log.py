@@ -4,6 +4,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from foghorn.plugins.querylog.base import BaseStatsStore
 from foghorn.plugins.sql_safety import (
     build_query_log_aggregate_where,
     build_query_log_select_where,
@@ -20,25 +21,6 @@ from foghorn.security_limits import (
 from foghorn.utils import dns_names
 
 logger = logging.getLogger("foghorn.stats")
-
-
-def _latency_bound(value: Any) -> Optional[float]:
-    """Brief: Coerce a latency filter bound to a non-negative float.
-
-    Inputs:
-      - value: Raw bound (number, numeric string, or None).
-
-    Outputs:
-      - float when the value coerces to a non-negative number, else None.
-        Filter maps arriving from JSON carry strings, so coercion is defensive.
-    """
-    if value is None:
-        return None
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return None
-    return f if f >= 0 else None
 
 
 class _QueryLogUtils:
@@ -139,8 +121,9 @@ class _QueryLogUtils:
         if source_s == "":
             source_s = None
         ede_code_s = str(ede_code).strip() if ede_code is not None else None
-        min_latency_f = _latency_bound(min_latency_ms)
-        max_latency_f = _latency_bound(max_latency_ms)
+        # Shared with the querylog backends (audit #29): one implementation.
+        min_latency_f = BaseStatsStore._normalize_latency_bound(min_latency_ms)
+        max_latency_f = BaseStatsStore._normalize_latency_bound(max_latency_ms)
         qname_s = None
         if qname is not None:
             qname_s = dns_names.normalize_name(qname)
@@ -159,6 +142,8 @@ class _QueryLogUtils:
 
         where_sql, params = build_query_log_select_where(
             placeholder="?",
+            # Escaped subdomain match (audit #17/#32): %/_ in the name are
+            # literal; see QnameMode in sql_safety for the per-backend modes.
             qname_mode="subdomain_escaped",
             client_ip=client_ip_s,
             qtype=qtype_s,
@@ -338,7 +323,9 @@ class _QueryLogUtils:
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder="?",
-            qname_mode="subdomain",
+            # Escaped subdomain match (audit #17/#32): %/_ in the name are
+            # literal; matches the select path above and the SQLite backend.
+            qname_mode="subdomain_escaped",
             start_ts=start_f,
             end_ts=end_f,
             client_ip=client_ip_s or None,
@@ -428,6 +415,14 @@ class _QueryLogUtils:
                 # the nearest-rank value (rank ceil(p * n)) server-side.
                 # NULL-latency rows never participate.
                 try:
+                    # build_query_log_aggregate_where always emits a WHERE
+                    # clause (ts_ge/ts_lt are unconditional), so appending
+                    # " AND ..." below is safe; the guard makes that invariant
+                    # explicit instead of assuming it (audit #30).
+                    if not where_sql:
+                        raise ValueError(
+                            "percentile query requires a non-empty WHERE clause"
+                        )
                     pct_sql = sql_concat(
                         "SELECT bucket, "
                         "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "

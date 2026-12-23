@@ -990,13 +990,13 @@ class MongoStatsStore(BaseStatsStore):
             )
 
         total_pages = (total + page_size_i - 1) // page_size_i if page_size_i > 0 else 0
-        return {
-            "total": total,
-            "page": page_i,
-            "page_size": page_size_i,
-            "total_pages": total_pages,
-            "items": items,
-        }
+        return QueryLogSelectResult(
+            total=total,
+            page=page_i,
+            page_size=page_size_i,
+            total_pages=total_pages,
+            items=items,
+        )
 
     def aggregate_query_log_counts(
         self,
@@ -1029,12 +1029,12 @@ class MongoStatsStore(BaseStatsStore):
             start_ts, end_ts, interval_seconds
         )
         if interval_i <= 0 or end_f <= start_f:
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": [],
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=[],
+            )
 
         filters: Dict[str, Any] = {"ts": {"$gte": start_f, "$lt": end_f}}
         if client_ip:
@@ -1147,12 +1147,12 @@ class MongoStatsStore(BaseStatsStore):
                 logger.warning(
                     "MongoStatsStore aggregate_query_log_counts rejected: %s", exc
                 )
-                return {
-                    "start_ts": start_f,
-                    "end_ts": end_f,
-                    "interval_seconds": interval_i,
-                    "items": [],
-                }
+                return QueryLogAggregateResult(
+                    start_ts=start_f,
+                    end_ts=end_f,
+                    interval_seconds=interval_i,
+                    items=[],
+                )
             by_bucket = {b: c for (b, _g, c) in rows}
             items: List[Dict[str, Any]] = []
             for b in range(num):
@@ -1166,12 +1166,12 @@ class MongoStatsStore(BaseStatsStore):
                         "count": int(by_bucket.get(b, 0)),
                     }
                 )
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": items,
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=items,
+            )
 
         items2: List[Dict[str, Any]] = []
         for b, g, c in rows:
@@ -1188,12 +1188,12 @@ class MongoStatsStore(BaseStatsStore):
                 }
             )
 
-        return {
-            "start_ts": start_f,
-            "end_ts": end_f,
-            "interval_seconds": interval_i,
-            "items": items2,
-        }
+        return QueryLogAggregateResult(
+            start_ts=start_f,
+            end_ts=end_f,
+            interval_seconds=interval_i,
+            items=items2,
+        )
 
     # ------------------------------------------------------------------
     # Count rebuild helpers

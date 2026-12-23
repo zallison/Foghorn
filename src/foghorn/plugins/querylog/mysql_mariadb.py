@@ -22,6 +22,7 @@ Notes:
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -36,12 +37,19 @@ from foghorn.plugins.querylog.common import (
     BLOCKED_QUERY_STATUSES,
     ensure_query_log_columns,
 )
+from foghorn.plugins.sql_reconnect import (
+    OutageWarner,
+    is_connection_lost_error,
+    is_packet_too_large_error,
+    reconnect_connection,
+)
 from foghorn.plugins.sql_safety import (
     QueryLogWhereBuilder,
     build_query_log_aggregate_where,
     build_query_log_clear_where,
     build_query_log_select_where,
     embed_validated_identifier,
+    like_escape,
     resolve_query_log_group_column,
     sql_concat,
     sql_with_where,
@@ -63,6 +71,39 @@ logger = logging.getLogger(__name__)
 # (1205). Message matching covers drivers that omit errno.
 _RETRIABLE_MYSQL_ERRNOS = frozenset({1020, 1205, 1213})
 _FLUSH_MAX_ATTEMPTS = 5
+
+# MySQL/MariaDB errno values that mean the server connection is gone: 2002
+# (connection server), 2003 (can't connect to server), 2006 (server has gone
+# away), 2013 (lost connection to server). Checked BEFORE the conflict-retry
+# logic so a dead socket reconnects instead of retrying a doomed transaction.
+_MYSQL_CONNECTION_LOST_ERRNOS = frozenset({2002, 2003, 2006, 2013})
+_MYSQL_CONNECTION_LOST_MESSAGES = (
+    "server has gone away",
+    "lost connection",
+    "connection was killed",
+    "broken pipe",
+    "connection reset by peer",
+)
+# Driver-level fallback: both mariadb and mysql-connector-python raise these
+# for interface/connection faults. Checked last, after errno and message.
+_MYSQL_CONNECTION_LOST_ERROR_NAMES = ("InterfaceError", "OperationalError")
+
+# MySQL errno 1153 (ER_NET_PACKET_TOO_LARGE) and message forms: the batch is
+# bigger than max_allowed_packet; flush it in halves until each half fits.
+_MYSQL_PACKET_TOO_LARGE_ERRNOS = frozenset({1153})
+_MYSQL_PACKET_TOO_LARGE_MESSAGES = ("packet too large", "max_allowed_packet")
+
+# Bounded reconnect for a lost connection: short exponential backoff so a brief
+# server restart recovers without hammering it.
+_RECONNECT_MAX_ATTEMPTS = 3
+_RECONNECT_BACKOFF_BASE = 0.1
+_RECONNECT_BACKOFF_CAP = 0.5
+# Circuit-breaker cooldown after a failed reconnect: while the connection is
+# known down, skip further reconnect/flush attempts for this long so queued
+# writes do not each block on reconnect backoff during a persistent outage.
+_RECONNECT_COOLDOWN = 5.0
+# Depth cap for split-in-half flush of an oversized batch (errno 1153).
+_MAX_SPLIT_DEPTH = 12
 
 # Columns the current query_log schema requires beyond the pre-upgrade
 # baseline (client_host is accepted for signature parity but not persisted by
@@ -99,6 +140,72 @@ def _is_retriable_mysql_error(exc: BaseException) -> bool:
         or "deadlock" in msg
         or "lock wait timeout" in msg
     )
+
+
+def _is_mysql_connection_lost(exc: BaseException) -> bool:
+    """Brief: True for MySQL/MariaDB connection-loss errors.
+
+    Inputs:
+        exc: Exception raised by the DB driver.
+
+    Outputs:
+        bool: True when the connection is gone and should be re-established.
+    """
+
+    return is_connection_lost_error(
+        exc,
+        errnos=_MYSQL_CONNECTION_LOST_ERRNOS,
+        messages=_MYSQL_CONNECTION_LOST_MESSAGES,
+        error_names=_MYSQL_CONNECTION_LOST_ERROR_NAMES,
+    )
+
+
+def _is_mysql_packet_too_large(exc: BaseException) -> bool:
+    """Brief: True for MySQL/MariaDB max_allowed_packet overflow errors.
+
+    Inputs:
+        exc: Exception raised by the DB driver.
+
+    Outputs:
+        bool: True when the batch should be split and retried in halves.
+    """
+
+    return is_packet_too_large_error(
+        exc,
+        errnos=_MYSQL_PACKET_TOO_LARGE_ERRNOS,
+        messages=_MYSQL_PACKET_TOO_LARGE_MESSAGES,
+    )
+
+
+def _reconnects_on_loss(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Brief: Decorate a read-only method to reconnect once on connection loss.
+
+    Inputs:
+        fn: The bound method (receives ``self`` as its first argument).
+
+    Outputs:
+        A wrapper that runs ``fn``; on a MySQL connection-lost error it
+        reconnects and retries ``fn`` exactly once, then re-raises any further
+        failure unchanged.
+
+    Notes:
+        Intended for read-only admin queries. Write paths handle reconnect
+        inside ``_execute``/``_flush_locked`` and must not use this decorator,
+        because replaying a write could duplicate side effects.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(self, *args, **kwargs)
+        except Exception as exc:
+            if not _is_mysql_connection_lost(exc):
+                raise
+            if not self._reconnect():
+                raise
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _retry_log_level(attempt: int, max_attempts: int) -> int:
@@ -246,6 +353,8 @@ class MySqlStatsStore(BaseStatsStore):
             kwargs.update(dict(connect_kwargs))
 
         self._driver = driver_mod
+        self._connect_kwargs = dict(kwargs)
+        self._outage = OutageWarner(logger)
         self._placeholder = validate_sql_placeholder(
             "%s" if param_style == "format" else "?",
             allowed_placeholders={"%s", "?"},
@@ -267,6 +376,7 @@ class MySqlStatsStore(BaseStatsStore):
         self._pending_ops: List[Tuple[str, Tuple[Any, ...]]] = []
         self._pending_retention = False
         self._last_flush = time.time()
+        self._conn_down_until = 0.0
         self._query_log_retention_max_records = (
             BaseStatsStore._normalize_retention_max_records(retention_max_records)
         )
@@ -437,6 +547,49 @@ class MySqlStatsStore(BaseStatsStore):
         except Exception:  # pragma: no cover - defensive
             pass
 
+    def _reconnect(self) -> bool:
+        """Brief: Re-establish the DB connection after a loss.
+
+        Inputs:
+            None. Uses the saved driver and connect kwargs.
+
+        Outputs:
+            bool: True when a fresh connection was established, False otherwise.
+
+        Notes:
+            Rate-limited to one warning per outage episode; the warner is reset
+            on success so a later outage warns again. A failed reconnect arms a
+            short cooldown so queued writes do not each block on reconnect
+            backoff during a persistent outage. On total failure the connection
+            is left as None and queued writes are retained for a later attempt.
+        """
+
+        # Circuit breaker: while in cooldown after a failed reconnect, do not
+        # hammer the server; report failure and let the caller retain work.
+        if self._conn is None and time.time() < self._conn_down_until:
+            return False
+
+        self._outage.warn(
+            "conn_lost",
+            "MySqlStatsStore connection lost; reconnecting (queued writes "
+            "retained until recovery)",
+        )
+        new_conn = reconnect_connection(
+            self._conn,
+            lambda: self._driver.connect(**self._connect_kwargs),
+            max_attempts=_RECONNECT_MAX_ATTEMPTS,
+            backoff_base=_RECONNECT_BACKOFF_BASE,
+            backoff_cap=_RECONNECT_BACKOFF_CAP,
+        )
+        if new_conn is not None:
+            self._conn = new_conn
+            self._outage.reset()
+            self._conn_down_until = 0.0
+            return True
+        self._conn = None
+        self._conn_down_until = time.time() + _RECONNECT_COOLDOWN
+        return False
+
     def _execute(
         self,
         sql: str,
@@ -460,6 +613,10 @@ class MySqlStatsStore(BaseStatsStore):
             last_exc: Optional[BaseException] = None
             for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
                 try:
+                    if self._conn is None and not self._reconnect():
+                        raise RuntimeError(
+                            "MySqlStatsStore connection unavailable after reconnect"
+                        )
                     # Drop any leftover read snapshot before mutating rows so
                     # concurrent writers cannot trip error 1020 on a stale view.
                     self._rollback_quiet()
@@ -471,6 +628,13 @@ class MySqlStatsStore(BaseStatsStore):
                 except Exception as exc:
                     last_exc = exc
                     self._rollback_quiet()
+                    # Connection loss is checked BEFORE the conflict-retry logic:
+                    # a dead socket reconnects and the statement is retried on a
+                    # fresh connection instead of burning conflict retries.
+                    if _is_mysql_connection_lost(exc):
+                        if self._reconnect():
+                            continue
+                        raise
                     if attempt < _FLUSH_MAX_ATTEMPTS and _is_retriable_mysql_error(exc):
                         logger.warning(
                             "MySqlStatsStore write conflict (attempt %s/%s): %s",
@@ -509,6 +673,12 @@ class MySqlStatsStore(BaseStatsStore):
         if ops_len == 0:
             return
 
+        # Circuit breaker: while the connection is known down and still in
+        # cooldown, skip the flush entirely so queued writes do not each pay a
+        # reconnect attempt (and a large pending-list copy) during an outage.
+        if self._conn is None and time.time() < self._conn_down_until:
+            return
+
         now = time.time()
         age = now - self._last_flush
         if ops_len >= self._batch_max_size or age >= self._batch_time_sec:
@@ -517,10 +687,16 @@ class MySqlStatsStore(BaseStatsStore):
     def _flush_locked(self) -> None:
         """Flush all pending SQL operations in a single commit.
 
-        Retries the whole batch on concurrent-update / deadlock errors that
-        MariaDB surfaces as "Record has changed since last read ... try
-        restarting transaction". Always rolls back before retry so the
-        connection is not left in an aborted transaction.
+        Retries the whole batch on concurrent-update / deadlock errors and on
+        lost connections (reconnect, then retry on a fresh connection). An
+        oversized batch (errno 1153) is split in half and each half flushed
+        recursively, bounded by ``_MAX_SPLIT_DEPTH``. Always rolls back before
+        retry so the connection is not left in an aborted transaction.
+
+        Successfully committed ops are removed from the pending queue as they
+        flush, so a partial failure retains only the remainder for a later
+        flush. Connection-loss failures are rate-limited to one warning per
+        outage episode instead of one error per queued write.
 
         Inputs:
             None. Caller must hold ``self._lock``.
@@ -532,25 +708,75 @@ class MySqlStatsStore(BaseStatsStore):
         if not self._pending_ops:
             return
 
-        pending_ops = list(self._pending_ops)
         run_retention = bool(self._pending_retention)
+        self._flush_ops_locked(list(self._pending_ops), depth=0)
+        if not self._pending_ops:
+            self._pending_retention = False
+            self._last_flush = time.time()
+            if run_retention:
+                self._apply_query_log_retention()
 
-        flushed = False
+    def _flush_ops_locked(
+        self,
+        ops: List[Tuple[str, Tuple[Any, ...]]],
+        depth: int = 0,
+    ) -> bool:
+        """Brief: Commit one batch of ops, reconnecting on loss and splitting on 1153.
+
+        Inputs:
+            ops: SQL statements to execute and commit as a single batch.
+            depth: Current split-in-half depth (0 = the whole pending batch).
+
+        Outputs:
+            bool: True when every op committed, False otherwise. On False, any
+            subset that committed was already removed from ``self._pending_ops``;
+            the remainder stays queued for a later flush.
+
+        Notes:
+            Caller must hold ``self._lock``. Connection loss is checked BEFORE
+            the conflict-retry logic so a dead socket reconnects and the whole
+            batch is retried on a fresh connection. An oversized batch is split
+            in half and each half flushed recursively.
+        """
+
+        if not ops:
+            return True
+
+        last_exc: Optional[BaseException] = None
         for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
             try:
+                if self._conn is None and not self._reconnect():
+                    return False
                 # End any open read snapshot before the write batch.
                 self._rollback_quiet()
                 cur = self._conn.cursor()
-                for sql, params in pending_ops:
+                for sql, params in ops:
                     cur.execute(sql, params)
                 self._conn.commit()
-                self._pending_ops.clear()
-                self._pending_retention = False
-                self._last_flush = time.time()
-                flushed = True
-                break
-            except Exception as exc:  # pragma: no cover - defensive
+                self._remove_ops_locked(ops)
+                return True
+            except Exception as exc:
                 self._rollback_quiet()
+                last_exc = exc
+
+                # Connection loss first: reconnect and retry the whole batch on
+                # a fresh connection, before the conflict-retry logic.
+                if _is_mysql_connection_lost(exc):
+                    if self._reconnect():
+                        continue
+                    return False
+
+                # Oversized batch: split in half and flush each half recursively.
+                if (
+                    _is_mysql_packet_too_large(exc)
+                    and len(ops) > 1
+                    and depth < _MAX_SPLIT_DEPTH
+                ):
+                    mid = len(ops) // 2
+                    left_ok = self._flush_ops_locked(ops[:mid], depth + 1)
+                    right_ok = self._flush_ops_locked(ops[mid:], depth + 1)
+                    return left_ok and right_ok
+
                 if _is_retriable_mysql_error(exc):
                     logger.log(
                         _retry_log_level(attempt, _FLUSH_MAX_ATTEMPTS),
@@ -563,16 +789,37 @@ class MySqlStatsStore(BaseStatsStore):
                     if attempt < _FLUSH_MAX_ATTEMPTS:
                         time.sleep(min(0.05 * (2 ** (attempt - 1)), 0.5))
                         continue
-                    return
+                    return False
+
                 logger.error(
                     "MySqlStatsStore batched flush failed: %s",
                     exc,
                     exc_info=True,
                 )
-                return
+                return False
 
-        if flushed and run_retention:
-            self._apply_query_log_retention()
+        logger.error(  # pragma: no cover - defensive; loop always returns
+            "MySqlStatsStore batched flush failed: %s",
+            last_exc,
+            exc_info=True,
+        )
+        return False
+
+    def _remove_ops_locked(self, ops: List[Tuple[str, Tuple[Any, ...]]]) -> None:
+        """Brief: Remove committed ops from the pending queue.
+
+        Inputs:
+            ops: The ops that were committed successfully.
+
+        Outputs:
+            None. Caller must hold ``self._lock``.
+        """
+
+        for op in ops:
+            try:
+                self._pending_ops.remove(op)
+            except ValueError:  # pragma: no cover - defensive
+                pass
 
     def health_check(self) -> bool:
         """Return True when the underlying MySQL/MariaDB store is usable.
@@ -582,14 +829,30 @@ class MySqlStatsStore(BaseStatsStore):
 
         Outputs:
             bool: True when a trivial connectivity probe succeeds, else False.
+
+        Notes:
+            On a connection-lost probe failure the connection is re-established
+            once and re-probed, so a brief outage does not wedge the health
+            endpoint or the startup validation path.
         """
 
         try:
-            cur = self._conn.cursor()
+            conn = self._conn
+            if conn is None and not self._reconnect():
+                return False
+            cur = conn.cursor()
             cur.execute("SELECT 1")
             cur.fetchone()
             return True
-        except Exception:  # pragma: no cover - defensive
+        except Exception as exc:
+            if _is_mysql_connection_lost(exc) and self._reconnect():
+                try:
+                    cur = self._conn.cursor()
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                    return True
+                except Exception:  # pragma: no cover - defensive
+                    return False
             return False
 
     def validate_connection(self) -> bool:
@@ -681,6 +944,7 @@ class MySqlStatsStore(BaseStatsStore):
         )
         self._execute(sql, (scope, key, int(value)))
 
+    @_reconnects_on_loss
     def has_counts(self) -> bool:
         """Return True if the counts table contains at least one row.
 
@@ -696,6 +960,7 @@ class MySqlStatsStore(BaseStatsStore):
         cur.execute("SELECT 1 FROM counts LIMIT 1")
         return cur.fetchone() is not None
 
+    @_reconnects_on_loss
     def export_counts(self) -> Dict[str, Dict[str, int]]:
         """Export all aggregate counters from the counts table.
 
@@ -1037,6 +1302,7 @@ class MySqlStatsStore(BaseStatsStore):
         except Exception:  # pragma: no cover - defensive
             logger.exception("MySqlStatsStore optimize table failed")
 
+    @_reconnects_on_loss
     def has_query_log(self) -> bool:
         """Return True if the query_log table contains at least one row.
 
@@ -1064,43 +1330,6 @@ class MySqlStatsStore(BaseStatsStore):
 
         return True
 
-    @staticmethod
-    def _append_optional_text_filter(
-        raw_filters: Dict[str, Any],
-        key: str,
-        *,
-        where: List[str],
-        params: List[Any],
-        normalized: Dict[str, Any],
-        clause: str,
-        normalizer: Callable[[str], str],
-    ) -> None:
-        """Brief: Add a normalized text filter to SQL fragments when present.
-
-        Inputs:
-            raw_filters: Raw filter mapping provided by the caller.
-            key: Filter key to inspect in ``raw_filters``.
-            where: Mutable list of SQL WHERE fragments.
-            params: Mutable SQL bind-parameter list.
-            normalized: Mutable normalized-filter output mapping.
-            clause: SQL clause with one placeholder for the filter value.
-            normalizer: Callable applied to the stripped filter text.
-
-        Outputs:
-            None.
-        """
-
-        raw_value = raw_filters.get(key)
-        if raw_value is None:
-            return
-        value_text = str(raw_value).strip()
-        if not value_text:
-            return
-        value = normalizer(value_text)
-        where.append(clause)
-        params.append(value)
-        normalized[key] = value
-
     def clear_query_log(
         self,
         *,
@@ -1126,7 +1355,9 @@ class MySqlStatsStore(BaseStatsStore):
         where_sql, params = build_query_log_clear_where(
             normalized,
             placeholder=self._placeholder,
-            qname_mode="subdomain",
+            # Escaped subdomain match (audit #17): %/_ in the name are
+            # literal, not LIKE wildcards.
+            qname_mode="subdomain_escaped",
         )
 
         self._flush_pending_writes()
@@ -1146,8 +1377,13 @@ class MySqlStatsStore(BaseStatsStore):
                 sql_with_where("DELETE FROM query_log", where_sql),
                 tuple(params),
             )
-            self._conn.commit()
+            # Read rowcount before commit: MariaDB Connector/Python zeroes the
+            # cursor's rowcount for parameter-less DELETEs once commit()
+            # replaces the connection's last result with the COMMIT response.
+            # Reading immediately after execute is valid for both supported
+            # drivers (mariadb and mysql-connector-python).
             deleted = int(getattr(cur_del, "rowcount", 0) or 0)
+            self._conn.commit()
 
         return {
             "matched": int(matched),
@@ -1156,6 +1392,7 @@ class MySqlStatsStore(BaseStatsStore):
             "filters": normalized,
         }
 
+    @_reconnects_on_loss
     def select_query_log(
         self,
         client_ip: Optional[str] = None,
@@ -1217,6 +1454,8 @@ class MySqlStatsStore(BaseStatsStore):
 
         where_sql, params = build_query_log_select_where(
             placeholder=self._placeholder,
+            # exact match on the logged name (audit #32: SQLite/stats use
+            # subdomain_escaped; see QnameMode in sql_safety).
             qname_mode="exact",
             client_ip=normalized_args["client_ip"],
             qtype=normalized_args["qtype"],
@@ -1231,6 +1470,11 @@ class MySqlStatsStore(BaseStatsStore):
             max_latency_ms=normalized_args["max_latency_ms"],
             start_ts=normalized_args["start_ts"],
             end_ts=normalized_args["end_ts"],
+            # MySQL/MariaDB: backslash is the default LIKE escape character,
+            # so the ESCAPE clause is omitted; an explicit backslash literal
+            # would also break the connector's client-side placeholder
+            # counting (a quote adjacent to a backslash reads as escaped).
+            like_escape_sql=None,
         )
 
         self._flush_pending_writes()
@@ -1311,14 +1555,15 @@ class MySqlStatsStore(BaseStatsStore):
             total_pages = (total + page_size_i - 1) // page_size_i
         else:  # pragma: nocover - _normalize_page_args clamps page_size to >= 1
             total_pages = 0
-        return {
-            "total": total,
-            "page": page_i,
-            "page_size": page_size_i,
-            "total_pages": total_pages,
-            "items": items,
-        }
+        return QueryLogSelectResult(
+            total=total,
+            page=page_i,
+            page_size=page_size_i,
+            total_pages=total_pages,
+            items=items,
+        )
 
+    @_reconnects_on_loss
     def aggregate_query_log_counts(
         self,
         start_ts: float,
@@ -1354,12 +1599,12 @@ class MySqlStatsStore(BaseStatsStore):
             start_ts, end_ts, interval_seconds
         )
         if interval_i <= 0 or end_f <= start_f:
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": [],
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=[],
+            )
 
         client_ip_s = client_ip.strip() if client_ip else None
         qtype_s = qtype.strip().upper() if qtype else None
@@ -1368,6 +1613,8 @@ class MySqlStatsStore(BaseStatsStore):
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder=self._placeholder,
+            # exact match on the logged name (audit #32: SQLite/stats use
+            # subdomain_escaped; see QnameMode in sql_safety).
             qname_mode="exact",
             start_ts=start_f,
             end_ts=end_f,
@@ -1521,12 +1768,12 @@ class MySqlStatsStore(BaseStatsStore):
                 logger.warning(
                     "MySqlStatsStore aggregate_query_log_counts rejected: %s", exc
                 )
-                return {
-                    "start_ts": start_f,
-                    "end_ts": end_f,
-                    "interval_seconds": interval_i,
-                    "items": [],
-                }
+                return QueryLogAggregateResult(
+                    start_ts=start_f,
+                    end_ts=end_f,
+                    interval_seconds=interval_i,
+                    items=[],
+                )
             by_bucket = {b: (c, avg, mx) for (b, c, avg, mx) in lat_rows}
             items: List[Dict[str, Any]] = []
             for b in range(num):
@@ -1551,12 +1798,12 @@ class MySqlStatsStore(BaseStatsStore):
                         "p99_ms": (round(p99, 3) if p99 is not None else None),
                     }
                 )
-            return {
-                "start_ts": start_f,
-                "end_ts": end_f,
-                "interval_seconds": interval_i,
-                "items": items,
-            }
+            return QueryLogAggregateResult(
+                start_ts=start_f,
+                end_ts=end_f,
+                interval_seconds=interval_i,
+                items=items,
+            )
 
         items2: List[Dict[str, Any]] = []
         for b, g, c in rows:
@@ -1573,16 +1820,17 @@ class MySqlStatsStore(BaseStatsStore):
                 }
             )
 
-        return {
-            "start_ts": start_f,
-            "end_ts": end_f,
-            "interval_seconds": interval_i,
-            "items": items2,
-        }
+        return QueryLogAggregateResult(
+            start_ts=start_f,
+            end_ts=end_f,
+            interval_seconds=interval_i,
+            items=items2,
+        )
 
     # ------------------------------------------------------------------
     # Plugin activity
     # ------------------------------------------------------------------
+    @_reconnects_on_loss
     def plugin_query_activity(
         self,
         plugin_name: str,
@@ -1641,7 +1889,7 @@ class MySqlStatsStore(BaseStatsStore):
         name_s = str(plugin_name).strip().lower()
         if not name_s:
             return empty
-        name_esc = name_s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        name_esc = like_escape(name_s)
         ph = self._placeholder
         attrib = (
             "("
@@ -1730,6 +1978,7 @@ class MySqlStatsStore(BaseStatsStore):
             logger.warning("plugin_query_activity failed: %s", exc, exc_info=True)
             return empty
 
+    @_reconnects_on_loss
     def top_blocked_query_log(
         self,
         start_ts: Optional[float] = None,
@@ -1778,6 +2027,7 @@ class MySqlStatsStore(BaseStatsStore):
             return {"items": []}
         return {"items": items}
 
+    @_reconnects_on_loss
     def top_slow_query_log(
         self,
         start_ts: Optional[float] = None,

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from foghorn.plugins.querylog.common import QueryLogSchemaError
-from foghorn.plugins.querylog.mysql_mariadb import MySqlStatsStore
+from foghorn.plugins.querylog.mysql_mariadb import MySqlStatsStore, _nearest_rank_ms
 
 # Current query_log columns reported by the fake information_schema lookup;
 # mirrors CREATE TABLE query_log in foghorn.plugins.querylog.mysql_mariadb.
@@ -152,6 +152,27 @@ class _GapCursor:
             self._rows = list(self._conn.aggregate_rows_nogroup)
             return
 
+        if s.startswith("select floor(ts /") and "group by bucket" in s:
+            # plugin_query_activity bucket counts (attributed vs total).
+            if "lower(result_json) like" in s:
+                self._rows = list(self._conn.activity_block_rows)
+            else:
+                self._rows = list(self._conn.activity_query_rows)
+            return
+
+        if "group by name order by c desc, name asc" in s:
+            # plugin_query_activity top_domains vs top_blocked_query_log.
+            if "lower(result_json) like" in s:
+                self._rows = list(self._conn.activity_top_rows)
+            else:
+                self._rows = list(self._conn.blocked_rows)
+            return
+
+        if "order by latency_ms desc, ts desc" in s:
+            # top_slow_query_log
+            self._rows = list(self._conn.slow_rows)
+            return
+
         if s.startswith("select 1"):
             self._rows = [(1,)]
             return
@@ -208,6 +229,12 @@ class _GapConn:
         self.aggregate_rows_nogroup: list[tuple[Any, Any]] = []
         self.optimize_calls: int = 0
         self._delete_rowcounts: list[int] = []
+        # Scripted rows for plugin_query_activity / top_blocked / top_slow.
+        self.activity_block_rows: list[tuple[Any, Any]] = []
+        self.activity_query_rows: list[tuple[Any, Any]] = []
+        self.activity_top_rows: list[tuple[Any, Any]] = []
+        self.blocked_rows: list[tuple[Any, Any]] = []
+        self.slow_rows: list[tuple[Any, ...]] = []
 
     def cursor(self) -> _GapCursor:
         """Brief: Return a new cursor bound to this connection.
@@ -543,57 +570,6 @@ def test_supports_query_log_clear(gap_mysql_driver) -> None:  # type: ignore[no-
     assert plugin.supports_query_log_clear() is True
 
 
-def test_append_optional_text_filter_branches() -> None:
-    """Brief: The text filter helper skips absent and blank values.
-
-    Inputs:
-      - None; direct static-method calls with varied raw filters.
-
-    Outputs:
-      - None; asserts where/params/normalized updates per branch.
-    """
-
-    helper = MySqlStatsStore._append_optional_text_filter
-    where: list[str] = []
-    params: list[Any] = []
-    normalized: dict[str, Any] = {}
-
-    helper(
-        {},
-        "qname",
-        where=where,
-        params=params,
-        normalized=normalized,
-        clause="name = %s",
-        normalizer=str.strip,
-    )
-    assert where == [] and params == [] and normalized == {}
-
-    helper(
-        {"qname": "   "},
-        "qname",
-        where=where,
-        params=params,
-        normalized=normalized,
-        clause="name = %s",
-        normalizer=str.strip,
-    )
-    assert where == [] and params == []
-
-    helper(
-        {"qname": " Example. "},
-        "qname",
-        where=where,
-        params=params,
-        normalized=normalized,
-        clause="name = %s",
-        normalizer=str.strip,
-    )
-    assert where == ["name = %s"]
-    assert params == ["Example."]
-    assert normalized["qname"] == "Example."
-
-
 def test_clear_query_log_filters_and_dry_run(gap_mysql_driver) -> None:  # type: ignore[no-untyped-def]
     """Brief: clear_query_log builds filters, deletes matches and honours dry runs.
 
@@ -741,3 +717,127 @@ def test_aggregate_query_log_counts_bucket_limit_rejected(gap_mysql_driver) -> N
     plugin = _make_backend()
     result = plugin.aggregate_query_log_counts(0.0, 30000.0, 1)
     assert result["items"] == []
+
+
+def test_plugin_query_activity(gap_mysql_driver) -> None:  # type: ignore[no-untyped-def]
+    """Brief: plugin_query_activity aggregates attributed blocks and queries.
+
+    Inputs:
+      - gap_mysql_driver: fake driver fixture with scripted bucket/top rows.
+
+    Outputs:
+      - None; asserts window, blocks, queries, dense series and top_domains.
+    """
+
+    plugin = _make_backend()
+    conn = plugin._conn
+    conn.activity_block_rows = [(0, 2), (1, 1)]
+    conn.activity_query_rows = [(0, 5), (1, 3)]
+    conn.activity_top_rows = [("example.", 3), ("test.", 1)]
+    conn.count_value = 7  # all-time attributed blocks
+
+    result = plugin.plugin_query_activity("MyPlugin", 0.0, 7200.0, 3600, top_n=5)
+
+    assert result["window"] == {
+        "start_ts": 0.0,
+        "end_ts": 7200.0,
+        "bucket_seconds": 3600,
+    }
+    assert result["blocks"]["window"] == 3
+    assert result["blocks"]["all_time"] == 7
+    assert result["queries"]["window"] == 8
+    assert result["series"] == [
+        {"t": 0, "blocks": 2, "queries": 5},
+        {"t": 3600, "blocks": 1, "queries": 3},
+    ]
+    assert result["top_domains"] == [
+        {"name": "example.", "count": 3},
+        {"name": "test.", "count": 1},
+    ]
+
+
+def test_plugin_query_activity_invalid_window_returns_empty(gap_mysql_driver) -> None:  # type: ignore[no-untyped-def]
+    """Brief: A non-positive bucket or inverted window yields the empty shape.
+
+    Inputs:
+      - gap_mysql_driver: fake driver fixture.
+
+    Outputs:
+      - None; asserts the empty result for an inverted window and zero bucket.
+    """
+
+    plugin = _make_backend()
+    empty = plugin.plugin_query_activity("p", 100.0, 50.0, 3600)
+    assert empty["blocks"]["window"] == 0
+    assert empty["series"] == []
+    zero = plugin.plugin_query_activity("p", 0.0, 3600.0, 0)
+    assert zero["window"]["bucket_seconds"] == 0
+
+
+def test_top_blocked_query_log(gap_mysql_driver) -> None:  # type: ignore[no-untyped-def]
+    """Brief: top_blocked_query_log returns blocked-name counts.
+
+    Inputs:
+      - gap_mysql_driver: fake driver fixture with scripted blocked rows.
+
+    Outputs:
+      - None; asserts item shape and the bad-limit fallback to 25.
+    """
+
+    plugin = _make_backend()
+    conn = plugin._conn
+    conn.blocked_rows = [("example.", 5), ("test.", 2)]
+
+    result = plugin.top_blocked_query_log(start_ts=0.0, end_ts=3600.0, limit=10)
+    assert result["items"] == [
+        {"name": "example.", "count": 5},
+        {"name": "test.", "count": 2},
+    ]
+
+    conn.blocked_rows = [("only.", 1)]
+    fallback = plugin.top_blocked_query_log(limit="not-an-int")
+    assert fallback["items"] == [{"name": "only.", "count": 1}]
+
+
+def test_top_slow_query_log(gap_mysql_driver) -> None:  # type: ignore[no-untyped-def]
+    """Brief: top_slow_query_log returns the slowest rows with parsed fields.
+
+    Inputs:
+      - gap_mysql_driver: fake driver fixture with scripted slow rows.
+
+    Outputs:
+      - None; asserts row field mapping including a NULL latency.
+    """
+
+    plugin = _make_backend()
+    conn = plugin._conn
+    conn.slow_rows = [
+        (100.0, "example.", "A", "10.0.0.1", "NOERROR", "ok", None, 50.5),
+        (90.0, "test.", "AAAA", "10.0.0.2", "NXDOMAIN", "drop", "srv1", None),
+    ]
+
+    result = plugin.top_slow_query_log(start_ts=0.0, end_ts=3600.0, limit=5)
+    assert result["items"][0]["name"] == "example."
+    assert result["items"][0]["latency_ms"] == 50.5
+    assert result["items"][0]["server_id"] is None
+    assert result["items"][1]["latency_ms"] is None
+    assert result["items"][1]["server_id"] == "srv1"
+
+
+def test_nearest_rank_ms_clamps() -> None:
+    """Brief: _nearest_rank_ms clamps rank into [1, n] and picks nearest-rank.
+
+    Inputs:
+      - None; direct calls with edge numerators/denominators.
+
+    Outputs:
+      - None; asserts the rank<1 and rank>n clamp branches plus normal ranks.
+    """
+
+    # rank < 1: a 0th percentile on a single sample clamps to rank 1.
+    assert _nearest_rank_ms([5.0], 0, 1) == 5.0
+    # rank > n: numerator > denominator clamps to the last sample.
+    assert _nearest_rank_ms([1.0, 2.0], 3, 2) == 2.0
+    # Normal nearest-rank: ceil(n * num/den).
+    assert _nearest_rank_ms([1.0, 2.0, 3.0], 1, 2) == 2.0
+    assert _nearest_rank_ms([1.0, 2.0, 3.0], 9, 10) == 3.0

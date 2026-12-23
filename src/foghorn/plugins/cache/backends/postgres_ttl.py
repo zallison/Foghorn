@@ -17,11 +17,12 @@ Notes:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from foghorn.plugins.cache.safe_codec import (
     RAW_BYTES_FLAG,
@@ -30,11 +31,62 @@ from foghorn.plugins.cache.safe_codec import (
     safe_serialize,
 )
 from foghorn.plugins.db_drivers import import_postgres_driver
+from foghorn.plugins.sql_reconnect import (
+    OutageWarner,
+    is_postgres_connection_lost,
+    reconnect_connection,
+)
 from foghorn.plugins.sql_safety import validate_sql_identifier
 
 logger = logging.getLogger(__name__)
 _POSTGRES_IDENTIFIER_MAX_LENGTH = 63
 _POSTGRES_NAMESPACE_MAX_LENGTH = 48
+
+# Bounded reconnect for a lost connection: short exponential backoff so a brief
+# server restart recovers without hammering it.
+_RECONNECT_MAX_ATTEMPTS = 3
+_RECONNECT_BACKOFF_BASE = 0.1
+_RECONNECT_BACKOFF_CAP = 0.5
+# Circuit-breaker cooldown after a failed reconnect: while the connection is
+# known down, skip further reconnect attempts for this long so calls do not
+# each block on reconnect backoff during a persistent outage.
+_RECONNECT_COOLDOWN = 5.0
+
+
+def _reconnects_on_loss(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Brief: Decorate a cache method to reconnect once on connection loss.
+
+    Inputs:
+        fn: The bound method (receives ``self`` as its first argument).
+
+    Outputs:
+        A wrapper that runs ``fn``; on a PostgreSQL connection-lost error it
+        reconnects and retries ``fn`` exactly once, then re-raises any further
+        failure unchanged.
+
+    Notes:
+        Cache writes are idempotent upserts and expired-entry deletes, so
+        replaying an operation on a fresh connection is safe. When the
+        connection is known down (after a failed reconnect) the wrapper raises
+        RuntimeError instead of touching a dead handle; cache callers treat
+        that as a miss. Diagnostic counters may be incremented twice on the
+        rare reconnect-retry path.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if self._conn is None and not self._reconnect():
+            raise RuntimeError(f"{type(self).__name__} connection unavailable")
+        try:
+            return fn(self, *args, **kwargs)
+        except Exception as exc:
+            if not is_postgres_connection_lost(exc):
+                raise
+            if not self._reconnect():
+                raise
+            return fn(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _stable_digest_for_key(key: Any) -> bytes:
@@ -142,6 +194,10 @@ class PostgresTTLCache:
         if connect_kwargs:
             kwargs.update(dict(connect_kwargs))
 
+        self._driver = driver
+        self._connect_kwargs = dict(kwargs)
+        self._outage = OutageWarner(logger)
+        self._conn_down_until = 0.0
         self._conn = driver.connect(**kwargs)
         self._ensure_schema()
 
@@ -181,6 +237,47 @@ class PostgresTTLCache:
         )
         self._conn.commit()
 
+    def _reconnect(self) -> bool:
+        """Brief: Re-establish the DB connection after a loss.
+
+        Inputs:
+            None. Uses the saved driver and connect kwargs.
+
+        Outputs:
+            bool: True when a fresh connection was established, False otherwise.
+
+        Notes:
+            Rate-limited to one warning per outage episode; the warner is reset
+            on success so a later outage warns again. A failed reconnect arms a
+            short cooldown so calls do not each block on reconnect backoff
+            during a persistent outage, and leaves ``_conn`` as None so the
+            next call retries the reconnect once the cooldown expires.
+        """
+
+        if self._conn is None and time.time() < self._conn_down_until:
+            return False
+
+        self._outage.warn(
+            "conn_lost",
+            "PostgresTTLCache connection lost; reconnecting (cache operations "
+            "retry on the fresh connection)",
+        )
+        new_conn = reconnect_connection(
+            self._conn,
+            lambda: self._driver.connect(**self._connect_kwargs),
+            max_attempts=_RECONNECT_MAX_ATTEMPTS,
+            backoff_base=_RECONNECT_BACKOFF_BASE,
+            backoff_cap=_RECONNECT_BACKOFF_CAP,
+        )
+        if new_conn is not None:
+            self._conn = new_conn
+            self._outage.reset()
+            self._conn_down_until = 0.0
+            return True
+        self._conn = None
+        self._conn_down_until = time.time() + _RECONNECT_COOLDOWN
+        return False
+
     @staticmethod
     def _encode(value: Any) -> Tuple[bytes, int]:
         """Encode a value as bytes with an encoding flag.
@@ -219,6 +316,7 @@ class PostgresTTLCache:
             return safe_deserialize(bytes(payload))
         raise ValueError("Unsupported cache payload encoding flag")
 
+    @_reconnects_on_loss
     def set(self, key: Any, ttl: int, value: Any) -> None:
         """Cache a value with TTL.
 
@@ -268,6 +366,7 @@ class PostgresTTLCache:
             )
             self._conn.commit()
 
+    @_reconnects_on_loss
     def get(self, key: Any) -> Optional[Any]:
         """Retrieve a cached value if not expired.
 
@@ -312,6 +411,7 @@ class PostgresTTLCache:
 
             return self._decode(value_blob, int(is_pickle))
 
+    @_reconnects_on_loss
     def get_with_meta(
         self, key: Any
     ) -> Tuple[Any | None, Optional[float], Optional[int]]:
@@ -365,6 +465,7 @@ class PostgresTTLCache:
 
             return self._decode(value_blob, int(is_pickle)), remaining, ttl_i
 
+    @_reconnects_on_loss
     def purge(self) -> int:
         """Remove all expired entries from the cache.
 
@@ -395,14 +496,30 @@ class PostgresTTLCache:
 
         Outputs:
             bool: True when a trivial SELECT 1 succeeds, else False.
+
+        Notes:
+            On a connection-lost probe failure the connection is re-established
+            once and re-probed, so a brief outage does not wedge the health
+            probe or the startup validation path.
         """
 
         try:
-            cur = self._conn.cursor()
+            conn = self._conn
+            if conn is None and not self._reconnect():
+                return False
+            cur = conn.cursor()
             cur.execute("SELECT 1")
             cur.fetchone()
             return True
-        except Exception:  # pragma: nocover - defensive probe failure path
+        except Exception as exc:
+            if is_postgres_connection_lost(exc) and self._reconnect():
+                try:
+                    cur = self._conn.cursor()
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                    return True
+                except Exception:  # pragma: nocover - defensive re-probe failure
+                    return False
             return False
 
     def close(self) -> None:

@@ -11,6 +11,7 @@ from foghorn.plugins.querylog.common import (
     SQLITE_QUERY_LOG_MIGRATION_SCRIPT,
     ensure_query_log_columns,
 )
+from foghorn.plugins.sql_reconnect import is_transient_sqlite_lock_error
 
 logger = logging.getLogger("foghorn.stats")
 
@@ -19,6 +20,15 @@ logger = logging.getLogger("foghorn.stats")
 # offline migration script runs; fresh installs create the full schema and
 # are unaffected.
 QUERY_LOG_REQUIRED_COLUMNS: tuple[str, ...] = ("latency_ms",)
+
+# SQLite is embedded, so there is no server connection to lose. The only
+# transient failure worth retrying is lock contention ("database is locked"),
+# which a brief another-process write can cause. Bounded retry with short
+# backoff keeps a transient lock from wedging the store; pending writes are
+# retained on failure so a later flush retries them.
+_SQLITE_LOCK_RETRY_ATTEMPTS = 5
+_SQLITE_LOCK_BACKOFF_BASE = 0.02
+_SQLITE_LOCK_BACKOFF_CAP = 0.2
 
 
 class _StatsSQLiteStoreCore:
@@ -213,11 +223,30 @@ class _StatsSQLiteStoreCore:
             None
         """
         if not self._batch_writes:
-            try:
-                with self._conn:
-                    self._conn.execute(sql, params)
-            except Exception as exc:  # pragma: no cover
-                logger.error("StatsSQLiteStore execute error: %s", exc, exc_info=True)
+            for attempt in range(1, _SQLITE_LOCK_RETRY_ATTEMPTS + 1):
+                try:
+                    with self._conn:
+                        self._conn.execute(sql, params)
+                    return
+                except Exception as exc:
+                    # Transient lock contention is retried with bounded
+                    # backoff; any other failure is logged and dropped so one
+                    # bad write cannot wedge the store.
+                    if (
+                        is_transient_sqlite_lock_error(exc)
+                        and attempt < _SQLITE_LOCK_RETRY_ATTEMPTS
+                    ):
+                        time.sleep(
+                            min(
+                                _SQLITE_LOCK_BACKOFF_BASE * (2 ** (attempt - 1)),
+                                _SQLITE_LOCK_BACKOFF_CAP,
+                            )
+                        )
+                        continue
+                    logger.error(
+                        "StatsSQLiteStore execute error: %s", exc, exc_info=True
+                    )
+                    return
             return
 
         # Batched mode
@@ -254,18 +283,39 @@ class _StatsSQLiteStoreCore:
 
         Outputs:
             None
+
+        Notes:
+            SQLite is embedded, so there is no server connection to lose and no
+            reconnect path. The only transient failure worth retrying is lock
+            contention ("database is locked"), retried with bounded backoff. On
+            failure the pending ops are retained for a later flush, so a
+            transient lock does not wedge the store.
         """
         if not self._pending_ops:
             return
-        try:
-            with self._conn:  # type: ignore[attr-defined]
-                cur = self._conn.cursor()  # type: ignore[attr-defined]
-                for sql, params in self._pending_ops:
-                    cur.execute(sql, params)
-            self._pending_ops.clear()
-            self._last_flush = time.time()
-        except Exception as exc:  # pragma: no cover
-            logger.error("StatsSQLiteStore flush error: %s", exc, exc_info=True)
+        for attempt in range(1, _SQLITE_LOCK_RETRY_ATTEMPTS + 1):
+            try:
+                with self._conn:  # type: ignore[attr-defined]
+                    cur = self._conn.cursor()  # type: ignore[attr-defined]
+                    for sql, params in self._pending_ops:
+                        cur.execute(sql, params)
+                self._pending_ops.clear()
+                self._last_flush = time.time()
+                return
+            except Exception as exc:
+                if (
+                    is_transient_sqlite_lock_error(exc)
+                    and attempt < _SQLITE_LOCK_RETRY_ATTEMPTS
+                ):
+                    time.sleep(
+                        min(
+                            _SQLITE_LOCK_BACKOFF_BASE * (2 ** (attempt - 1)),
+                            _SQLITE_LOCK_BACKOFF_CAP,
+                        )
+                    )
+                    continue
+                logger.error("StatsSQLiteStore flush error: %s", exc, exc_info=True)
+                return
 
     # ------------------------------------------------------------------
     # Public API: counters and query log
