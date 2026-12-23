@@ -37,6 +37,7 @@ from foghorn.plugins.querylog.common import (
     ensure_query_log_columns,
 )
 from foghorn.plugins.querylog.common import normalize_domain as _normalize_domain
+from foghorn.plugins.querylog.sql_common import iter_query_log_for_rebuild
 from foghorn.plugins.sql_reconnect import is_transient_sqlite_lock_error
 from foghorn.plugins.sql_safety import (
     QueryLogWhereBuilder,
@@ -1539,33 +1540,7 @@ class SqliteStatsStore(BaseStatsStore):
             List of row mappings with count-rebuild fields.
         """
 
-        cur = self._conn.cursor()  # type: ignore[attr-defined]
-        cur.execute(
-            "SELECT client_ip, name, qtype, upstream_id, rcode, status, error, result_json FROM query_log"
-        )
-        rows: List[Dict[str, Any]] = []
-        for (
-            client_ip,
-            name,
-            qtype,
-            upstream_id,
-            rcode,
-            status,
-            _error,
-            result_json,
-        ) in cur:
-            rows.append(
-                {
-                    "client_ip": client_ip,
-                    "name": name,
-                    "qtype": qtype,
-                    "upstream_id": upstream_id,
-                    "rcode": rcode,
-                    "status": status,
-                    "result_json": result_json,
-                }
-            )
-        return rows
+        return iter_query_log_for_rebuild(self._conn)
 
     def has_counts(self) -> bool:
         """Return True if the counts table contains at least one row."""
