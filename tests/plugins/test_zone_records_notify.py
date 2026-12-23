@@ -40,14 +40,6 @@ class _DummyPlugin:
         self._axfr_notify_target_allowlist_networks: list[object] = []
 
 
-def test_record_axfr_client_is_noop() -> None:
-    """Brief: record_axfr_client does not mutate plugin state."""
-    plugin = _DummyPlugin()
-    notify.record_axfr_client(plugin, "example.com", "203.0.113.5")
-    assert plugin._axfr_notify_send_history == {}
-    assert plugin._axfr_notify_last_sent == {}
-
-
 def test_send_notify_to_target_returns_on_blank_apex_or_host(monkeypatch) -> None:
     """Brief: send_notify_to_target bails when required fields are missing."""
     tcp_calls: list[tuple] = []

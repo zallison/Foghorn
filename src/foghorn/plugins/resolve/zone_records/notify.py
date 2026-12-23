@@ -199,25 +199,6 @@ def _is_local_notify_target(target: Dict[str, object]) -> bool:
     return False
 
 
-def record_axfr_client(
-    plugin: object,
-    zone_apex: str,
-    client_ip: str,
-) -> None:
-    """Brief: Deprecated no-op retained for API compatibility.
-
-    Inputs:
-      - plugin: ZoneRecords plugin instance.
-      - zone_apex: Zone apex name.
-      - client_ip: AXFR/IXFR client IP.
-
-    Outputs:
-      - None.
-    """
-    _ = (plugin, zone_apex, client_ip)
-    return
-
-
 def _target_has_disallowed_ip(target: Dict[str, object]) -> bool:
     """Brief: Check whether target resolution includes private/special addresses.
 

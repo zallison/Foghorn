@@ -17,8 +17,6 @@ from .edns_utils import (
     classify_request_cookie,
     echo_client_edns,
     ensure_edns_request,
-    extract_client_cookie_from_request,
-    strip_cookie_options_from_response_record,
     strip_response_cookie_options,
 )
 
@@ -288,36 +286,6 @@ def _set_response_id(wire: bytes, req_id: int) -> bytes:
         logger.error("Failed to set response id: %s", e)
         # Fall back to returning the original value when rewriting fails.
         return wire
-
-
-def _extract_client_cookie_from_request(req: DNSRecord) -> Optional[bytes]:
-    """Brief: Extract normalized client-cookie bytes from request EDNS options.
-
-    Inputs:
-      - req: Parsed DNS query DNSRecord.
-
-    Outputs:
-      - Optional[bytes]: 8-byte client-cookie when present and valid, else None.
-
-    Notes:
-      - DNS COOKIE uses EDNS option-code 10.
-      - This helper returns only the client-cookie portion (first 8 bytes).
-    """
-
-    return extract_client_cookie_from_request(req)
-
-
-def _strip_cookie_options_from_response_record(resp: DNSRecord) -> bool:
-    """Brief: Remove COOKIE options from response OPT records.
-
-    Inputs:
-      - resp: Parsed DNS response DNSRecord (mutated in-place).
-
-    Outputs:
-      - bool: True when at least one COOKIE option was removed.
-    """
-
-    return strip_cookie_options_from_response_record(resp)
 
 
 def _strip_response_cookie_options(response_wire: bytes) -> bytes:

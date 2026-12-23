@@ -69,12 +69,6 @@ def _resolve_upstream(
     _qtype_label_for_stats = qtype_label_fn
     _sanitize_upstream_url = sanitize_upstream_url
 
-    def _send_query_with_failover(*args, **kwargs):
-        return send_query_with_failover(*args, **kwargs)
-
-    def _ensure_edns_request(*args, **kwargs):
-        return ensure_edns_request(*args, **kwargs)
-
     reply: bytes | None = None
     used_upstream: dict | None = None
     reason: str | None = None
