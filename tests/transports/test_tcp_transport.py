@@ -83,7 +83,8 @@ def tcp_stub():
 
 
 def test_tcp_query_roundtrip(tcp_stub):
-    q = b"\x12\x34hello"
+    # Frames must be at least a 12-byte DNS header (audit #59).
+    q = b"\x12\x34hello-world"
     resp = tcp_query(
         tcp_stub.addr[0],
         tcp_stub.addr[1],

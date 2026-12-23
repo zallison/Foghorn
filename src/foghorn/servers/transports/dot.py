@@ -2,13 +2,13 @@ import logging
 import os
 import socket
 import ssl
-import threading
 import tempfile
+import threading
 import time
 from typing import Optional
 
-from foghorn.utils.register_caches import registered_lru_cache
 from foghorn.utils.exception_logging import warn_suppressed_exception
+from foghorn.utils.register_caches import registered_lru_cache
 
 logger = logging.getLogger("foghorn.servers.transports.dot")
 
@@ -440,7 +440,7 @@ class _DotConn:
         server_name: Optional[str],
         verify: bool,
         ca_file: Optional[str],
-    ):
+    ) -> None:
         self._host = host
         self._port = int(port)
         self._ctx = ctx
@@ -451,7 +451,7 @@ class _DotConn:
         self._tls = None  # type: Optional[socket.socket]
         self._last_used = time.time()
 
-    def connect(self, connect_timeout_ms: int):
+    def connect(self, connect_timeout_ms: int) -> None:
         self.close()
         s = socket.create_connection(
             (self._host, self._port), timeout=connect_timeout_ms / 1000.0
@@ -495,6 +495,10 @@ class _DotConn:
                 "short read on length header"
             )  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
         ln = int.from_bytes(hdr, "big")
+        if ln < 12:
+            # A DNS message is at least 12 bytes (header); reject zero-length
+            # or truncated frames instead of accepting them as valid.
+            raise DoTError(f"invalid response frame length {ln}")
         resp = _recv_exact(self._tls, ln, read_timeout_ms)
         if len(resp) != ln:
             raise DoTError(
@@ -506,7 +510,7 @@ class _DotConn:
     def idle_for(self) -> float:
         return time.time() - self._last_used
 
-    def close(self):
+    def close(self) -> None:
         try:
             if self._tls is not None:
                 try:  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
@@ -562,7 +566,7 @@ class DotConnectionPool:
         max_connections: int = 32,
         idle_timeout_s: int = 30,
         min_version: ssl.TLSVersion = ssl.TLSVersion.TLSv1_2,
-    ):
+    ) -> None:
         self._host = host
         self._port = int(port)
         self._server_name = server_name
@@ -746,6 +750,10 @@ def dot_query(
                         "short read on length header"
                     )  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
                 resp_len = int.from_bytes(hdr, byteorder="big")
+                if resp_len < 12:
+                    # A DNS message is at least 12 bytes (header); reject
+                    # zero-length or truncated frames instead of accepting them.
+                    raise DoTError(f"invalid response frame length {resp_len}")
                 resp = _recv_exact(tls_sock, resp_len, read_timeout_ms)
                 if len(resp) != resp_len:
                     raise DoTError(

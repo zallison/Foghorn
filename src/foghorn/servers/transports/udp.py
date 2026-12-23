@@ -1,6 +1,43 @@
 import socket
 from typing import Optional
+
+from dnslib import QTYPE, DNSRecord
+
 from foghorn.utils.exception_logging import warn_suppressed_exception
+
+# Fallback (and floor) receive buffer when the outgoing query does not
+# advertise a usable EDNS payload size. The advertised payload is capped at
+# 65535 by the EDNS wire format, so the buffer never exceeds the DNS message
+# maximum (RFC 1035).
+_DEFAULT_RECV_BUFFER_BYTES = 4096
+
+
+def _advertised_edns_payload(query: bytes) -> int:
+    """Brief: Read the EDNS(0) payload size advertised in an outgoing query.
+
+    Inputs:
+      - query: Wire-format DNS query bytes.
+
+    Outputs:
+      - int: Advertised UDP payload size, or 0 when the query carries no
+        parsable EDNS OPT record or advertises a zero payload size.
+
+    Notes:
+      - Callers use this to size the response receive buffer so legitimate
+        large responses are not truncated (RFC 6891).
+    """
+    try:
+        parsed = DNSRecord.parse(query)
+    except Exception:
+        return 0
+    for rr in getattr(parsed, "ar", None) or []:
+        if rr.rtype == QTYPE.OPT:
+            try:
+                size = int(getattr(rr, "edns_len", 0) or 0)
+            except (TypeError, ValueError):
+                return 0
+            return size if size > 0 else 0
+    return 0
 
 
 def _resolve_ipv4_host(host: str) -> str:
@@ -77,6 +114,13 @@ def udp_query(
         target_port = int(port)
         expected_peer = (target_ip, target_port)
 
+        # Size the receive buffer to the EDNS payload this query advertises so
+        # legitimate large responses are not truncated; fall back to the
+        # default 4096 when the query carries no usable EDNS advertisement.
+        recv_buffer = _advertised_edns_payload(query)
+        if recv_buffer < _DEFAULT_RECV_BUFFER_BYTES:
+            recv_buffer = _DEFAULT_RECV_BUFFER_BYTES
+
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             if source_ip:
@@ -87,7 +131,7 @@ def udp_query(
             # Validate that the response comes from the intended upstream. This
             # helps defend against off-path UDP response injection.
             while True:
-                data, peer = s.recvfrom(4096)
+                data, peer = s.recvfrom(recv_buffer)
                 if peer == expected_peer:
                     return data
                 # Ignore unexpected datagrams until timeout.

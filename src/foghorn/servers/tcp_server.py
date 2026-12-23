@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import socket
 import socketserver
 import threading
 from concurrent.futures import Executor
@@ -315,7 +316,7 @@ async def _read_exact(reader: asyncio.StreamReader, n: int) -> bytes:
     return data
 
 
-def _recv_exact(sock, length):
+def _recv_exact(sock: socket.socket, length: int) -> bytes | None:
     """
     Receive exactly 'length' bytes from the given socket.
     This function blocks until the requested number of bytes is received
@@ -326,10 +327,8 @@ def _recv_exact(sock, length):
         length (int): The number of bytes to receive.
 
     Returns:
-        bytes | None: The received data, or None if the connection was closed.
-
-    Raises:
-        RuntimeError: If the connection is broken before receiving all data.
+        bytes | None: The received data, or None if the peer closed the
+        connection before all requested bytes were received.
     """
     data = bytearray()
     while len(data) < length:

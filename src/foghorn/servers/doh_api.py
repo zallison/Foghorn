@@ -1,6 +1,7 @@
 import http.server
 import inspect
 import logging
+import os
 import ssl
 import threading
 import urllib.parse
@@ -11,9 +12,9 @@ from foghorn.security_limits import (
     RequestBodyTooLargeError,
     read_async_body_with_limit,
 )
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from . import doh_logic as _logic
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 logger = logging.getLogger("foghorn.doh_api")
 
@@ -58,6 +59,110 @@ def _derive_doh_uvicorn_limit_concurrency() -> int:
     if soft_nofile is None:
         return 256
     return max(64, min(1024, int(soft_nofile) // 2))
+
+
+def _derive_doh_resolver_pool_size() -> int:
+    """Brief: Derive a conservative cap on concurrent DoH resolver offloads.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - int: Positive bound on concurrent resolver calls run off the event
+        loop.
+
+    Notes:
+      - Mirrors foghorn.servers.executors sizing: resolver work mixes network
+        I/O (upstream queries) with plugin logic, so a modest fixed bound is
+        safer under overload than scaling with CPU count.
+    """
+
+    try:
+        cpu = int(os.cpu_count() or 1)
+    except Exception:
+        cpu = 1
+    return max(4, min(32, cpu * 4))
+
+
+class _BoundedResolverOffload:
+    """Brief: Admission control for DoH resolver offload threads.
+
+    Inputs (constructor):
+      - max_concurrent: maximum number of concurrent resolver calls.
+
+    Outputs:
+      - _BoundedResolverOffload with try_acquire()/release()/inflight slot
+        accounting.
+
+    Notes:
+      - try_acquire() is non-blocking: it returns False when the pool is
+        saturated so callers can shed load (HTTP 503) instead of queueing
+        unboundedly.
+      - Thread-safe; the counter is shared by every DoH request task.
+    """
+
+    def __init__(self, max_concurrent: int) -> None:
+        self._max_concurrent = max(1, int(max_concurrent))
+        self._lock = threading.Lock()
+        self._inflight = 0
+
+    @property
+    def max_concurrent(self) -> int:
+        """Brief: Positive concurrency bound for the offload pool."""
+        return self._max_concurrent
+
+    @property
+    def inflight(self) -> int:
+        """Brief: Current number of reserved resolver slots."""
+        with self._lock:
+            return self._inflight
+
+    def try_acquire(self) -> bool:
+        """Brief: Reserve a resolver slot; False when the pool is saturated.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - bool: True when a slot was reserved, False at saturation.
+        """
+        with self._lock:
+            if self._inflight >= self._max_concurrent:
+                return False
+            self._inflight += 1
+            return True
+
+    def release(self) -> None:
+        """Brief: Free a previously reserved resolver slot.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - None.
+        """
+        with self._lock:
+            self._inflight = max(0, self._inflight - 1)
+
+
+def _call_resolver_sync(
+    resolver: Callable[[bytes, str], bytes], query: bytes, client_ip: str
+) -> bytes:
+    """Brief: Invoke the resolver with keyword args for thread offloading.
+
+    Inputs:
+      - resolver: Callable (query_bytes, client_ip) -> response_bytes.
+      - query: DNS request wire bytes.
+      - client_ip: Source IP string.
+
+    Outputs:
+      - bytes: Resolver response (empty when the resolver drops/timeouts).
+
+    Notes:
+      - Thin wrapper so anyio.to_thread.run_sync can pass positional args;
+        doh_logic.call_resolver takes keyword arguments.
+    """
+    return _logic.call_resolver(resolver, query=query, client_ip=client_ip)
 
 
 def _build_doh_uvicorn_config(
@@ -161,12 +266,34 @@ def create_doh_app(
             "FastAPI is required for the uvicorn-based DoH server. Install fastapi or run with use_asyncio: false to use the threaded fallback."
         ) from exc
 
+    # anyio ships with starlette (a hard fastapi dependency); it provides the
+    # bounded thread offload below so resolver work never runs on the event loop.
+    try:
+        import anyio
+    except Exception as exc:  # pragma: no cover - defensive: fastapi implies anyio
+        raise RuntimeError(
+            "anyio is required for the uvicorn-based DoH server. Install fastapi or run with use_asyncio: false to use the threaded fallback."
+        ) from exc
+
     # Docs/OpenAPI are off by default; production DoH should not expose schema UI.
     app = FastAPI(
         title="Foghorn DoH",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+    )
+
+    # The synchronous resolver must not run on the event loop: a cache-miss
+    # query would stall every other DoH request. Offload it to a bounded
+    # worker pool and shed load with 503 when the pool is saturated instead
+    # of queueing unboundedly.
+    pool = _BoundedResolverOffload(_derive_doh_resolver_pool_size())
+    resolver_limiter = anyio.CapacityLimiter(pool.max_concurrent)
+    app.state.doh_resolver_pool = pool
+    logger.info(
+        "DoH resolver offload pool: max_concurrent=%d soft_nofile=%s",
+        pool.max_concurrent,
+        _get_soft_nofile_limit(),
     )
 
     @app.get("/dns-query")
@@ -193,13 +320,26 @@ def create_doh_app(
             raise HTTPException(
                 status_code=int(getattr(exc, "status_code", 400) or 400)
             )
-        # Resolve using provided resolver (sync on threadpool would be ideal; keep simple)
+        # Resolve using the provided resolver, offloaded to a bounded worker
+        # pool so the event loop stays responsive under cache misses. Saturation
+        # sheds load with 503 instead of queueing unboundedly.
         client_ip = request.client.host if request.client else "0.0.0.0"
+        if not pool.try_acquire():
+            logger.debug("DoH resolver pool saturated; shedding GET with 503")
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
         try:
-            resp = _logic.call_resolver(resolver, query=qbytes, client_ip=client_ip)
+            resp = await anyio.to_thread.run_sync(
+                _call_resolver_sync,
+                resolver,
+                qbytes,
+                client_ip,
+                limiter=resolver_limiter,
+            )
         except Exception:
             logger.exception("resolver raised")
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+        finally:
+            pool.release()
         # Interpret an empty response as an explicit drop/timeout request from
         # the shared resolver. For DoH we surface this as an HTTP 504 so that
         # callers can distinguish it from protocol errors while still getting a
@@ -250,12 +390,25 @@ def create_doh_app(
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         if len(body) > int(MAX_DOH_DNS_MESSAGE_BYTES):
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        # Same bounded offload as doh_get: resolver work never runs on the
+        # event loop, and saturation sheds load with 503 instead of queueing.
         client_ip = request.client.host if request.client else "0.0.0.0"
+        if not pool.try_acquire():
+            logger.debug("DoH resolver pool saturated; shedding POST with 503")
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
         try:
-            resp = _logic.call_resolver(resolver, query=body, client_ip=client_ip)
+            resp = await anyio.to_thread.run_sync(
+                _call_resolver_sync,
+                resolver,
+                body,
+                client_ip,
+                limiter=resolver_limiter,
+            )
         except Exception:
             logger.exception("resolver raised")
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+        finally:
+            pool.release()
         # Empty response -> explicit drop/timeout from resolver; return HTTP
         # 504 so DoH clients can treat this as a timeout-equivalent condition.
         if not resp:
@@ -439,6 +592,133 @@ class _ThreadedDoHRequestHandler(http.server.BaseHTTPRequestHandler):
         logger.info("DoH HTTP: %s", msg)
 
 
+# Idle/read timeout applied to every threaded DoH connection (seconds).
+# Slowloris-style clients that stall mid-request are disconnected instead of
+# pinning handler threads indefinitely.
+_DOH_THREADED_IDLE_TIMEOUT_SECONDS: float = 15.0
+
+
+def _derive_doh_threaded_max_connections() -> int:
+    """Brief: Derive a conservative cap on concurrent threaded DoH connections.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - int: Positive cap on concurrent connections (handler threads).
+
+    Notes:
+      - Thread-per-connection fallback is heavier than the asyncio path, so
+        the bound is intentionally tighter than the uvicorn limit_concurrency
+        derivation.
+    """
+
+    soft_nofile = _get_soft_nofile_limit()
+    if soft_nofile is None:
+        return 64
+    return max(32, min(256, int(soft_nofile) // 4))
+
+
+class _BoundedDoHThreadingServer(http.server.ThreadingHTTPServer):
+    """Brief: ThreadingHTTPServer with a cap on concurrent connection threads.
+
+    Inputs:
+      - Inherits ThreadingHTTPServer constructor arguments (bind + handler).
+
+    Outputs:
+      - HTTP server that refuses (closes) connections beyond max_connections
+        instead of spawning unbounded handler threads.
+
+    Notes:
+      - Connection counters are per-instance so concurrent servers in one
+        process do not share budget.
+      - Excess connections are closed without a response: slowloris clients
+        get nothing to wait on, and the accept loop stays responsive.
+    """
+
+    max_connections: int = 256
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._active_connections = 0
+        self._connections_lock = threading.Lock()
+        self._refusal_logged = False
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """Brief: Start a handler thread unless the connection cap is reached.
+
+        Inputs:
+          - request: Newly accepted client socket.
+          - client_address: Peer address tuple.
+
+        Outputs:
+          - None; excess connections are closed immediately.
+        """
+        with self._connections_lock:
+            if self._active_connections >= int(self.max_connections):
+                refusal = True
+            else:
+                self._active_connections += 1
+                refusal = False
+        if refusal:
+            self._log_connection_refusal(client_address)
+            try:
+                request.close()
+            except (
+                Exception
+            ) as exc:  # pragma: no cover - defensive: socket close failure
+                logger.debug("Failed to close refused DoH connection: %s", exc)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            with self._connections_lock:
+                self._active_connections = max(0, self._active_connections - 1)
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        """Brief: Handle one connection and free its slot on completion.
+
+        Inputs:
+          - request: Client socket.
+          - client_address: Peer address tuple.
+
+        Outputs:
+          - None.
+        """
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._connections_lock:
+                self._active_connections = max(0, self._active_connections - 1)
+
+    def _log_connection_refusal(self, client_address: Any) -> None:
+        """Brief: Log the first connection refusal at warning, the rest at debug.
+
+        Inputs:
+          - client_address: Peer address tuple of the refused connection.
+
+        Outputs:
+          - None.
+
+        Notes:
+          - Warning-only-once avoids log flooding under a connection flood.
+        """
+        if not self._refusal_logged:
+            self._refusal_logged = True
+            logger.warning(
+                "Threaded DoH connection cap (%d) reached; refusing further "
+                "connections (e.g. %s)",
+                int(self.max_connections),
+                client_address,
+            )
+        else:
+            logger.debug(
+                "Threaded DoH connection cap reached; refusing connection from %s",
+                client_address,
+            )
+
+
 def _start_doh_server_threaded(
     host: str,
     port: int,
@@ -464,12 +744,19 @@ def _start_doh_server_threaded(
     """
     handler_cls = _ThreadedDoHRequestHandler
     handler_cls.resolver = staticmethod(resolver)  # type: ignore[assignment]
+    # Idle/read timeout on every connection: clients that stall mid-request
+    # are disconnected instead of pinning handler threads (slowloris guard).
+    handler_cls.timeout = _DOH_THREADED_IDLE_TIMEOUT_SECONDS  # type: ignore[assignment]
 
     try:
-        httpd = http.server.ThreadingHTTPServer((host, port), handler_cls)
+        httpd = _BoundedDoHThreadingServer((host, port), handler_cls)
     except OSError as exc:  # pragma: no cover - hard to force in unit tests
         logger.error("Failed to bind threaded DoH server on %s:%d: %s", host, port, exc)
         return None
+
+    # Bound concurrent connection threads; excess connections are refused
+    # (closed) instead of spawning unbounded threads.
+    httpd.max_connections = _derive_doh_threaded_max_connections()
 
     if cert_file and key_file:
         try:
@@ -506,7 +793,13 @@ def _start_doh_server_threaded(
 
     thread = threading.Thread(target=_serve, name="foghorn-doh-threaded", daemon=True)
     thread.start()
-    logger.info("Started threaded DoH server on %s:%d", host, port)
+    logger.info(
+        "Started threaded DoH server on %s:%d (max_connections=%d idle_timeout=%ss)",
+        host,
+        port,
+        int(getattr(httpd, "max_connections", 0) or 0),
+        _DOH_THREADED_IDLE_TIMEOUT_SECONDS,
+    )
     return DoHServerHandle(thread, server=httpd)
 
 
@@ -524,7 +817,7 @@ class DoHServerHandle:
       >>> # typically created by start_doh_server()
     """
 
-    def __init__(self, thread, server: Any | None = None) -> None:
+    def __init__(self, thread: threading.Thread, server: Any | None = None) -> None:
         self._thread = thread
         self._server = server
 

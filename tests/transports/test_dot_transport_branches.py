@@ -740,13 +740,14 @@ def test_dot_conn_send_and_close(monkeypatch):
     conn._tls = tls_sock
     conn._sock = raw_sock
 
-    recv_values = [b"\x00\x03", b"abc"]
+    # Response frames must be at least a 12-byte DNS header (audit #59).
+    recv_values = [b"\x00\x0c", b"abcdefghijkl"]
     monkeypatch.setattr(
         dot, "_recv_exact", lambda *_args, **_kwargs: recv_values.pop(0)
     )
 
     response = conn.send(b"abc", 400)
-    assert response == b"abc"
+    assert response == b"abcdefghijkl"
     assert tls_sock.timeout == 0.4
     assert tls_sock.payloads == [b"\x00\x03abc"]
 
@@ -857,7 +858,8 @@ def test_dot_query_success_verify_true_uses_server_name(monkeypatch):
     )
     monkeypatch.setattr(dot, "_build_ssl_context", lambda *_args, **_kwargs: ctx)
 
-    recv_values = [b"\x00\x03", b"abc"]
+    # Response frames must be at least a 12-byte DNS header (audit #59).
+    recv_values = [b"\x00\x0c", b"abcdefghijkl"]
     monkeypatch.setattr(
         dot, "_recv_exact", lambda *_args, **_kwargs: recv_values.pop(0)
     )
@@ -872,7 +874,7 @@ def test_dot_query_success_verify_true_uses_server_name(monkeypatch):
         read_timeout_ms=350,
     )
 
-    assert response == b"abc"
+    assert response == b"abcdefghijkl"
     assert ctx.server_hostnames == ["dns.example"]
     assert tls_sock.timeout_s == 0.35
     assert tls_sock.payloads == [b"\x00\x03abc"]
@@ -889,7 +891,8 @@ def test_dot_query_success_verify_false_omits_server_name(monkeypatch):
     )
     monkeypatch.setattr(dot, "_build_ssl_context", lambda *_args, **_kwargs: ctx)
 
-    recv_values = [b"\x00\x03", b"abc"]
+    # Response frames must be at least a 12-byte DNS header (audit #59).
+    recv_values = [b"\x00\x0c", b"abcdefghijkl"]
     monkeypatch.setattr(
         dot, "_recv_exact", lambda *_args, **_kwargs: recv_values.pop(0)
     )
@@ -904,7 +907,7 @@ def test_dot_query_success_verify_false_omits_server_name(monkeypatch):
         read_timeout_ms=350,
     )
 
-    assert response == b"abc"
+    assert response == b"abcdefghijkl"
     assert ctx.server_hostnames == [None]
 
 

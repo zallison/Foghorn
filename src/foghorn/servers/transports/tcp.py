@@ -1,6 +1,7 @@
 import socket
 import threading
 import time
+
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
 
@@ -29,13 +30,13 @@ class _TCPConn:
       - send(query_bytes)->response_bytes on a persistent connection.
     """
 
-    def __init__(self, host: str, port: int):
+    def __init__(self, host: str, port: int) -> None:
         self._host = host
         self._port = int(port)
         self._sock = None  # type: socket.socket | None
         self._last_used = time.time()
 
-    def connect(self, connect_timeout_ms: int):
+    def connect(self, connect_timeout_ms: int) -> None:
         self.close()
         s = socket.create_connection(
             (self._host, self._port), timeout=connect_timeout_ms / 1000.0
@@ -54,6 +55,10 @@ class _TCPConn:
         if len(hdr) != 2:
             raise TCPError("short read on length header")
         ln = int.from_bytes(hdr, "big")
+        if ln < 12:
+            # A DNS message is at least 12 bytes (header); reject zero-length
+            # or truncated frames instead of accepting them as valid.
+            raise TCPError(f"invalid response frame length {ln}")
         resp = _recv_exact(self._sock, ln)
         if len(resp) != ln:
             raise TCPError("short read on body")
@@ -63,7 +68,7 @@ class _TCPConn:
     def idle_for(self) -> float:
         return time.time() - self._last_used
 
-    def close(self):
+    def close(self) -> None:
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -89,7 +94,7 @@ class TCPConnectionPool:
 
     def __init__(
         self, host: str, port: int, max_connections: int = 32, idle_timeout_s: int = 30
-    ):
+    ) -> None:
         self._host = host
         self._port = int(port)
         self._max = int(max_connections)
@@ -240,6 +245,10 @@ def tcp_query(
             ):  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
                 raise TCPError("short read on length header")
             resp_len = int.from_bytes(hdr, byteorder="big")
+            if resp_len < 12:
+                # A DNS message is at least 12 bytes (header); reject
+                # zero-length or truncated frames instead of accepting them.
+                raise TCPError(f"invalid response frame length {resp_len}")
             resp = _recv_exact(sock, resp_len)
             if (
                 len(resp) != resp_len

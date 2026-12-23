@@ -1,14 +1,16 @@
 import logging
 import random
 import socketserver
+import threading
 import time
-from typing import Callable, Dict, List
+from typing import Any, Callable, ClassVar, Dict, List
 
 from dnslib import RCODE, DNSRecord
 
-from ..plugins.resolve.base import PluginDecision
+from ..plugins.resolve.base import PluginContext, PluginDecision
 from .dns_runtime_state import DNSRuntimeState
 from .edns_utils import client_udp_payload_limit
+from .overload_response import build_overload_dns_response
 from .plugin_telemetry import (
     log_plugin_telemetry,
     plugin_telemetry_enabled,
@@ -392,16 +394,86 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         typically instantiated directly by users.
     """
 
+    # Threaded UDP overload guards mirroring the asyncio listener's
+    # _UDPProtocol enforcement (udp_asyncio_server.py): the thread-per-
+    # datagram fallback cannot spawn unbounded resolver work, so excess
+    # load is shed with the configured overload response instead of
+    # queueing. Knobs are class attributes so both wiring sites (main.py
+    # threaded fallback and server_runtime.DNSServer) share one budget.
+    max_inflight: int = 1024
+    max_inflight_per_ip: int = 64
+    overload_response: str = "servfail"
+
+    # Class-level inflight accounting shared by every handler instance
+    # (ThreadingUDPServer builds one handler per datagram in its own thread).
+    _inflight_lock = threading.Lock()
+    _inflight_total: int = 0
+    _inflight_per_ip: ClassVar[dict[str, int]] = {}
+
+    def _try_acquire_inflight(self, client_ip: str) -> bool:
+        """Brief: Reserve global+per-IP inflight slots; False when saturated.
+
+        Inputs:
+          - client_ip: Source IP string for per-IP accounting.
+
+        Outputs:
+          - bool: True when both caps allow the query, False when either
+            the global or per-IP inflight cap is reached.
+
+        Notes:
+          - Non-blocking: saturation sheds load instead of queueing.
+          - Mirrors _UDPProtocol.datagram_received's limit checks.
+        """
+        with DNSUDPHandler._inflight_lock:
+            total = int(DNSUDPHandler._inflight_total or 0)
+            if total >= int(self.max_inflight):
+                return False
+            cur_ip = int(DNSUDPHandler._inflight_per_ip.get(client_ip, 0) or 0)
+            if cur_ip >= int(self.max_inflight_per_ip):
+                return False
+            DNSUDPHandler._inflight_total = total + 1
+            DNSUDPHandler._inflight_per_ip[client_ip] = cur_ip + 1
+            return True
+
+    def _release_inflight(self, client_ip: str) -> None:
+        """Brief: Free a previously reserved inflight slot.
+
+        Inputs:
+          - client_ip: Source IP string used for per-IP accounting.
+
+        Outputs:
+          - None.
+
+        Notes:
+          - Defensive: counters never go negative, and the per-IP dict is
+            cleared if bookkeeping ever drifts beyond a safety cap (mirrors
+            udp_asyncio_server._handle_one's recovery path).
+        """
+        with DNSUDPHandler._inflight_lock:
+            total = int(DNSUDPHandler._inflight_total or 0)
+            DNSUDPHandler._inflight_total = max(0, total - 1)
+            cur = int(DNSUDPHandler._inflight_per_ip.get(client_ip, 0) or 0)
+            if cur <= 1:
+                DNSUDPHandler._inflight_per_ip.pop(client_ip, None)
+            else:
+                DNSUDPHandler._inflight_per_ip[client_ip] = cur - 1
+            if len(DNSUDPHandler._inflight_per_ip) > (int(self.max_inflight) * 2):
+                logger.warning(
+                    "inflight_per_ip size %d exceeds safety cap; clearing",
+                    len(DNSUDPHandler._inflight_per_ip),
+                )
+                DNSUDPHandler._inflight_per_ip.clear()
+
     def _cache_and_send_response(
         self,
         response_wire: bytes,
         req: DNSRecord,
         qname: str,
         qtype: int,
-        sock,
-        client_address,
-        cache_key,
-    ):
+        sock: Any,
+        client_address: tuple[str, int],
+        cache_key: tuple,
+    ) -> None:
         """
         Cache response using the configured min_cache_ttl floor and send to client.
 
@@ -464,8 +536,13 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         sendto_safe(sock, response_wire, client_address, log=logger)
 
     def _apply_pre_plugins(
-        self, request: DNSRecord, qname: str, qtype: int, data: bytes, ctx
-    ):
+        self,
+        request: DNSRecord,
+        qname: str,
+        qtype: int,
+        data: bytes,
+        ctx: PluginContext,
+    ) -> PluginDecision | None:
         """
         Apply pre-resolve plugins in ascending pre_priority order.
 
@@ -529,7 +606,9 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         log_plugin_telemetry(logger, "pre", qname, pre_telemetry)
         return None
 
-    def _choose_upstreams(self, qname: str, qtype: int, ctx):
+    def _choose_upstreams(
+        self, qname: str, qtype: int, ctx: PluginContext
+    ) -> List[Dict]:
         """
         Determine upstream servers to use for the query.
 
@@ -618,8 +697,8 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         return upstreams_to_try
 
     def _forward_with_failover_helper(
-        self, request: DNSRecord, upstreams, qname: str, qtype: int
-    ):
+        self, request: DNSRecord, upstreams: List[Dict], qname: str, qtype: int
+    ) -> tuple[bytes | None, dict | None, str]:
         """
         Forward query to upstream servers with failover support.
 
@@ -676,8 +755,13 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         return reply, used_upstream, reason
 
     def _apply_post_plugins(
-        self, request: DNSRecord, qname: str, qtype: int, response_wire: bytes, ctx
-    ):
+        self,
+        request: DNSRecord,
+        qname: str,
+        qtype: int,
+        response_wire: bytes,
+        ctx: PluginContext,
+    ) -> bytes:
         """
         Apply post-resolve plugins in ascending post_priority order.
 
@@ -756,7 +840,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         log_plugin_telemetry(logger, "post", qname, post_telemetry)
         return reply
 
-    def _make_nxdomain_response(self, request: DNSRecord):
+    def _make_nxdomain_response(self, request: DNSRecord) -> bytes:
         """
         Create NXDOMAIN response for the given request.
 
@@ -781,7 +865,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         )
         return _set_response_id(reply.pack(), request.header.id)
 
-    def _make_servfail_response(self, request: DNSRecord):
+    def _make_servfail_response(self, request: DNSRecord) -> bytes:
         """
         Create SERVFAIL response for the given request.
 
@@ -806,7 +890,7 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         )
         return _set_response_id(r.pack(), request.header.id)
 
-    def handle(self):
+    def handle(self) -> None:
         """Process a single UDP DNS query using the shared core resolver.
 
         Inputs:
@@ -821,82 +905,101 @@ class DNSUDPHandler(DNSRuntimeState, socketserver.BaseRequestHandler):
         are still honored by the core resolver.
 
         DNS response caching is provided by foghorn.plugins.resolve.base.DNS_CACHE.
+
+        Overload guard (mirrors _UDPProtocol in udp_asyncio_server.py): global
+        and per-source-IP inflight caps bound the thread-per-datagram resolver
+        work; saturated load is shed with the configured overload response
+        (or dropped) instead of queueing unboundedly.
         """
         data, sock = self.request
         client_ip = self.client_address[0]
 
-        from . import server as _server_mod
+        if not self._try_acquire_inflight(client_ip):
+            logger.debug(
+                "UDP inflight cap reached (total=%d per_ip[%s]); shedding query",
+                int(DNSUDPHandler._inflight_total or 0),
+                client_ip,
+            )
+            resp = build_overload_dns_response(data, str(self.overload_response))
+            if resp:
+                sendto_safe(sock, resp, self.client_address, log=logger)
+            return
 
         try:
-            # Delegate to the shared core resolver. Any exceptions inside the
-            # resolver are converted to SERVFAIL by _resolve_core.
-            wire = _server_mod.resolve_query_bytes(
-                data,
-                client_ip,
-                listener="udp",
-                secure=False,
-            )
-            # When plugins request an explicit drop/timeout, the shared
-            # resolver returns an empty wire sentinel; in that case we do not
-            # send any response so the client observes a timeout.
-            if not wire:
-                return
-        except Exception:  # pragma: no cover - defensive: outermost guard
-            logger.exception(
-                "Unexpected UDP handler resolver failure for client %s",
-                client_ip,
-            )
+            from . import server as _server_mod
+
             try:
-                # Best-effort SERVFAIL synthesis if the shared resolver fails
-                # unexpectedly.
-                req = DNSRecord.parse(data)
-                r = req.reply()
-                r.header.rcode = RCODE.SERVFAIL
-                # Echo client EDNS(0) OPT, when present, into this synthetic SERVFAIL
-                # and attach a generic EDE "Other" code when enabled.
-                _best_effort_enrich_synthetic_edns(
-                    req,
-                    r,
-                    ede_code=0,  # Other
-                    ede_text="internal server error",
+                # Delegate to the shared core resolver. Any exceptions inside the
+                # resolver are converted to SERVFAIL by _resolve_core.
+                wire = _server_mod.resolve_query_bytes(
+                    data,
+                    client_ip,
+                    listener="udp",
+                    secure=False,
                 )
-                wire = _set_response_id(r.pack(), req.header.id)
-            except Exception:
-                # Worst-case: never reflect the original query bytes. Return a
-                # minimal header-only SERVFAIL so clients don't loop on a QR=0 packet.
+                # When plugins request an explicit drop/timeout, the shared
+                # resolver returns an empty wire sentinel; in that case we do not
+                # send any response so the client observes a timeout.
+                if not wire:
+                    return
+            except Exception:  # pragma: no cover - defensive: outermost guard
+                logger.exception(
+                    "Unexpected UDP handler resolver failure for client %s",
+                    client_ip,
+                )
                 try:
-                    rid = int.from_bytes(data[0:2], "big") if len(data) >= 2 else 0
-                except Exception:
-                    rid = 0
-                try:
-                    rd_flag = (
-                        bool(int.from_bytes(data[2:4], "big") & 0x0100)
-                        if len(data) >= 4
-                        else True
+                    # Best-effort SERVFAIL synthesis if the shared resolver fails
+                    # unexpectedly.
+                    req = DNSRecord.parse(data)
+                    r = req.reply()
+                    r.header.rcode = RCODE.SERVFAIL
+                    # Echo client EDNS(0) OPT, when present, into this synthetic SERVFAIL
+                    # and attach a generic EDE "Other" code when enabled.
+                    _best_effort_enrich_synthetic_edns(
+                        req,
+                        r,
+                        ede_code=0,  # Other
+                        ede_text="internal server error",
                     )
+                    wire = _set_response_id(r.pack(), req.header.id)
                 except Exception:
-                    rd_flag = True
-                wire = _pack_minimal_tc_header(
-                    req_id=rid,
-                    rcode=int(RCODE.SERVFAIL),
-                    rd=rd_flag,
-                )
+                    # Worst-case: never reflect the original query bytes. Return a
+                    # minimal header-only SERVFAIL so clients don't loop on a QR=0 packet.
+                    try:
+                        rid = int.from_bytes(data[0:2], "big") if len(data) >= 2 else 0
+                    except Exception:
+                        rid = 0
+                    try:
+                        rd_flag = (
+                            bool(int.from_bytes(data[2:4], "big") & 0x0100)
+                            if len(data) >= 4
+                            else True
+                        )
+                    except Exception:
+                        rd_flag = True
+                    wire = _pack_minimal_tc_header(
+                        req_id=rid,
+                        rcode=int(RCODE.SERVFAIL),
+                        rd=rd_flag,
+                    )
 
-        # Enforce UDP response ceiling; synthesize TC=1 response when needed.
-        try:
-            from foghorn.runtime_config import get_runtime_snapshot
+            # Enforce UDP response ceiling; synthesize TC=1 response when needed.
+            try:
+                from foghorn.runtime_config import get_runtime_snapshot
 
-            server_max = get_runtime_snapshot().udp_max_response_bytes
-        except Exception:
-            server_max = None
+                server_max = get_runtime_snapshot().udp_max_response_bytes
+            except Exception:
+                server_max = None
 
-        wire = _best_effort_apply_udp_size_ceiling(
-            query_wire=data,
-            response_wire=wire,
-            server_max_bytes=server_max,
-        )
+            wire = _best_effort_apply_udp_size_ceiling(
+                query_wire=data,
+                response_wire=wire,
+                server_max_bytes=server_max,
+            )
 
-        sendto_safe(sock, wire, self.client_address, log=logger)
+            sendto_safe(sock, wire, self.client_address, log=logger)
+        finally:
+            self._release_inflight(client_ip)
 
 
 class _UDPHandler(socketserver.BaseRequestHandler):

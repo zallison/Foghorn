@@ -85,7 +85,8 @@ def test_tcp_pool_reuse_and_getter(tcp_echo):
     pool = get_tcp_pool(host, port)
     pool.set_limits(max_connections=2, idle_timeout_s=5)
 
-    q = b"\x12\x34hello"
+    # Frames must be at least a 12-byte DNS header (audit #59).
+    q = b"\x12\x34hello-world"
     r1 = pool.send(q, 500, 500)
     r2 = pool.send(q, 500, 500)
     assert r1 == q and r2 == q

@@ -123,7 +123,8 @@ def dot_stub(selfsigned_cert):
 
 
 def test_dot_query_roundtrip(dot_stub):
-    q = b"\x12\x34hello"
+    # Frames must be at least a 12-byte DNS header (audit #59).
+    q = b"\x12\x34hello-world"
     resp = dot_query(
         dot_stub.addr[0],
         dot_stub.addr[1],

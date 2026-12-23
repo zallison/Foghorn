@@ -126,6 +126,7 @@ def test_dot_pool_send(dot_echo):
     pool = get_dot_pool(host, port, server_name=None, verify=False, ca_file=None)
     pool.set_limits(max_connections=2, idle_timeout_s=5)
 
-    q = b"\x12\x34hello"
+    # Frames must be at least a 12-byte DNS header (audit #59).
+    q = b"\x12\x34hello-world"
     r = pool.send(q, 500, 500)
     assert r == q
