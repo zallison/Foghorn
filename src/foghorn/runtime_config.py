@@ -246,6 +246,9 @@ class RuntimeSnapshot:
     tsig_mode: str
     tsig_keys: list[dict[str, str]]
     tsig_max_fudge_seconds: int
+    # Operator override lowering the TSIG algorithm floor; None keeps the
+    # sha256 default (tsig_utils.DEFAULT_MIN_TSIG_ALGORITHM).
+    tsig_min_algorithm: str | None
     tsig_allow_clients: list[str]
     tsig_listeners: list[str]
     ecs_enabled: bool
@@ -442,7 +445,10 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
         tsig_mode = "passthrough"
     else:
         tsig_mode = "optional"
-    from foghorn.servers.tsig_utils import resolve_features_tsig_keys
+    from foghorn.servers.tsig_utils import (
+        normalize_tsig_algorithm,
+        resolve_features_tsig_keys,
+    )
 
     tsig_keys_raw = resolve_features_tsig_keys(tsig_cfg)
     tsig_keys: list[dict[str, str]] = []
@@ -461,6 +467,14 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
         minimum=0,
         maximum=86400,
     )
+    # Operator override for the TSIG algorithm floor (audit #55): normalize
+    # here; unknown names warn and fall back to the sha256 default at use time
+    # (tsig_utils._resolve_tsig_min_algorithm), so the floor is never silently
+    # disabled. Unset/empty stays None (default floor).
+    min_algorithm_raw = tsig_cfg.get("min_algorithm")
+    tsig_min_algorithm: str | None = None
+    if min_algorithm_raw is not None and str(min_algorithm_raw).strip():
+        tsig_min_algorithm = normalize_tsig_algorithm(min_algorithm_raw)
     allow_raw = tsig_cfg.get("allow_clients", [])
     if isinstance(allow_raw, str):
         allow_values = [allow_raw]
@@ -509,6 +523,7 @@ def resolve_server_feature_flags(server_cfg: dict[str, Any]) -> dict[str, Any]:
         "tsig_mode": str(tsig_mode),
         "tsig_keys": list(tsig_keys),
         "tsig_max_fudge_seconds": int(tsig_max_fudge_seconds),
+        "tsig_min_algorithm": tsig_min_algorithm,
         "tsig_allow_clients": list(tsig_allow_clients),
         "tsig_listeners": list(tsig_listeners),
         "ecs_enabled": _to_bool(ecs_cfg.get("enabled"), False),
@@ -1419,6 +1434,7 @@ def _build_snapshot(
         tsig_mode=str(features.get("tsig_mode", "optional") or "optional"),
         tsig_keys=list(features.get("tsig_keys") or []),
         tsig_max_fudge_seconds=int(features.get("tsig_max_fudge_seconds", 300) or 300),
+        tsig_min_algorithm=features.get("tsig_min_algorithm"),
         tsig_allow_clients=list(features.get("tsig_allow_clients") or []),
         tsig_listeners=list(features.get("tsig_listeners") or []),
         ecs_enabled=bool(features["ecs_enabled"]),
@@ -1686,6 +1702,7 @@ def _default_snapshot() -> RuntimeSnapshot:
         tsig_mode="optional",
         tsig_keys=[],
         tsig_max_fudge_seconds=300,
+        tsig_min_algorithm=None,
         tsig_allow_clients=[],
         tsig_listeners=[],
         ecs_enabled=False,

@@ -33,6 +33,118 @@ logger = logging.getLogger(__name__)
 # Timestamp skew fudge (seconds). BIND and dnspython default to 300.
 DEFAULT_TSIG_MAX_FUDGE_SECONDS = 300
 
+# Minimum HMAC algorithm accepted when building a TSIG keyring or verifying
+# requests. Legacy HMAC-MD5/HMAC-SHA1 keys are refused at this default floor;
+# operators with ancient peers may lower it via the `min_algorithm` keyword
+# seam (build_tsig_keyring / verify_request_tsig). Config plumbing for this
+# override lives with the server/features config models (see audit follow-up).
+DEFAULT_MIN_TSIG_ALGORITHM = "hmac-sha256"
+
+# Ordinal strength of each accepted TSIG algorithm; higher is stronger.
+# Names absent from this table rank 0 (below every floor) and are refused.
+_TSIG_ALGORITHM_RANK: Dict[str, int] = {
+    "hmac-md5": 1,
+    "hmac-sha1": 2,
+    "hmac-sha224": 3,
+    "hmac-sha256": 4,
+    "hmac-sha384": 5,
+    "hmac-sha512": 6,
+}
+
+# Dedupe state for keyring warnings: build_tsig_keyring runs per EDNS query
+# (may_tsig is ARCOUNT > 0), so identical drops must not flood the log.
+_WARNED_KEYRING_DROPS: set = set()
+_WARNED_KEYRING_BUILD_FAILURE = False
+
+
+def _tsig_algorithm_rank(algorithm: object) -> int:
+    """Brief: Ordinal strength of a TSIG algorithm name (0 when unknown).
+
+    Inputs:
+      - algorithm: Algorithm text (any casing/suffix form normalize accepts).
+
+    Outputs:
+      - int: Strength rank; 0 for unknown names (below every floor).
+    """
+
+    return _TSIG_ALGORITHM_RANK.get(normalize_tsig_algorithm(algorithm), 0)
+
+
+def _resolve_tsig_min_algorithm(min_algorithm: object) -> str:
+    """Brief: Resolve a caller-supplied minimum TSIG algorithm.
+
+    Inputs:
+      - min_algorithm: Operator-configured minimum algorithm name, or None.
+
+    Outputs:
+      - str: Normalized minimum algorithm name. None falls back to
+        DEFAULT_MIN_TSIG_ALGORITHM; an unknown name warns and falls back too,
+        so a typo cannot silently disable the floor.
+    """
+
+    if min_algorithm is None:
+        return DEFAULT_MIN_TSIG_ALGORITHM
+    normalized = normalize_tsig_algorithm(min_algorithm)
+    if normalized not in _TSIG_ALGORITHM_RANK:
+        logger.warning(
+            "Unknown TSIG min_algorithm %r; using default %s",
+            min_algorithm,
+            DEFAULT_MIN_TSIG_ALGORITHM,
+        )
+        return DEFAULT_MIN_TSIG_ALGORITHM
+    return normalized
+
+
+def _warn_keyring_drop(reason: str, cfg: object) -> None:
+    """Brief: Warn once per skipped TSIG key config (name only, never secret).
+
+    Inputs:
+      - reason: Human-readable reason the entry was skipped.
+      - cfg: The skipped key config (may be a non-dict).
+
+    Outputs:
+      - None; logs a warning naming the key once per unique (name, reason)
+        pair so per-query keyring builds do not flood the log. Secret values
+        are never logged.
+    """
+
+    raw_name = cfg.get("name") if isinstance(cfg, dict) else None
+    name = str(raw_name) if raw_name else "<unnamed-key>"
+    dedupe_key = name + "\x00" + reason
+    if dedupe_key in _WARNED_KEYRING_DROPS:
+        return
+    if len(_WARNED_KEYRING_DROPS) >= 4096:
+        # Bound memory: drop old entries rather than grow without limit.
+        _WARNED_KEYRING_DROPS.clear()
+    _WARNED_KEYRING_DROPS.add(dedupe_key)
+    logger.warning(
+        "build_tsig_keyring: skipped TSIG key %r (%s); TSIG is disabled for this key",
+        name,
+        reason,
+    )
+
+
+def _warn_keyring_build_failure(exc: object) -> None:
+    """Brief: Warn once when keyring construction fails partway.
+
+    Inputs:
+      - exc: The exception that aborted keyring construction.
+
+    Outputs:
+      - None; logs a single warning (exception type only) so repeated
+        per-query builds do not flood the log.
+    """
+
+    global _WARNED_KEYRING_BUILD_FAILURE
+    if _WARNED_KEYRING_BUILD_FAILURE:
+        return
+    _WARNED_KEYRING_BUILD_FAILURE = True
+    logger.warning(
+        "build_tsig_keyring: keyring construction failed (%s); "
+        "TSIG is disabled for the affected keyring",
+        type(exc).__name__,
+    )
+
 
 def normalize_tsig_algorithm(alg: object) -> str:
     """Brief: Normalize a TSIG algorithm name to a short canonical form.
@@ -122,33 +234,63 @@ def _detect_tsig_without_keyring(request_data: bytes) -> bool:
 
 def build_tsig_keyring(
     key_configs: Sequence[dict] | None,
+    *,
+    min_algorithm: str | None = None,
 ) -> Tuple[Optional[object], Dict[str, dict]]:
     """Brief: Build a dnspython keyring and name->config map from key configs.
 
     Inputs:
       - key_configs: Iterable of dicts with name/secret[/algorithm].
+      - min_algorithm: Minimum accepted algorithm (normalized name). Keys
+        below the floor are skipped with a warning. None uses
+        DEFAULT_MIN_TSIG_ALGORITHM (hmac-sha256), so legacy hmac-md5 and
+        hmac-sha1 keys are refused unless the floor is explicitly lowered.
 
     Outputs:
-      - (keyring, by_name): keyring or None; map of normalized name -> config dict.
+      - (keyring, by_name): keyring or None; map of configured key name (as
+        given, not DNS-normalized) -> config dict for every entry with a name
+        and secret, including entries the keyring skipped for algorithm
+        (callers can still report them).
+
+    Notes:
+      - by_name is keyed by the configured name as given: verify_request_tsig
+        normalizes names at match time (fast lookup plus a linear scan
+        fallback), so keyring construction stays independent of DNS-name
+        normalization.
+      - Skips are warned once per (key name, reason) so per-query keyring
+        builds do not flood the log; secret values are never logged.
     """
 
     textring: Dict[str, str] = {}
     by_name: Dict[str, dict] = {}
-    for cfg in key_configs or []:
-        if not isinstance(cfg, dict):
-            continue
-        name = cfg.get("name")
-        secret = cfg.get("secret")
-        if not name or not secret:
-            continue
-        n = normalize_key_name(name)
-        textring[str(name)] = str(secret)
-        by_name[n] = dict(cfg)
+    effective_min = _resolve_tsig_min_algorithm(min_algorithm)
+    min_rank = _TSIG_ALGORITHM_RANK.get(effective_min, 0)
+    try:
+        for cfg in key_configs or []:
+            if not isinstance(cfg, dict):
+                _warn_keyring_drop("not a dict entry", cfg)
+                continue
+            name = cfg.get("name")
+            secret = cfg.get("secret")
+            if not name or not secret:
+                _warn_keyring_drop("missing name or secret", cfg)
+                continue
+            by_name[str(name)] = dict(cfg)
+            if _tsig_algorithm_rank(cfg.get("algorithm", "hmac-sha256")) < min_rank:
+                _warn_keyring_drop(f"algorithm below {effective_min}", cfg)
+                continue
+            textring[str(name)] = str(secret)
+    except Exception as exc:
+        _warn_keyring_build_failure(exc)
     if not textring:
-        return None, {}
+        # No usable key (none configured, or all below the algorithm floor).
+        # Report by_name too so callers can still surface which keys were
+        # configured (e.g. the UPDATE NOTAUTH diagnostic), per the contract.
+        return None, by_name
     try:
         keyring = dns.tsigkeyring.from_text(textring)
-    except Exception:
+    except Exception as exc:
+        _warn_keyring_build_failure(exc)
         return None, {}
     return keyring, by_name
 
@@ -179,6 +321,7 @@ def verify_request_tsig(
     key_configs: Sequence[dict] | None,
     *,
     max_fudge_seconds: int = DEFAULT_TSIG_MAX_FUDGE_SECONDS,
+    min_algorithm: str | None = None,
 ) -> TsigVerifyResult:
     """Brief: Verify TSIG authentication (RFC 2845) using dnspython.
 
@@ -186,6 +329,9 @@ def verify_request_tsig(
       - request_data: Raw DNS message bytes.
       - key_configs: Configured TSIG keys (name/secret/algorithm).
       - max_fudge_seconds: Maximum accepted TSIG fudge (default 300).
+      - min_algorithm: Minimum accepted algorithm; keys below the floor are
+        skipped when building the keyring (None uses
+        DEFAULT_MIN_TSIG_ALGORITHM, refusing hmac-md5/hmac-sha1).
 
     Outputs:
       - TsigVerifyResult with ok/error_code/key metadata and optional request_msg.
@@ -205,7 +351,7 @@ def verify_request_tsig(
             request_msg=None,
         )
 
-    keyring, by_name = build_tsig_keyring(configs)
+    keyring, by_name = build_tsig_keyring(configs, min_algorithm=min_algorithm)
     if keyring is None:
         has_valid = any(
             isinstance(c, dict) and c.get("name") and c.get("secret") for c in configs
@@ -593,7 +739,24 @@ def resolve_features_tsig_keys(tsig_cfg: dict | None) -> List[dict]:
             update_helpers.resolve_tsig_key_configs(zone_like, source_loaders=None)
             or []
         )
-    except Exception:
+    except Exception as exc:
+        # Loud: key resolution failed, so the QUERY TSIG feature loads no keys
+        # and degrades to unsigned (optional mode) or NOTAUTH (require mode,
+        # no_keys). Log the configured key names only; never secret values.
+        try:
+            key_names = [
+                str(k.get("name", ""))
+                for k in (tsig_cfg.get("keys") or [])
+                if isinstance(k, dict) and k.get("name")
+            ]
+        except Exception:  # pragma: no cover - defensive against malformed shapes
+            key_names = []
+        logger.warning(
+            "server.features.tsig key resolution failed (%s); "
+            "QUERY TSIG loaded no keys; configured_keys=%s",
+            type(exc).__name__,
+            key_names,
+        )
         return []
 
 

@@ -321,8 +321,23 @@ class ServerResolverConfig(StrictModel):
         le=32,
         description="Recursive resolver max depth (clamped 1..32 at runtime).",
     )
-    allow_private_destinations: bool = Field(default=True)
-    destination_allowlist: list[str] = Field(default_factory=list)
+    allow_private_destinations: bool = Field(
+        default=True,
+        description=(
+            "SECURITY: the default (true) preserves split-horizon recursion, "
+            "but malicious referral glue can then steer the resolver at "
+            "internal hosts. For public recursive deployments set false to "
+            "skip non-global glue; destination_allowlist lists private "
+            "exceptions."
+        ),
+    )
+    destination_allowlist: list[str] = Field(
+        default_factory=list,
+        description=(
+            "IP/CIDR exceptions allowed as recursive next-hop glue when "
+            "allow_private_destinations is false."
+        ),
+    )
     per_try_timeout_ms: int = Field(default=2000, ge=0)
     use_asyncio: bool = Field(default=True)
     search: ResolverSearchConfig | None = Field(
@@ -790,7 +805,8 @@ class TsigFeatureConfig(StrictModel):
     """Brief: server.features.tsig downstream QUERY TSIG controls.
 
     Inputs:
-      - enabled/mode/keys/key_sources/max_fudge_seconds/allow_clients/listeners.
+      - enabled/mode/min_algorithm/keys/key_sources/max_fudge_seconds/
+        allow_clients/listeners.
 
     Outputs:
       - TsigFeatureConfig model.
@@ -806,6 +822,14 @@ class TsigFeatureConfig(StrictModel):
             "optional accepts unsigned queries; require rejects missing TSIG "
             "with NOTAUTH; passthrough forwards client TSIG without local "
             "verify/re-sign."
+        ),
+    )
+    min_algorithm: str | None = Field(
+        default=None,
+        description=(
+            "Minimum accepted TSIG algorithm name; lowers the default sha256 "
+            "floor for legacy peers (e.g. 'hmac-md5'). Unset keeps the default "
+            "floor; unknown names warn and fall back instead of disabling it."
         ),
     )
     keys: list[TsigFeatureKey] = Field(default_factory=list)

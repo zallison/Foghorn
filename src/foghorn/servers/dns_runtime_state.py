@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from dnslib import DNSRecord
 
 from foghorn.plugins.resolve.base import BasePlugin
 
 from .edns_utils import ensure_edns_request
+
+if TYPE_CHECKING:
+    from foghorn.stats.collector.collector import StatsCollector
 
 logger = logging.getLogger("foghorn.server")
 
@@ -31,7 +34,7 @@ class DNSRuntimeState:
     timeout = 2.0
     timeout_ms = 2000
     min_cache_ttl = 60
-    stats_collector = None
+    stats_collector: Optional[StatsCollector] = None
     dnssec_mode = "ignore"  # ignore | passthrough | validate
     dnssec_validation = "upstream_ad"  # upstream_ad | local | local_extended
     edns_udp_payload = 1232
@@ -78,6 +81,7 @@ class DNSRuntimeState:
     tsig_mode: str = "optional"  # optional | require
     tsig_keys: list[dict] = []
     tsig_max_fudge_seconds: int = 300
+    tsig_min_algorithm: str | None = None  # None keeps the sha256 default floor
     tsig_allow_clients: list[str] = []
     tsig_listeners: list[str] = []
     # EDNS Client Subnet (ECS) runtime controls.

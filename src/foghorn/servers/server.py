@@ -4,7 +4,8 @@ import ipaddress
 import logging
 import random  # noqa: F401
 import threading
-from typing import Any
+from types import ModuleType
+from typing import Any, Callable
 
 from dnslib import (  # noqa: F401  (re-exported for udp_server._ensure_edns)
     EDNS0,
@@ -19,10 +20,8 @@ from dnslib import (  # noqa: F401  (re-exported for udp_server._ensure_edns)
 
 from foghorn.plugins.resolve import base as plugin_base  # noqa: F401
 from foghorn.plugins.resolve.base import PluginContext, PluginDecision  # noqa: F401
-from foghorn.plugins.resolve.zone_records import (
-    _client_allowed_for_axfr,  # noqa: F401
-    iter_axfr_messages,  # noqa: F401
-)
+from foghorn.plugins.resolve.zone_records import _client_allowed_for_axfr  # noqa: F401
+from foghorn.plugins.resolve.zone_records import iter_axfr_messages  # noqa: F401
 from foghorn.servers.recursive_resolver import RecursiveResolver  # noqa: F401
 from foghorn.servers.transports.dot import DoTError, get_dot_pool
 from foghorn.servers.transports.tcp import (
@@ -37,13 +36,13 @@ from .edns_utils import (
     synthesize_ecs_from_client_ip,
 )
 from .query_validation import QueryValidationError, validate_parsed_question
+from .server_failover import _UPSTREAM_SKIP_LOCK  # noqa: F401
+from .server_failover import _UPSTREAM_SKIP_WARNED  # noqa: F401
+from .server_failover import _reset_upstream_skip_warning  # noqa: F401
+from .server_failover import _upstream_key_for_skip_warning  # noqa: F401
+from .server_failover import _warn_upstream_skip_once  # noqa: F401
 from .server_failover import (
-    _UPSTREAM_SKIP_LOCK,  # noqa: F401
-    _UPSTREAM_SKIP_WARNED,  # noqa: F401
-    _reset_upstream_skip_warning,  # noqa: F401
     _send_query_with_failover_impl,
-    _upstream_key_for_skip_warning,  # noqa: F401
-    _warn_upstream_skip_once,  # noqa: F401
 )
 from .server_opcode import _handle_non_query_opcode, _ResolveCoreResult
 from .server_resolve_cache import _try_cache_hit
@@ -172,7 +171,7 @@ def _is_rfc1918_ptr_query_name(qname: str) -> bool:
 
 
 @registered_lru_cache(maxsize=4096)
-def _is_forward_local_blocked_query(qname: str, qtype: int) -> bool:
+def _is_forward_local_blocked_query(qname: str, qtype: object) -> bool:
     """Brief: Determine whether forward_local gate should block this query.
 
     Inputs:
@@ -441,7 +440,7 @@ def _get_ordered_plugins(
     return pre, post
 
 
-def _bg_submit(key: object, fn) -> bool:
+def _bg_submit(key: object, fn: Callable[[], object]) -> bool:
     """Brief: Submit a bounded background task with best-effort coalescing.
 
     Inputs:
@@ -1288,7 +1287,7 @@ def _handle_resolve_exception(
     stats: object | None,
     t0: float | None,
     request_result_meta: dict,
-    time_mod,
+    time_mod: ModuleType,
 ) -> _ResolveCoreResult:
     """Brief: SERVFAIL recovery path for unhandled resolver exceptions.
 
@@ -1461,23 +1460,66 @@ def _resolve_core(
 
         Outputs:
           - _ResolveCoreResult with wire optionally TSIG-signed.
+
+        Notes:
+          - When TSIG verification succeeded (a signed reply is expected) but
+            the response ends up unsigned — because re-signing returned the wire
+            unchanged or raised — this logs a warning instead of failing silently.
+            Returning BADSIG in require mode is a deliberate follow-up; today the
+            unsigned response is still returned so optional-mode clients are not
+            broken by a signing hiccup.
         """
 
         if not gate_ran or not result.wire:
             return result
+
+        tsig_ctx = ctx.tsig_ctx if isinstance(ctx.tsig_ctx, dict) else {}
+        tsig_mode = (
+            str(getattr(ctx.handler, "tsig_mode", "optional") or "optional")
+            .strip()
+            .lower()
+        )
+        # sign_expected: verification succeeded and a signed reply is expected
+        # (not passthrough). When true, an unsigned result below is a loud
+        # failure rather than a silent skip.
+        sign_expected = bool(
+            tsig_ctx.get("ok")
+            and tsig_ctx.get("keyname")
+            and not tsig_ctx.get("passthrough")
+            and tsig_mode not in {"passthrough", "pass-through", "pass_through"}
+        )
+
         try:
             from foghorn.servers.tsig_utils import apply_client_tsig_to_response
 
             signed = apply_client_tsig_to_response(
                 result.wire,
-                tsig_ctx=ctx.tsig_ctx,
+                tsig_ctx=tsig_ctx,
                 key_configs=list(getattr(ctx.handler, "tsig_keys", []) or []),
-                mode=getattr(ctx.handler, "tsig_mode", "optional"),
+                mode=tsig_mode,
             )
             if signed == result.wire:
+                if sign_expected:
+                    # Loud: verification succeeded but the reply went out unsigned
+                    # (re-signing returned the wire unchanged). A client that
+                    # requires a TSIG-signed answer will reject it.
+                    logger.warning(
+                        "Client TSIG response not signed as expected (key=%s); "
+                        "returning unsigned response",
+                        tsig_ctx.get("keyname"),
+                    )
                 return result
             return result._replace(wire=signed)
-        except Exception:
+        except Exception as exc:
+            if sign_expected:
+                # Loud: re-signing raised; still return the unsigned response so
+                # optional-mode clients keep working, but surface the failure.
+                logger.warning(
+                    "Client TSIG signing failed (%s) for key=%s; "
+                    "returning unsigned response",
+                    type(exc).__name__,
+                    tsig_ctx.get("keyname"),
+                )
             return result
 
     try:
