@@ -5,17 +5,17 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from dnslib import QTYPE, DNSRecord
-from pydantic import BaseModel, Field, ConfigDict
-from foghorn.servers.dns_runtime_state import DNSRuntimeState
+from pydantic import BaseModel, ConfigDict, Field
 
-from foghorn.servers.server import resolve_query_bytes
-from foghorn.stats import StatsCollector, StatsSnapshot
 from foghorn.plugins.resolve.base import (
     BasePlugin,
     PluginContext,
     PluginDecision,
     plugin_aliases,
 )
+from foghorn.servers.dns_runtime_state import DNSRuntimeState
+from foghorn.servers.server import resolve_query_bytes
+from foghorn.stats import StatsCollector, StatsSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class DnsPrefetch(BasePlugin):
         self._thread: Optional[threading.Thread] = None
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[DnsPrefetchConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:

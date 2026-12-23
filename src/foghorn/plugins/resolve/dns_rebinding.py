@@ -61,7 +61,7 @@ class DnsRebinding(BasePlugin):
     """
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[DnsRebindingConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:

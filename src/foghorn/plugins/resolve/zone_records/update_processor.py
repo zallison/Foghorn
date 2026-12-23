@@ -30,11 +30,10 @@ import dns.rcode
 import dns.rdataclass
 import dns.rdatatype
 import dns.tsig
-import dns.tsigkeyring
 from dnslib import QTYPE, RR, DNSRecord
 
 from foghorn.plugins.resolve.zone_records.helpers import owner_in_zone
-from foghorn.servers.tsig_utils import normalize_tsig_algorithm
+from foghorn.servers.tsig_utils import build_tsig_keyring, normalize_tsig_algorithm
 from foghorn.utils import dns_names, rate_limit
 
 logger = logging.getLogger(__name__)
@@ -137,7 +136,7 @@ class UpdateContext:
         client_ip: str,
         listener: str | None,
         plugin: object,
-    ):
+    ) -> None:
         self.zone_apex = zone_apex
         self.client_ip = client_ip
         self.listener = listener
@@ -272,25 +271,29 @@ def process_update_message(
 
     have_auth_config = bool(key_configs)
 
-    # Build keyring mapping for dnspython.
-    keyring_text: dict[str, str] = {}
-    for cfg in key_configs:
-        if not isinstance(
-            cfg, dict
-        ):  # pragma: no cover - nocover: helper normalizes to dict configs
-            continue
-        name = cfg.get("name")
-        secret = cfg.get("secret")
-        if (
-            not name or not secret
-        ):  # pragma: no cover - nocover: invalid key entries filtered by helper
-            continue
-        keyring_text[str(name)] = str(secret)
-
-    try:
-        keyring = dns.tsigkeyring.from_text(keyring_text) if keyring_text else None
-    except Exception:
-        keyring = None
+    # Build keyring for dnspython via the shared builder so UPDATE inherits
+    # the same minimum-algorithm floor and skip warnings as the QUERY path.
+    keyring, _by = build_tsig_keyring(key_configs)
+    if keyring is None and key_configs:
+        # Loud: keys are configured but no usable keyring was built (build
+        # failure, or every key below the algorithm floor). Without this the
+        # resulting badkey/NOTAUTH responses are undiagnosable.
+        try:
+            configured_key_names = [
+                str(cfg.get("name", ""))
+                for cfg in key_configs
+                if isinstance(cfg, dict) and cfg.get("name")
+            ]
+        except (
+            Exception
+        ):  # pragma: no cover - nocover: defensive against malformed mapping objects
+            configured_key_names = []
+        logger.warning(
+            "DNS UPDATE TSIG keyring unavailable: zone=%s configured_keys=%s "
+            "(updates rejected as NOTAUTH)",
+            str(zone_apex),
+            configured_key_names,
+        )
 
     request_msg: dns.message.Message | None = None
     tsig_parse_error: str | None = None

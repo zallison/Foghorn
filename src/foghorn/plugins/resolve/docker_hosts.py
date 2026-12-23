@@ -38,14 +38,13 @@ try:  # docker SDK is optional at import time; plugin degrades gracefully.
     from docker.errors import DockerException
 
     import docker
-except (
-    Exception
-):  # pragma: nocover defensive: allow import in environments without docker SDK installed
+except Exception:
     docker = None  # type: ignore[assignment]
 
     class DockerException(Exception):  # type: ignore[no-redef]
         """Fallback DockerException used when docker SDK is unavailable."""
 
+    raise DockerException("Unable to import docker")
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +163,7 @@ class DockerHosts(DynamicHostsPlugin):
     _condition_rewarn_interval_seconds = 3600.0
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[DockerHostsConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -760,8 +759,12 @@ class DockerHosts(DynamicHostsPlugin):
 
         class _DockerTLSAdapter(HTTPAdapter):
             def init_poolmanager(
-                self, connections, maxsize, block=False, **pool_kwargs
-            ):
+                self,
+                connections: int,
+                maxsize: int,
+                block: bool = False,
+                **pool_kwargs: object,
+            ) -> None:
                 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                 if verify:
                     # verify=True always requires ca_cert (checked above).
@@ -1720,7 +1723,7 @@ class DockerHosts(DynamicHostsPlugin):
         base_pieces: list[str] = []
         hostports: list[str] = []
         if isinstance(ports, dict):
-            for _port_key, bindings in ports.items():
+            for bindings in ports.values():
                 if not bindings:
                     continue
                 if isinstance(bindings, list):
@@ -1739,7 +1742,7 @@ class DockerHosts(DynamicHostsPlugin):
             # preserve protocol when available.
             exposed = cfg.get("ExposedPorts") or {}
             if isinstance(exposed, dict):
-                for key in exposed.keys():
+                for key in exposed:
                     text = str(key or "").strip()
                     if not text:
                         continue
@@ -1810,44 +1813,43 @@ class DockerHosts(DynamicHostsPlugin):
                     lbl_obj = (
                         cfg_obj.get("Labels") if isinstance(cfg_obj, dict) else None
                     )
-                    if isinstance(lbl_obj, dict):
-                        if label_key in lbl_obj:
-                            val = lbl_obj[label_key]
-                            # Delegate to the normal flattener below.
-                            flat: list[str] = []
+                    if isinstance(lbl_obj, dict) and label_key in lbl_obj:
+                        val = lbl_obj[label_key]
+                        # Delegate to the normal flattener below.
+                        flat: list[str] = []
 
-                            def _flatten_label(obj: object) -> None:
-                                """Brief: Flatten label path values into flat strings.
+                        def _flatten_label(obj: object) -> None:
+                            """Brief: Flatten label path values into flat strings.
 
-                                Inputs:
-                                  - obj: Nested label value (list/dict/scalar).
+                            Inputs:
+                              - obj: Nested label value (list/dict/scalar).
 
-                                Outputs:
-                                  - None; appends to outer ``flat`` list.
-                                """
+                            Outputs:
+                              - None; appends to outer ``flat`` list.
+                            """
 
-                                if isinstance(obj, (list, tuple, set)):
-                                    for item in obj:
-                                        _flatten_label(item)
-                                elif isinstance(obj, dict):
-                                    for k in obj.keys():
-                                        text = str(k).strip()
-                                        if text:
-                                            flat.append(text)
-                                elif isinstance(obj, (str, int, float, bool)):
-                                    text = str(obj).strip()
+                            if isinstance(obj, (list, tuple, set)):
+                                for item in obj:
+                                    _flatten_label(item)
+                            elif isinstance(obj, dict):
+                                for k in obj:
+                                    text = str(k).strip()
                                     if text:
                                         flat.append(text)
+                            elif isinstance(obj, (str, int, float, bool)):
+                                text = str(obj).strip()
+                                if text:
+                                    flat.append(text)
 
-                            _flatten_label(val)
-                            seen_l: set[str] = set()
-                            out_l: list[str] = []
-                            for text in flat:
-                                if text in seen_l:
-                                    continue
-                                seen_l.add(text)
-                                out_l.append(text)
-                            return out_l
+                        _flatten_label(val)
+                        seen_l: set[str] = set()
+                        out_l: list[str] = []
+                        for text in flat:
+                            if text in seen_l:
+                                continue
+                            seen_l.add(text)
+                            out_l.append(text)
+                        return out_l
                     return []
 
                 parts = [p for p in s.split(".") if p]
@@ -1897,7 +1899,7 @@ class DockerHosts(DynamicHostsPlugin):
                         # When the terminal value is a dict, surface its keys as
                         # the result so callers see a comma-separated list of
                         # available subkeys.
-                        for k in obj.keys():
+                        for k in obj:
                             text = str(k).strip()
                             if text:
                                 flat.append(text)

@@ -12,7 +12,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from dnslib import DNSHeader, DNSQuestion, DNSRecord, OPCODE, QTYPE, RCODE
+from dnslib import OPCODE, QTYPE, RCODE, DNSHeader, DNSQuestion, DNSRecord
 
 import foghorn.plugins.resolve.zone_records as mod
 from foghorn.plugins.resolve.base import PluginContext
@@ -211,19 +211,15 @@ def test_resolve_notify_sender_upstream_from_candidates_handles_cache_and_empty_
         is None
     )
 
-    class _FlakySenderValue:
-        def __init__(self) -> None:
-            self.calls = 0
-
+    # The str() coercion guard was removed as dead-defensive code (audit
+    # #64); a non-str sender is simply normalized by str().
+    class _StringifiableSenderValue:
         def __str__(self) -> str:
-            self.calls += 1
-            if self.calls == 1:
-                raise RuntimeError("first stringify fails")
             return "192.0.2.8"
 
     assert (
         mod._resolve_notify_sender_upstream_from_candidates(
-            _FlakySenderValue(),
+            _StringifiableSenderValue(),
             [{"host": "x.example"}],
             cache_scope="scope-flaky",
         )

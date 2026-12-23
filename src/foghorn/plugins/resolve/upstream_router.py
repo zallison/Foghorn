@@ -97,7 +97,7 @@ class UpstreamRouter(BasePlugin):
     """Routes queries to different upstream DNS servers based on the queried domain, with failover."""
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[UpstreamRouterConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -109,7 +109,7 @@ class UpstreamRouter(BasePlugin):
 
         return UpstreamRouterConfig
 
-    def __init__(self, **config):
+    def __init__(self, **config: Any) -> None:
         """
         Initializes the UpstreamRouter.
 

@@ -8,8 +8,9 @@ import socket
 import tempfile
 import threading
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import Iterable, List, Optional, Set
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -63,14 +64,14 @@ class FileDownloaderConfig(BaseModel):
     """
 
     download_path: str = Field(default="./config/var/lists")
-    urls: List[object] = Field(default_factory=list)
-    url_files: List[str] = Field(default_factory=list)
-    interval_days: Optional[float] = Field(default=None, ge=0)
-    interval_seconds: Optional[int] = Field(default=None, ge=0)
-    add_comment: Optional[bool] = Field(default=False)
+    urls: list[object] = Field(default_factory=list)
+    url_files: list[str] = Field(default_factory=list)
+    interval_days: float | None = Field(default=None, ge=0)
+    interval_seconds: int | None = Field(default=None, ge=0)
+    add_comment: bool | None = Field(default=False)
     hash_filenames: bool = Field(default=False)
     allow_private_hosts: bool = Field(default=False)
-    allowlist_hosts: Optional[List[str]] = Field(default=None)
+    allowlist_hosts: list[str] | None = Field(default=None)
     head_check: str = Field(default="stale")
 
     model_config = ConfigDict(extra="allow")
@@ -81,14 +82,14 @@ class FileDownloader(BasePlugin):
     Periodically download domain-only blocklists to local files so Filter can load them.
 
     Inputs (config):
-      - urls (List[str]): HTTP(S) URLs to domain-per-line lists (comments with '#').
-      - url_files (List[str], optional): File paths containing one URL per line ('#' comments allowed).
+      - urls (list[str]): HTTP(S) URLs to domain-per-line lists (comments with '#').
+      - url_files (list[str], optional): File paths containing one URL per line ('#' comments allowed).
       - download_path (str): Directory to store downloaded files (default: './config/var/lists').
       - interval_days (float|int|None): If set, re-check and update no more often than
         this many days (legacy 'interval_seconds' is still accepted as a deprecated
         alias).
       - allow_private_hosts (bool): When True, allow loopback/link-local/RFC1918 targets.
-      - allowlist_hosts (List[str]|None): Optional hostnames or suffixes to allow.
+      - allowlist_hosts (list[str]|None): Optional hostnames or suffixes to allow.
       - head_check (str): When to issue upstream HEAD requests ('always', 'half_age',
         'stale', or 'never').
 
@@ -115,7 +116,7 @@ class FileDownloader(BasePlugin):
     setup_requires_dns = True
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[FileDownloaderConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -127,7 +128,7 @@ class FileDownloader(BasePlugin):
 
         return FileDownloaderConfig
 
-    def __init__(self, **config) -> None:
+    def __init__(self, **config: Any) -> None:
         """Brief: Initialize FileDownloader configuration and merge URL sources.
 
         Inputs:
@@ -148,7 +149,7 @@ class FileDownloader(BasePlugin):
         # Global defaults for per-URL options. add_comment may be None to
         # indicate "no header"; headers are only written when the effective
         # value is True.
-        self._default_add_comment: Optional[bool] = bool(
+        self._default_add_comment: bool | None = bool(
             self.config.get("add_comment", False)
         )
         self._default_hash_filenames: bool = bool(
@@ -158,7 +159,7 @@ class FileDownloader(BasePlugin):
             self.config.get("allow_private_hosts", False)
         )
         raw_allowlist = self.config.get("allowlist_hosts")
-        self._allowlist_hosts: List[str] = [
+        self._allowlist_hosts: list[str] = [
             str(host).strip().lower()
             for host in as_list(raw_allowlist, "allowlist_hosts")
             if str(host).strip()
@@ -167,12 +168,12 @@ class FileDownloader(BasePlugin):
 
         # Public, string-only URL list preserved for backwards compatibility and
         # tests. Per-URL options are tracked separately in _url_options.
-        self.urls: List[str] = []
+        self.urls: list[str] = []
         self._url_options: dict[str, dict[str, object]] = {}
 
         self._init_urls_with_options(as_list(self.config.get("urls"), "urls"))
 
-        self.url_files: List[str] = [
+        self.url_files: list[str] = [
             str(path) for path in as_list(self.config.get("url_files"), "url_files")
         ]
         # interval_days is the primary public setting; interval_seconds remains an
@@ -239,7 +240,7 @@ class FileDownloader(BasePlugin):
             if not urls_from_files:
                 return
 
-            merged: Set[str] = set(self.urls)
+            merged: set[str] = set(self.urls)
             before_count = len(merged)
             merged.update(urls_from_files)
             added_count = len(merged) - before_count
@@ -303,7 +304,8 @@ class FileDownloader(BasePlugin):
         except (
             TypeError,
             ValueError,
-        ):  # pragma: no cover - defensive: low-value edge case or environment-specific behaviour that is hard to test reliably
+        ):  # pragma: no cover - defensive
+            # low-value edge case or environment-specific behaviour that is hard to test reliably
             logger.warning(
                 "FileDownloader interval configuration %r is invalid; disabling periodic refresh",
                 self.interval_seconds,
@@ -397,9 +399,12 @@ class FileDownloader(BasePlugin):
         """
 
         now = time.time()
-        if not force and self.interval_seconds is not None:
-            if (now - self._last_run) < int(self.interval_seconds):
-                return
+        if (
+            not force
+            and self.interval_seconds is not None
+            and (now - self._last_run) < int(self.interval_seconds)
+        ):
+            return
         try:
             self._download_all(self.urls)
             self._last_run = now
@@ -781,7 +786,7 @@ class FileDownloader(BasePlugin):
         url_id: object = self._url_options.get(url, {}).get("id")
         return str(url_id) if url_id else url
 
-    def _get_effective_url_options(self, url: str) -> tuple[bool, Optional[bool]]:
+    def _get_effective_url_options(self, url: str) -> tuple[bool, bool | None]:
         """Brief: Resolve per-URL options for hash_filenames and add_comment.
 
         Inputs:
@@ -800,7 +805,7 @@ class FileDownloader(BasePlugin):
 
         use_hashed = bool(opts.get("hash_filenames", self._default_hash_filenames))
         raw_add_comment: object = opts.get("add_comment", self._default_add_comment)
-        add_comment: Optional[bool] = (
+        add_comment: bool | None = (
             raw_add_comment if isinstance(raw_add_comment, bool) else None
         )
         return use_hashed, add_comment
@@ -982,20 +987,20 @@ class FileDownloader(BasePlugin):
         ext_safe = self._sanitize_filename_ext(ext)
         return f"{base_safe}{ext_safe}"
 
-    def _read_url_files(self, paths: List[str]) -> Set[str]:
+    def _read_url_files(self, paths: list[str]) -> set[str]:
         """
         Brief: Read one-URL-per-line files and return a set of URLs.
 
         Inputs:
-          - paths (List[str]): File paths to parse.
+          - paths (list[str]): File paths to parse.
         Outputs:
-          - (Set[str]): Unique URLs collected from all files.
+          - (set[str]): Unique URLs collected from all files.
 
         Parsing rules:
           - Lines starting with '#' are comments and ignored.
           - Blank or whitespace-only lines are ignored.
         """
-        urls: Set[str] = set()
+        urls: set[str] = set()
         for path in paths:
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as fh:

@@ -21,6 +21,7 @@ from typing import Any, ClassVar
 
 import requests
 from dnslib import AAAA, PTR, QTYPE, RR, TXT, A, DNSHeader, DNSRecord
+from pydantic import BaseModel, ConfigDict, field_validator
 from requests.adapters import HTTPAdapter
 
 from foghorn.plugins.resolve.base import BasePlugin, PluginContext, PluginDecision
@@ -39,6 +40,64 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _INSECURE_TLS_NOTICES: set[str] = set()
 _INSECURE_TLS_LOCK = threading.Lock()
 _INSECURE_WARNING_FILTER_INSTALLED = False
+
+
+class HostsFileEntry(BaseModel):
+    """Brief: One parsed line of an operator hosts file.
+
+    Inputs (fields):
+      - ip: Address token from the line, validated as a real IPv4/IPv6 address.
+      - hostnames: One or more hostname tokens following the IP.
+      - source: File path the line was read from.
+      - line_no: 1-based line number within the source file.
+
+    Notes:
+      - Built by parse_hosts_file_line(); an invalid ip raises
+        pydantic.ValidationError so callers can skip the line.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    ip: str
+    hostnames: list[str]
+    source: str
+    line_no: int
+
+    @field_validator("ip")
+    @classmethod
+    def _ip_must_be_address(cls, value: str) -> str:
+        ipaddress.ip_address(value)
+        return value
+
+
+def parse_hosts_file_line(
+    raw_line: str, *, source: str, line_no: int
+) -> HostsFileEntry | None:
+    """Brief: Parse one hosts-file line into a validated entry.
+
+    Inputs:
+      - raw_line: Raw line text (may include a trailing newline and comments).
+      - source: File path the line came from.
+      - line_no: 1-based line number within the source file.
+
+    Outputs:
+      - HostsFileEntry for a valid line, or None for a blank/comment-only line.
+
+    Raises:
+      - ValueError: Malformed line (fewer than two whitespace-separated tokens).
+      - pydantic.ValidationError: The IP token is not a valid address.
+    """
+    line = raw_line.split("#", 1)[0].strip()
+    if not line:
+        return None
+    parts = line.split()
+    if len(parts) < 2:
+        raise ValueError(
+            f"malformed hosts line in {source}:{line_no}: {raw_line.rstrip()}"
+        )
+    return HostsFileEntry(
+        ip=parts[0], hostnames=parts[1:], source=source, line_no=line_no
+    )
 
 
 def sanitize_txt_chunk(text: str, max_bytes: int = 253) -> str:

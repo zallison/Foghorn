@@ -1,10 +1,10 @@
-import time
 import threading
+import time
 from typing import Any, Dict
 
 
 class RateLimiter:
-    def __init__(self):
+    def __init__(self) -> None:
         # State for token bucket (AXFR transfers)
         # key -> (last_seen, tokens)
         self._token_buckets: Dict[str, tuple[float, float]] = {}
@@ -114,7 +114,7 @@ class RateLimiter:
         with self._lock:
             return list(self._token_buckets.keys())
 
-    def clear(self):
+    def clear(self) -> None:
         with self._lock:
             self._token_buckets.clear()
             self._token_buckets_last_sweep = 0.0

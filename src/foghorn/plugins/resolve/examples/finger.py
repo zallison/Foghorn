@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
 from dnslib import QTYPE, RR, TXT, DNSHeader, DNSRecord
-from pydantic import BaseModel, Field, validator, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, validator
 
 from foghorn.plugins.resolve.base import (
     BasePlugin,
@@ -276,7 +276,7 @@ class Finger(BasePlugin):
     target_qtypes = ("TXT",)
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[FingerConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:

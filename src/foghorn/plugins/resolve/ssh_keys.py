@@ -23,7 +23,7 @@ import time
 from typing import Any, ClassVar, Iterable, List, Optional, Sequence, Tuple
 
 from dnslib import QTYPE, RR, DNSHeader, DNSRecord
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from foghorn.plugins.resolve.base import (
     BasePlugin,
@@ -124,7 +124,7 @@ class SshKeys(BasePlugin):
     setup_requires_dns = True
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[SshKeysConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:

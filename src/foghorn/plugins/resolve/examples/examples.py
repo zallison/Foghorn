@@ -4,7 +4,7 @@ import logging
 from typing import List, Optional, Union
 
 from dnslib import AAAA, QTYPE, A, DNSRecord
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from foghorn.plugins.resolve.base import (
     BasePlugin,
@@ -79,7 +79,7 @@ class Examples(BasePlugin):
     """
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[ExamplesConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:

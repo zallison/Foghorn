@@ -5,7 +5,10 @@ import logging
 from typing import Dict, List, Optional
 
 from dnslib import QTYPE, RCODE, DNSRecord
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from foghorn.utils import ip_networks
+from foghorn.utils.register_caches import registered_lru_cache
 
 from .base import (
     AdminPageSpec,
@@ -14,8 +17,6 @@ from .base import (
     PluginDecision,
     plugin_aliases,
 )
-from foghorn.utils import ip_networks
-from foghorn.utils.register_caches import registered_lru_cache
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ class AccessControl(BasePlugin):
     """
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[AccessControlConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -93,7 +94,7 @@ class AccessControl(BasePlugin):
 
         return AccessControlConfig
 
-    def setup(self, **config):
+    def setup(self, **config: object) -> None:
         """Brief: Initialize AccessControl network rules and deny-response policy.
 
         Inputs:

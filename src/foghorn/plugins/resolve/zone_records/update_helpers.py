@@ -14,11 +14,55 @@ import logging
 import os
 import time
 from typing import Callable, Dict, List, Optional, Tuple
+
 from foghorn.utils import dns_names
 from foghorn.utils.register_caches import registered_lru_cache, registered_ttl_cache
 
 logger = logging.getLogger(__name__)
 TsigKeySourceLoader = Callable[[dict], List[dict]]
+
+
+class TsigKeySourcePathError(ValueError):
+    """Brief: A TSIG key source path failed server.data_root containment.
+
+    Notes:
+      - Subclasses ValueError so generic handlers still see it, but
+        resolve_tsig_key_configs re-raises it instead of warn+skip so an
+        escaping config path fails closed instead of loading no keys.
+    """
+
+
+class TsigKeyFileError(ValueError):
+    """Brief: An explicitly configured TSIG key file cannot be read or parsed.
+
+    Notes:
+      - Subclasses ValueError so generic handlers still see it, but
+        resolve_tsig_key_configs re-raises it instead of warn+skip so a broken
+        explicit key file fails closed (startup abort / request error) rather
+        than silently loading zero keys.
+    """
+
+
+def _resolve_tsig_source_path(raw: str) -> str:
+    """Brief: Resolve a tsig.key_sources path under server.data_root.
+
+    Inputs:
+      - raw: Configured path string from key_sources[].path.
+
+    Outputs:
+      - str: Absolute resolved path (relative paths join data_root when set).
+
+    Raises:
+      - TsigKeySourcePathError when the path escapes server.data_root.
+    """
+    try:
+        from foghorn.utils.safe_paths import enforce_data_root_path
+    except ImportError:  # pragma: no cover
+        return raw
+    try:
+        return enforce_data_root_path(raw, kind="tsig key source path")
+    except ValueError as exc:
+        raise TsigKeySourcePathError(str(exc)) from exc
 
 
 def _get_file_signature(path: str) -> Tuple[int, int]:
@@ -148,7 +192,9 @@ def load_names_list_from_file(path: str) -> List[str]:
 
 
 def combine_lists(
-    inline: Optional[List[str]], files: Optional[List[str]], loader_func
+    inline: Optional[List[str]],
+    files: Optional[List[str]],
+    loader_func: Callable[[str], List[str]],
 ) -> List[str]:
     """Brief: Combine inline list with entries from files.
 
@@ -176,7 +222,7 @@ def get_cached_combined_list(
     cache_key: str,
     inline: Optional[List[str]],
     files: Optional[List[str]],
-    loader_func,
+    loader_func: Callable[[str], List[str]],
 ) -> List[str]:
     """Brief: Resolve inline/file lists using plugin cache with mtime invalidation.
 
@@ -234,13 +280,18 @@ def load_tsig_keys_from_file(path: str) -> List[dict]:
 
     Outputs:
       - List of TSIG key configuration dicts.
+
+    Raises:
+      - TsigKeyFileError when the explicitly configured file cannot be read,
+        parsed, or has an invalid top-level structure (fail closed; never
+        silently load zero keys from broken explicit key material).
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
             raw_text = f.read()
     except Exception as exc:
-        logger.warning("Failed to load TSIG keys from %s: %s", path, exc)
-        return []
+        logger.error("Failed to load TSIG keys from %s: %s", path, exc)
+        raise TsigKeyFileError(f"Failed to read TSIG key file {path}: {exc}") from exc
 
     try:
         import yaml
@@ -251,10 +302,11 @@ def load_tsig_keys_from_file(path: str) -> List[dict]:
     try:
         parsed = yaml.safe_load(raw_text)
     except Exception as exc:
-        logger.warning("Failed to parse TSIG key file %s: %s", path, exc)
-        return []
+        logger.error("Failed to parse TSIG key file %s: %s", path, exc)
+        raise TsigKeyFileError(f"Failed to parse TSIG key file {path}: {exc}") from exc
 
     if parsed is None:
+        logger.warning("TSIG key file %s is empty; no keys loaded", path)
         return []
 
     if isinstance(parsed, dict):
@@ -262,11 +314,13 @@ def load_tsig_keys_from_file(path: str) -> List[dict]:
     elif isinstance(parsed, list):
         keys_obj = parsed
     else:
-        logger.warning(
+        logger.error(
             "Invalid TSIG key file structure in %s: expected list or mapping",
             path,
         )
-        return []
+        raise TsigKeyFileError(
+            f"Invalid TSIG key file structure in {path}: expected list or mapping"
+        )
 
     keys: List[dict] = []
     for idx, item in enumerate(keys_obj or []):
@@ -292,12 +346,17 @@ def load_tsig_keys_from_source_file(source: dict) -> List[dict]:
 
     Outputs:
       - List of TSIG key dicts.
+
+    Raises:
+      - TsigKeySourcePathError when the configured path escapes
+        server.data_root (fail closed; never open an escaping path).
     """
     path = source.get("path") if isinstance(source, dict) else None
     if not path:
         logger.warning("TSIG key source type=file missing required 'path'")
         return []
-    return load_tsig_keys_from_file(str(path))
+    resolved = _resolve_tsig_source_path(str(path))
+    return load_tsig_keys_from_file(resolved)
 
 
 def load_tsig_keys_from_secrets_source(source: dict) -> List[dict]:
@@ -361,6 +420,10 @@ def resolve_tsig_key_configs(
 
     Notes:
       - Resolution order is inline keys first, then key_sources.
+      - A file source whose path escapes server.data_root raises
+        TsigKeySourcePathError, and an explicitly configured key file that
+        cannot be read/parsed raises TsigKeyFileError (both fail closed);
+        other loader failures warn and skip.
       - This function provides a single extensibility seam for future UPDATE
         key/config loading backends.
     """
@@ -395,6 +458,10 @@ def resolve_tsig_key_configs(
             continue
         try:
             loaded = loader(source)
+        except (TsigKeySourcePathError, TsigKeyFileError):
+            # Fail closed: a config-supplied path escaped server.data_root, or
+            # an explicitly configured key file cannot be read/parsed.
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning(
                 "TSIG key source loader failed for type=%s: %s",

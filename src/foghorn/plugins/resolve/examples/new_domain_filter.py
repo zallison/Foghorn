@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from foghorn.utils.current_cache import get_current_namespaced_cache, module_namespace
 
@@ -71,7 +71,7 @@ class NewDomainFilterExample(BasePlugin):
     """
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[NewDomainFilterExampleConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -83,7 +83,7 @@ class NewDomainFilterExample(BasePlugin):
 
         return NewDomainFilterExampleConfig
 
-    def setup(self):
+    def setup(self) -> None:
         """
         Initializes the NewDomainFilterExample.
 

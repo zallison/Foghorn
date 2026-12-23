@@ -12,7 +12,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from cachetools import TTLCache
 from dnslib import OPCODE, QTYPE, RCODE, RR, DNSHeader, DNSRecord
@@ -40,6 +40,9 @@ from . import (
     update_helpers,
     watchdog,
 )
+
+if TYPE_CHECKING:
+    from .journal import JournalWriter
 
 logger = logging.getLogger(__name__)
 _NOTIFY_LOGGER = logging.getLogger("foghorn.server")
@@ -1166,10 +1169,7 @@ def _resolve_notify_sender_upstream_from_candidates(
     """
     if not sender_ip:
         return None
-    try:
-        sender = str(sender_ip).strip()
-    except Exception:
-        sender = str(sender_ip)
+    sender = str(sender_ip).strip()
     if not sender:
         return None
 
@@ -1379,7 +1379,7 @@ def _schedule_notify_axfr_refresh(zone_name: str, upstream: dict) -> None:
 
     if not callable(submit_bg):
 
-        def submit_bg(_key: object, fn) -> bool:
+        def submit_bg(_key: object, fn: Callable[[], object]) -> bool:
             t = threading.Thread(target=fn, daemon=True)
             t.start()
             return True
@@ -1403,7 +1403,7 @@ def _schedule_notify_axfr_refresh(zone_name: str, upstream: dict) -> None:
         zone_key = f"{id(plugin)}:{zone_norm}"
         zone_min_reload = _get_zone_notify_min_refresh_seconds(plugin, zone_norm)
 
-        def _worker(p=plugin) -> None:
+        def _worker(p: Any = plugin) -> None:
             """Brief: Background worker that re-runs AXFR-backed loads.
 
             Inputs:
@@ -1784,7 +1784,7 @@ class ZoneRecords(BasePlugin):
         return resolver.handle_opcode(self, opcode, qname, qtype, req, ctx)
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[ZoneRecordsConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -2571,7 +2571,7 @@ class ZoneRecords(BasePlugin):
 
         return zone_commit.resolve_zone_apex_for_owner(self, owner_norm)
 
-    def _admin_optional_journal_writer(self, zone_apex: str):
+    def _admin_optional_journal_writer(self, zone_apex: str) -> JournalWriter | None:
         """Brief: Open JournalWriter for admin commits when persistence is enabled.
 
         Inputs:
@@ -2722,10 +2722,11 @@ class ZoneRecords(BasePlugin):
                             pass
                         journal_writer = None
                 except Exception:
-                    try:
-                        journal_writer.close()
-                    except Exception:
-                        pass
+                    if journal_writer is not None:
+                        try:
+                            journal_writer.close()
+                        except Exception:
+                            pass
                     journal_writer = None
 
             result = zone_commit.commit_record_actions(
@@ -2894,10 +2895,11 @@ class ZoneRecords(BasePlugin):
                             pass
                         journal_writer = None
                 except Exception:
-                    try:
-                        journal_writer.close()
-                    except Exception:
-                        pass
+                    if journal_writer is not None:
+                        try:
+                            journal_writer.close()
+                        except Exception:
+                            pass
                     journal_writer = None
 
             result = zone_commit.commit_record_actions(

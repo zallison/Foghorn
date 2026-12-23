@@ -402,7 +402,7 @@ class _RecursiveAnswer:
         subset of dnspython's Answer API used by this module.
     """
 
-    def __init__(self, rrset, response):
+    def __init__(self, rrset: Any, response: Any) -> None:
         self.rrset = rrset
         self.response = response
 
@@ -421,7 +421,12 @@ class _RecursiveValidationResolver:
     def __init__(self, payload_size: int = 1232) -> None:
         self._payload_size = int(payload_size or 1232)
 
-    def resolve(self, name, rdtype, raise_on_no_answer: bool = True):
+    def resolve(
+        self,
+        name: str | dns.name.Name,
+        rdtype: str | int,
+        raise_on_no_answer: bool = True,
+    ) -> _RecursiveAnswer:
         """Resolve a single qname/rdtype using RecursiveResolver."""
 
         # Local imports to avoid introducing hard module-level dependencies or
@@ -470,7 +475,9 @@ class _RecursiveValidationResolver:
         return _RecursiveAnswer(rrset, resp)
 
 
-def _resolver(payload_size: int = 1232):
+def _resolver(
+    payload_size: int = 1232,
+) -> dns.resolver.Resolver | _RecursiveValidationResolver:
     """Return a resolver object configured for DNSSEC validation.
 
     The resolver always enables EDNS(0) with the DO bit set when using the
@@ -513,7 +520,9 @@ def _resolver(payload_size: int = 1232):
     return r
 
 
-def _fetch(r: dns.resolver.Resolver, name: dns.name.Name, rdtype: str):
+def _fetch(
+    r: dns.resolver.Resolver, name: dns.name.Name, rdtype: str
+) -> dns.resolver.Answer:
     return r.resolve(name, rdtype, raise_on_no_answer=True)
 
 

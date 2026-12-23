@@ -124,12 +124,13 @@ class StatsStoreContract:
         assert hasattr(self.store, "aggregate_query_log_counts")
 
     def test_select_query_log_return_type(self):
-        """Ensure select_query_log returns a QueryLogSelectResult-shaped dict.
+        """Ensure select_query_log returns a QueryLogSelectResult.
 
         Notes:
-          - TypedDict classes do not support isinstance() checks at runtime,
-            so the shape is verified against the keys declared on
-            QueryLogSelectResult instead.
+          - The result models support isinstance checks, but dict-shaped
+            legacy stores may still return plain mappings, so both are
+            accepted and the shape is additionally verified against the
+            keys declared on QueryLogSelectResult.
         """
         result = self.store.select_query_log(
             qname="example.com",
@@ -137,28 +138,29 @@ class StatsStoreContract:
             page_size=100,
         )
         assert isinstance(
-            result, dict
+            result, (dict, QueryLogSelectResult)
         ), f"select_query_log must return a mapping, got {type(result)}"
         expected_keys = set(QueryLogSelectResult.__annotations__)
-        missing = expected_keys - set(result)
+        missing = expected_keys - set(result.keys())
         assert not missing, f"select_query_log result missing keys: {sorted(missing)}"
 
     def test_aggregate_query_log_counts_return_type(self):
-        """Ensure aggregate_query_log_counts returns a QueryLogAggregateResult-shaped dict.
+        """Ensure aggregate_query_log_counts returns a QueryLogAggregateResult.
 
         Notes:
-          - TypedDict classes do not support isinstance() checks at runtime,
-            so the shape is verified against the keys declared on
-            QueryLogAggregateResult instead.
+          - The result models support isinstance checks, but dict-shaped
+            legacy stores may still return plain mappings, so both are
+            accepted and the shape is additionally verified against the
+            keys declared on QueryLogAggregateResult.
         """
         result = self.store.aggregate_query_log_counts(
             start_ts=0.0, end_ts=3600.0, interval_seconds=60, group_by="rcode"
         )
         assert isinstance(
-            result, dict
+            result, (dict, QueryLogAggregateResult)
         ), f"aggregate_query_log_counts must return a mapping, got {type(result)}"
         expected_keys = set(QueryLogAggregateResult.__annotations__)
-        missing = expected_keys - set(result)
+        missing = expected_keys - set(result.keys())
         assert (
             not missing
         ), f"aggregate_query_log_counts result missing keys: {sorted(missing)}"

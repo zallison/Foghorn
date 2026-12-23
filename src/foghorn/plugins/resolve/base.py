@@ -9,6 +9,7 @@ import sys
 from dataclasses import dataclass
 from typing import (
     Any,
+    Callable,
     ClassVar,
     Dict,
     List,
@@ -38,6 +39,7 @@ from dnslib import (  # noqa: F401 - imports are for implementations of this cla
     DNSHeader,
     DNSRecord,
 )
+from pydantic import BaseModel
 
 from foghorn.config.logging_config import BracketLevelFormatter, SyslogFormatter
 from foghorn.plugins.cache.base import CachePlugin
@@ -347,6 +349,25 @@ class BasePlugin:
         """
         return tuple(getattr(cls, "aliases", ()))
 
+    @classmethod
+    def get_config_model(cls) -> type[BaseModel] | None:
+        """Brief: Return the Pydantic model used to validate plugin configuration.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - type[BaseModel] | None: The model class, or None when the plugin
+            accepts its configuration without model validation and the raw
+            mapping is passed through unchanged.
+
+        Notes:
+          - Subclasses that validate configuration with a Pydantic model override
+            this and return the model class; config_parser calls it and validates
+            the plugin's config mapping against the returned model.
+        """
+        return None
+
     def __init__(self, name: Optional[str] = None, **config: object) -> None:
         """Initialize the BasePlugin with configuration, priorities, and targets.
 
@@ -403,7 +424,7 @@ class BasePlugin:
                 default_name = self.__class__.__name__
             self.name = default_name
 
-        self.config = config
+        self.config: Dict[str, Any] = config
         logger.debug("loading %s", self)
 
         # Per-plugin logger (optional): default to module logger and apply
@@ -1723,7 +1744,7 @@ class BasePlugin:
 _PluginClsT = TypeVar("_PluginClsT", bound=BasePlugin)
 
 
-def plugin_aliases(*aliases: str):
+def plugin_aliases(*aliases: str) -> Callable[[type[_PluginClsT]], type[_PluginClsT]]:
     """Brief: Decorator to set aliases on a plugin class for registry discovery.
 
     Inputs:

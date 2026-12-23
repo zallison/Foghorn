@@ -10,6 +10,7 @@ Outputs:
 from __future__ import annotations
 
 import builtins
+import logging
 import threading
 from types import SimpleNamespace
 
@@ -335,6 +336,55 @@ def test_process_update_message_returns_notauth_when_no_auth_configured() -> Non
     )
     resp = dns.message.from_wire(wire, ignore_trailing=True)
     assert resp.rcode() == dns.rcode.NOTAUTH
+
+
+def test_process_update_message_warns_when_keyring_unavailable(caplog) -> None:
+    """Brief: UPDATE logs zone apex + key names when no keyring builds (#53).
+
+    Inputs:
+      - zone_config with an hmac-md5 key (below the algorithm floor), so
+        build_tsig_keyring yields no usable keyring.
+      - caplog: Pytest log-capture fixture.
+
+    Outputs:
+      - None; asserts a warning naming the zone apex and the configured key
+        names (never secret values) is emitted and the update is rejected
+        NOTAUTH, so the badkey/NOTAUTH outcome is diagnosable.
+    """
+
+    req = dns.update.Update("example.com.").to_wire()
+    plugin = SimpleNamespace(records={})
+    with caplog.at_level(logging.WARNING, logger=up.logger.name):
+        wire = up.process_update_message(
+            req,
+            zone_apex="example.com",
+            zone_config={
+                "tsig": {
+                    "keys": [
+                        {
+                            "name": "weak-key.example.com.",
+                            "algorithm": "hmac-md5",
+                            "secret": "dGVzdHNlY3JldA==",
+                        }
+                    ]
+                }
+            },
+            plugin=plugin,
+            client_ip="192.0.2.1",
+            listener="udp",
+        )
+    resp = dns.message.from_wire(wire, ignore_trailing=True)
+    assert resp.rcode() == dns.rcode.NOTAUTH
+
+    warning_texts = [rec.getMessage() for rec in caplog.records]
+    assert any(
+        "keyring unavailable" in m
+        and "example.com" in m
+        and "weak-key.example.com" in m
+        for m in warning_texts
+    )
+    # The secret value is never logged.
+    assert not any("dGVzdHNlY3JldA==" in m for m in warning_texts)
 
 
 def test_process_update_message_returns_noerror_for_valid_tsig_update() -> None:

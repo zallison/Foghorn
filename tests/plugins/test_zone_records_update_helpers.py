@@ -10,8 +10,9 @@ Outputs:
 from __future__ import annotations
 
 import base64
-import hmac
 import hashlib
+import hmac
+import logging
 import os
 import threading
 import time
@@ -19,8 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from foghorn.plugins.resolve.zone_records import update_helpers as uh
 from foghorn.plugins.resolve.zone_records import UpdateZoneApexConfig
+from foghorn.plugins.resolve.zone_records import update_helpers as uh
 from foghorn.utils import ip_networks
 
 
@@ -223,6 +224,114 @@ def test_collect_update_file_paths_includes_tsig_file_sources(
     assert str(source_file) in paths
 
 
+def test_load_tsig_keys_from_source_file_enforces_data_root(tmp_path) -> None:
+    """Brief: key_sources paths are contained by server.data_root.
+
+    Inputs:
+      - data_root set to tmp_path/root; one source inside the root, one
+        escaping it, and one relative path resolved under the root.
+
+    Outputs:
+      - Inside/relative paths load keys; the escaping path raises
+        TsigKeySourcePathError, also through the resolve seam.
+    """
+    from foghorn.utils import safe_paths
+
+    root = tmp_path / "root"
+    root.mkdir()
+    inside = root / "keys.yaml"
+    inside.write_text(
+        "keys:\n  - name: in.example.\n    algorithm: hmac-sha256\n"
+        "    secret: Zm9v\n",
+        encoding="utf-8",
+    )
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(
+        "keys:\n  - name: out.example.\n    algorithm: hmac-sha256\n"
+        "    secret: Zm9v\n",
+        encoding="utf-8",
+    )
+
+    safe_paths.set_data_root(str(root))
+    try:
+        keys = uh.load_tsig_keys_from_source_file({"type": "file", "path": str(inside)})
+        assert [k["name"] for k in keys] == ["in.example."]
+
+        # Relative paths resolve under data_root when set.
+        rel_keys = uh.load_tsig_keys_from_source_file(
+            {"type": "file", "path": "keys.yaml"}
+        )
+        assert [k["name"] for k in rel_keys] == ["in.example."]
+
+        with pytest.raises(uh.TsigKeySourcePathError, match="data_root"):
+            uh.load_tsig_keys_from_source_file({"type": "file", "path": str(outside)})
+
+        # The resolve seam fails closed too (not warn+skip).
+        with pytest.raises(uh.TsigKeySourcePathError):
+            uh.resolve_tsig_key_configs(
+                {"tsig": {"key_sources": [{"type": "file", "path": str(outside)}]}}
+            )
+    finally:
+        safe_paths.set_data_root(None)
+
+
+def test_load_tsig_keys_from_source_file_rejects_dotdot_escape(tmp_path) -> None:
+    """Brief: A relative '..' path cannot escape server.data_root.
+
+    Inputs:
+      - data_root set to tmp_path/root; a relative source path '../outside.yaml'.
+
+    Outputs:
+      - TsigKeySourcePathError (resolved path lands outside the root).
+    """
+    from foghorn.utils import safe_paths
+
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(
+        "keys:\n  - name: out.example.\n    algorithm: hmac-sha256\n"
+        "    secret: Zm9v\n",
+        encoding="utf-8",
+    )
+
+    safe_paths.set_data_root(str(root))
+    try:
+        with pytest.raises(uh.TsigKeySourcePathError, match="data_root"):
+            uh.load_tsig_keys_from_source_file(
+                {"type": "file", "path": "../outside.yaml"}
+            )
+    finally:
+        safe_paths.set_data_root(None)
+
+
+def test_load_tsig_keys_from_source_file_without_data_root_is_unchanged(
+    tmp_path,
+) -> None:
+    """Brief: Legacy mode (no data_root) keeps absolute source paths working.
+
+    Inputs:
+      - data_root unset; absolute source path under tmp_path.
+
+    Outputs:
+      - Keys load from the absolute path.
+    """
+    from foghorn.utils import safe_paths
+
+    source_file = tmp_path / "tsig-source.yaml"
+    source_file.write_text(
+        "keys:\n  - name: abs.example.\n    algorithm: hmac-sha256\n"
+        "    secret: Zm9v\n",
+        encoding="utf-8",
+    )
+
+    safe_paths.set_data_root(None)
+    keys = uh.load_tsig_keys_from_source_file(
+        {"type": "file", "path": str(source_file)}
+    )
+    assert [k["name"] for k in keys] == ["abs.example."]
+
+
 def test_load_tsig_keys_from_file_supports_list_and_mapping(tmp_path) -> None:
     list_file = tmp_path / "keys-list.yaml"
     list_file.write_text(
@@ -247,6 +356,99 @@ def test_load_tsig_keys_from_file_supports_list_and_mapping(tmp_path) -> None:
     assert map_keys == [
         {"name": "map.example.", "algorithm": "hmac-sha256", "secret": "Zm9v"}
     ]
+
+
+def test_load_tsig_keys_from_file_raises_on_missing_file(tmp_path) -> None:
+    """Brief: A missing explicit key file fails closed (#13).
+
+    Inputs:
+      - tmp_path with no key file created.
+
+    Outputs:
+      - TsigKeyFileError when the configured path cannot be read; never a
+        silent zero-key load.
+    """
+
+    missing = tmp_path / "does-not-exist.yaml"
+    with pytest.raises(uh.TsigKeyFileError, match="Failed to read"):
+        uh.load_tsig_keys_from_file(str(missing))
+
+
+def test_load_tsig_keys_from_file_raises_on_invalid_yaml(tmp_path) -> None:
+    """Brief: Malformed YAML in an explicit key file fails closed (#13).
+
+    Inputs:
+      - A key file with unclosed flow syntax that yaml.safe_load rejects.
+
+    Outputs:
+      - TsigKeyFileError naming the parse failure.
+    """
+
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("[broken\n", encoding="utf-8")
+    with pytest.raises(uh.TsigKeyFileError, match="Failed to parse"):
+        uh.load_tsig_keys_from_file(str(bad))
+
+
+def test_load_tsig_keys_from_file_raises_on_invalid_structure(tmp_path) -> None:
+    """Brief: A non-list/non-mapping top level fails closed (#13).
+
+    Inputs:
+      - A key file whose top-level YAML value is a scalar (int).
+
+    Outputs:
+      - TsigKeyFileError reporting the invalid top-level structure.
+    """
+
+    scalar = tmp_path / "scalar.yaml"
+    scalar.write_text("42\n", encoding="utf-8")
+    with pytest.raises(uh.TsigKeyFileError, match="Invalid TSIG key file structure"):
+        uh.load_tsig_keys_from_file(str(scalar))
+
+
+def test_load_tsig_keys_from_file_empty_warns_and_returns_empty(
+    tmp_path, caplog
+) -> None:
+    """Brief: An empty key file warns and loads zero keys (not a hard error).
+
+    Inputs:
+      - An empty key file (yaml.safe_load -> None).
+      - caplog: Pytest log-capture fixture.
+
+    Outputs:
+      - [] plus a warning; an empty explicit file is distinguishable from a
+        broken one (warn, do not raise).
+    """
+
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger=uh.logger.name):
+        keys = uh.load_tsig_keys_from_file(str(empty))
+    assert keys == []
+    assert any("empty" in rec.getMessage() for rec in caplog.records)
+
+
+def test_resolve_tsig_key_configs_reraises_key_file_error(tmp_path) -> None:
+    """Brief: The resolve seam re-raises an explicitly configured broken file.
+
+    Inputs:
+      - data_root unset; a file source pointing at invalid YAML.
+
+    Outputs:
+      - TsigKeyFileError propagates out of resolve_tsig_key_configs (fail
+        closed), rather than warning and loading zero keys.
+    """
+
+    from foghorn.utils import safe_paths
+
+    bad = tmp_path / "bad-source.yaml"
+    bad.write_text("[broken\n", encoding="utf-8")
+
+    safe_paths.set_data_root(None)
+    with pytest.raises(uh.TsigKeyFileError):
+        uh.resolve_tsig_key_configs(
+            {"tsig": {"key_sources": [{"type": "file", "path": str(bad)}]}}
+        )
 
 
 def test_resolve_tsig_key_configs_combines_inline_and_custom_source(

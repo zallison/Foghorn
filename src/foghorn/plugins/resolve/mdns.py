@@ -8,12 +8,10 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Set, Tuple, Final
-from pydantic import BaseModel, Field, validator, ConfigDict
-from foghorn.utils.register_caches import registered_lru_cache
+from typing import TYPE_CHECKING, Any, Dict, Final, List, Optional, Set, Tuple
 
 from dnslib import QTYPE, RR, SRV
-
+from pydantic import BaseModel, ConfigDict, Field, validator
 
 from foghorn.plugins.resolve.base import (
     AdminPageSpec,
@@ -31,8 +29,11 @@ from foghorn.plugins.resolve.hosts_common import (
     rr_ptr,
     rr_txt,
 )
-
 from foghorn.utils import dns_names
+from foghorn.utils.register_caches import registered_lru_cache
+
+if TYPE_CHECKING:
+    from zeroconf import ServiceInfo, ServiceStateChange, Zeroconf
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +188,7 @@ class MdnsBridgeConfig(BaseModel):
     service_types: List[str] = Field(default_factory=list)
 
     @validator("domain", pre=True)
-    def _normalize_domain(cls, v):  # type: ignore[no-untyped-def]  # pragma: nocover config normalization
+    def _normalize_domain(cls, v: Any) -> str:  # pragma: nocover config normalization
         """Brief: Normalize the configured mDNS domain suffix.
 
         Inputs:
@@ -209,7 +210,9 @@ class MdnsBridgeConfig(BaseModel):
         return s.rstrip(".")
 
     @validator("zeroconf_interfaces", pre=True)
-    def _normalize_zeroconf_interfaces(cls, v):  # type: ignore[no-untyped-def]  # pragma: nocover config normalization
+    def _normalize_zeroconf_interfaces(
+        cls, v: Any
+    ) -> object:  # pragma: nocover config normalization
         """Brief: Normalize zeroconf_interfaces into a supported representation.
 
         Inputs:
@@ -239,7 +242,9 @@ class MdnsBridgeConfig(BaseModel):
         return v
 
     @validator("zeroconf_ip_version", pre=True)
-    def _normalize_zeroconf_ip_version(cls, v):  # type: ignore[no-untyped-def]  # pragma: nocover config normalization
+    def _normalize_zeroconf_ip_version(
+        cls, v: Any
+    ) -> str | None:  # pragma: nocover config normalization
         """Brief: Normalize zeroconf_ip_version.
 
         Inputs:
@@ -348,7 +353,9 @@ class MdnsBridge(BasePlugin):
     """
 
     @classmethod
-    def get_config_model(cls):  # pragma: nocover simple accessor
+    def get_config_model(
+        cls,
+    ) -> type[MdnsBridgeConfig]:  # pragma: nocover simple accessor
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -965,7 +972,13 @@ class MdnsBridge(BasePlugin):
 
         log.debug("MdnsBridge: stopped ServiceBrowser for %s", t)
 
-    def _on_service_type_event(self, zeroconf, service_type: str, name: str, state_change) -> None:  # type: ignore[no-untyped-def]  # pragma: nocover callback from zeroconf
+    def _on_service_type_event(
+        self,
+        zeroconf: Zeroconf,
+        service_type: str,
+        name: str,
+        state_change: ServiceStateChange,
+    ) -> None:  # pragma: nocover callback from zeroconf
         """Brief: Handle PTR events for `_services._dns-sd._udp.<domain>.`.
 
         Inputs:
@@ -1017,7 +1030,13 @@ class MdnsBridge(BasePlugin):
             self._type_browsers[key] = browser
             self._browsers.append(browser)
 
-    def _on_instance_event(self, zeroconf, service_type: str, name: str, state_change) -> None:  # type: ignore[no-untyped-def]  # pragma: nocover callback from zeroconf
+    def _on_instance_event(
+        self,
+        zeroconf: Zeroconf,
+        service_type: str,
+        name: str,
+        state_change: ServiceStateChange,
+    ) -> None:  # pragma: nocover callback from zeroconf
         """Brief: Handle instance add/update/remove for a specific service type.
 
         Inputs:
@@ -1343,7 +1362,9 @@ class MdnsBridge(BasePlugin):
                     self._ptr.pop(owner, None)
                     self._last_seen_owner.pop(owner, None)
 
-    def _ingest_service_info(self, info, canonical_instance_name: Optional[str] = None) -> None:  # type: ignore[no-untyped-def]  # pragma: nocover network-derived data path
+    def _ingest_service_info(
+        self, info: ServiceInfo, canonical_instance_name: Optional[str] = None
+    ) -> None:  # pragma: nocover network-derived data path
         """Brief: Convert a zeroconf ServiceInfo into DNS RRset caches.
 
         Inputs:

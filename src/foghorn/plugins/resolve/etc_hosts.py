@@ -9,10 +9,10 @@ import time
 from typing import Any, Dict, Iterable, List, Optional
 
 from dnslib import QTYPE
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 try:  # watchdog is used for cross-platform file watching
-    from watchdog.events import FileSystemEventHandler
+    from watchdog.events import FileSystemEvent, FileSystemEventHandler
     from watchdog.observers import Observer
 except Exception:  # pragma: no cover - defensive fallback when watchdog is unavailable
     FileSystemEventHandler = object  # type: ignore[assignment, misc]
@@ -31,10 +31,11 @@ from foghorn.plugins.resolve.hosts_common import (
     is_reverse_ptr_name,
     make_a_aaaa_response,
     make_ptr_response,
+    parse_hosts_file_line,
 )
 from foghorn.plugins.resolve.zone_records import update_helpers
-from foghorn.utils import dns_names
 from foghorn.utils import condition_logging as condition_log
+from foghorn.utils import dns_names
 from foghorn.utils.type_coercion import as_float, as_int, as_list
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ class EtcHosts(BasePlugin):
     setup_provides_dns = True
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[EtcHostsConfig]:
         """Brief: Return the Pydantic model used to validate plugin configuration.
 
         Inputs:
@@ -263,37 +264,36 @@ class EtcHosts(BasePlugin):
             hosts_path = pathlib.Path(fp)
             with hosts_path.open("r", encoding="utf-8") as f:
                 for line_no, raw_line in enumerate(f, start=1):
-                    # Remove inline comments and surrounding whitespace
-                    line = raw_line.split("#", 1)[0].strip()
-                    if not line:
+                    try:
+                        entry = parse_hosts_file_line(
+                            raw_line, source=fp, line_no=line_no
+                        )
+                    except ValidationError:
+                        ip_text = raw_line.split("#", 1)[0].strip().split()[0]
+                        logger.warning(
+                            "EtcHosts: invalid IP in %s:%s: %s",
+                            hosts_path,
+                            line_no,
+                            ip_text,
+                        )
                         continue
-
-                    parts = line.split()
-                    if len(parts) < 2:
+                    except ValueError:
                         msg = (
                             "EtcHosts: malformed line in "
                             f"{hosts_path}:{line_no}: {raw_line.rstrip()}"
                         )
                         logger.warning(msg)
                         raise ValueError(msg)
-
-                    ip = parts[0]
-                    try:
-                        addr = ipaddress.ip_address(ip)
-                    except ValueError:
-                        logger.warning(
-                            "EtcHosts: invalid IP in %s:%s: %s",
-                            hosts_path,
-                            line_no,
-                            ip,
-                        )
+                    if entry is None:
                         continue
 
+                    ip = entry.ip
                     # Seed reverse mappings (in-addr.arpa / ip6.arpa) so PTR lookups for
                     # these addresses can be answered from the same hosts data.
+                    addr = ipaddress.ip_address(ip)
                     reverse_name = str(addr.reverse_pointer).lower()
 
-                    for domain in parts[1:]:
+                    for domain in entry.hostnames:
                         domain_norm = dns_names.normalize_name(domain)
                         if not domain_norm:
                             continue
@@ -903,7 +903,7 @@ class EtcHosts(BasePlugin):
                     return True
             return False
 
-        def on_any_event(self, event) -> None:  # type: ignore[override]
+        def on_any_event(self, event: FileSystemEvent) -> None:  # type: ignore[override]
             # Ignore directory-level events; we only care about concrete file writes.
             if getattr(event, "is_directory", False):
                 return

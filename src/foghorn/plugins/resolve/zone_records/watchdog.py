@@ -7,13 +7,13 @@ Inputs/Outputs:
 from __future__ import annotations
 
 import logging
-
-from foghorn.utils import condition_logging as condition_log
 import os
 import pathlib
 import threading
 import time
 from typing import Iterable, Optional
+
+from foghorn.utils import condition_logging as condition_log
 
 
 def _iter_watched_record_files(plugin: object) -> list[str]:
@@ -69,7 +69,7 @@ def _iter_watched_record_files(plugin: object) -> list[str]:
 
 
 try:  # watchdog is used for cross-platform file watching
-    from watchdog.events import FileSystemEventHandler
+    from watchdog.events import FileSystemEvent, FileSystemEventHandler
     from watchdog.observers import Observer
 except Exception:  # pragma: no cover - defensive fallback when watchdog is unavailable
     FileSystemEventHandler = object  # type: ignore[assignment, misc]
@@ -225,7 +225,7 @@ class WatchdogHandler(FileSystemEventHandler):
                 return True
         return False
 
-    def on_any_event(self, event) -> None:  # type: ignore[override]
+    def on_any_event(self, event: FileSystemEvent) -> None:  # type: ignore[override]
         # Ignore directory-level events; we only care about concrete file writes.
         if getattr(event, "is_directory", False):
             return

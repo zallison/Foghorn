@@ -10,11 +10,11 @@ from __future__ import annotations
 import logging
 import time
 from typing import Iterable, Iterator, Optional
+
 import dns.exception
 import dns.message
 import dns.tsig
 import dns.tsigkeyring
-
 from dnslib import QTYPE, RCODE, RR, DNSHeader, DNSRecord
 
 from foghorn.servers.tsig_utils import normalize_tsig_algorithm
@@ -22,6 +22,13 @@ from foghorn.utils import rate_limit
 from foghorn.utils.register_caches import registered_lru_cache
 
 logger = logging.getLogger(__name__)
+
+# Default cap on the number of RRs in an inbound AXFR transfer when the
+# runtime snapshot leaves server.axfr.max_zone_rrs unset. Mirrors the
+# AxfrZoneConfig ingest default (max_rrs_per_zone) so the default-off policy
+# still bounds transfer work. There is currently no config value expressing
+# "unlimited"; setting server.axfr.max_zone_rrs overrides this default.
+_DEFAULT_AXFR_MAX_ZONE_RRS = 100_000
 
 
 def iter_zone_rrs_for_transfer(
@@ -107,10 +114,15 @@ def _get_axfr_policy() -> dict:
         from foghorn.runtime_config import get_runtime_snapshot
 
         snap = get_runtime_snapshot()
+        raw_max_zone_rrs = getattr(snap, "axfr_max_zone_rrs", None)
         return {
             "enabled": bool(getattr(snap, "axfr_enabled", False)),
             "allow_clients": list(getattr(snap, "axfr_allow_clients", []) or []),
-            "max_zone_rrs": getattr(snap, "axfr_max_zone_rrs", None),
+            "max_zone_rrs": (
+                raw_max_zone_rrs
+                if raw_max_zone_rrs is not None
+                else _DEFAULT_AXFR_MAX_ZONE_RRS
+            ),
             "max_concurrent_transfers": max(
                 1, int(getattr(snap, "axfr_max_concurrent_transfers", 4) or 4)
             ),
@@ -137,7 +149,7 @@ def _get_axfr_policy() -> dict:
         return {
             "enabled": False,
             "allow_clients": [],
-            "max_zone_rrs": None,
+            "max_zone_rrs": _DEFAULT_AXFR_MAX_ZONE_RRS,
             "max_concurrent_transfers": 4,
             "rate_limit_per_client_per_second": 0.0,
             "rate_limit_burst": 2.0,
@@ -633,6 +645,17 @@ def iter_axfr_messages(
                     if _dns_names2.normalize_name(rr.rname) == apex_owner:
                         skipped_primary = True
                         continue
+            if max_zone_rrs is not None and transferred_rr_count >= max_zone_rrs:
+                # The zone grew between the counting pass and streaming (a
+                # reload raced the transfer): stop before the closing SOA so
+                # the client observes an incomplete transfer instead of
+                # silently accepting a truncated zone.
+                logger.warning(
+                    "AXFR truncated mid-transfer: zone=%s reached max_zone_rrs=%d",
+                    zone_apex,
+                    max_zone_rrs,
+                )
+                return
             transferred_rr_count += 1
             yield from _append_rr(rr)
 

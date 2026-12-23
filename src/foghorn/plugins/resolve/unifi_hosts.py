@@ -528,7 +528,7 @@ class UnifiHosts(DynamicHostsPlugin):
     _condition_rewarn_interval_seconds = 3600.0
 
     @classmethod
-    def get_config_model(cls):
+    def get_config_model(cls) -> type[UnifiHostsConfig]:
         """Brief: Return the Pydantic config model for this plugin.
 
         Inputs:
