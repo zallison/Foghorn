@@ -16,11 +16,13 @@ import os
 import socket
 import ssl
 import threading
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 # Forward declaration for create_app - actual import happens in start_webserver
 # to avoid circular dependency
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
+
+from foghorn.utils.exception_logging import warn_suppressed_exception
+from foghorn.utils.token_handoff import resolve_token_file_path
 
 from ...stats import StatsCollector
 from .admin_state import AdminRuntimeState
@@ -466,8 +468,11 @@ def start_webserver(
         raise
 
     # When auth.mode=token and token is missing, generate a temporary token and
-    # log it so operators can still access the admin API.
-    ensure_web_auth_token(web_cfg)
+    # hand it off via the owner-only token file so ``foghorn token`` can print it.
+    ensure_web_auth_token(
+        web_cfg,
+        token_file=resolve_token_file_path(config_path),
+    )
 
     # Warn when the API is enabled without effective authentication.
     auth_cfg = web_cfg.get("auth") or {}
@@ -546,6 +551,27 @@ def start_webserver(
             cors_allowlist_values or ["*"],
             cors_allow_credentials,
         )
+
+    # Threaded fallback lacks DoS/DDoS hardening. Allow it only on loopback
+    # hosts unless the operator explicitly opts in via
+    # server.limits.allow_unsafe_threaded_listeners (same gate as the
+    # UDP/TCP/DoH threaded listeners in main.py). Non-loopback without the
+    # opt-in is refused rather than started unhardened.
+    limits_cfg = (
+        (config.get("server") or {}).get("limits") or {}
+        if isinstance(config, dict)
+        else {}
+    )
+    allow_unsafe_threaded = bool(
+        limits_cfg.get("allow_unsafe_threaded_listeners", False)
+    )
+    if allow_threaded_fallback and not (bind_is_loopback or allow_unsafe_threaded):
+        logger.warning(
+            "Admin webserver threaded fallback is enabled but host %s is not loopback; "
+            "disabling threaded fallback unless server.limits.allow_unsafe_threaded_listeners=true",
+            host,
+        )
+        allow_threaded_fallback = False
 
     # Warn if unauthenticated and binding to all interfaces.
     if auth_mode == "none" and host in ("0.0.0.0", "::"):

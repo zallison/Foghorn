@@ -15,9 +15,9 @@ from dnslib import RCODE, DNSHeader, DNSRecord
 
 from foghorn.plugins.resolve.base import PluginContext, PluginDecision
 from foghorn.utils import dns_names, ip_networks
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from .server_response_utils import _set_response_id
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 logger = logging.getLogger("foghorn.server")
 
@@ -99,7 +99,7 @@ def _handle_non_query_opcode(
     client_ip: str,
     listener: Optional[str],
     secure: Optional[bool],
-    handler,
+    handler: Any,
 ) -> Optional[_ResolveCoreResult]:
     """Brief: Handle non-QUERY opcodes via plugin.handle_opcode().
 
@@ -235,11 +235,13 @@ def _handle_non_query_opcode(
     try:
         msg = dns.message.from_wire(data_bytes)
     except Exception:
-        # For signed messages (e.g. TSIG UPDATE) dnspython can raise when no
-        # keyring is supplied. Retry with continue_on_error so we can still
-        # recover opcode/question metadata for plugin dispatch and response
-        # shaping. TSIG verification (when possible) is performed before plugin
-        # dispatch.
+        # For TSIG-signed messages dnspython raises UnknownTSIGKey when no
+        # keyring is supplied, so a plain parse cannot see them. Retry with
+        # continue_on_error (which leaves had_tsig=False) purely to recover
+        # opcode/question metadata for plugin dispatch and response shaping.
+        # TSIG-signed non-QUERY opcodes are authenticated by their own plugin
+        # (e.g. zone_records UPDATE verifies and signs itself); no TSIG
+        # verification happens in this dispatcher.
         try:
             msg = dns.message.from_wire(data_bytes, continue_on_error=True)
         except Exception:
@@ -295,10 +297,13 @@ def _handle_non_query_opcode(
         qname = ""
         qtype = 0
 
-    # Best-effort TSIG verification before plugin dispatch.
-    # When verification succeeds against features/snapshot keys, responses may
-    # be re-signed via apply_client_tsig_to_response (UPDATE plugins often sign
-    # themselves; strip-then-sign avoids double TSIG).
+    # Optional re-sign seam for non-QUERY opcode replies. Nothing populates
+    # these today: TSIG-signed non-QUERY opcodes (e.g. UPDATE) are verified
+    # and signed by their own plugin, and a plain parse cannot see TSIG keys
+    # (dnspython raises UnknownTSIGKey without a keyring), so _sign_opcode_wire
+    # is a no-op passthrough. Kept as the seam for future dispatcher-level
+    # re-signing (apply_client_tsig_to_response strip-then-sign avoids double
+    # TSIG when a plugin also signs).
     tsig_sign_ctx: dict = {
         "ok": False,
         "keyname": None,
@@ -307,154 +312,6 @@ def _handle_non_query_opcode(
         "passthrough": False,
     }
     tsig_sign_keys: list[dict] = []
-    if msg is not None and getattr(msg, "had_tsig", False):
-        from foghorn.plugins.resolve.zone_records import (
-            update_helpers,
-            update_processor,
-        )
-
-        # Prefer server.features.tsig / snapshot keys; fall back to ZoneRecords UPDATE keys.
-        key_configs: list[dict] = []
-        try:
-            from foghorn.runtime_config import get_runtime_snapshot
-
-            snap = get_runtime_snapshot()
-            snap_keys = list(getattr(snap, "tsig_keys", []) or [])
-            if snap_keys:
-                key_configs.extend([dict(k) for k in snap_keys if isinstance(k, dict)])
-        except Exception:
-            warn_suppressed_exception(
-                "best-effort operation failed in servers/server_opcode.py:_looks_like_dns_name",
-                logger=logger,
-            )
-        try:
-            handler_keys = list(getattr(handler, "tsig_keys", []) or [])
-            for k in handler_keys:
-                if isinstance(k, dict):
-                    key_configs.append(dict(k))
-        except Exception:
-            warn_suppressed_exception(
-                "best-effort operation failed in servers/server_opcode.py:_looks_like_dns_name",
-                logger=logger,
-            )
-        try:
-            plugins = list(getattr(handler, "plugins", []) or [])
-        except Exception:
-            plugins = []
-        for plug in plugins:
-            dns_update_cfg = getattr(plug, "_dns_update_config", None)
-            if not isinstance(dns_update_cfg, dict):
-                continue
-            zones = dns_update_cfg.get("zones", []) or []
-            if not isinstance(zones, list):
-                continue
-            source_loaders = getattr(plug, "_dns_update_tsig_key_source_loaders", None)
-            if not isinstance(source_loaders, dict):
-                source_loaders = None
-            for zone_cfg in zones:
-                if not isinstance(zone_cfg, dict):
-                    continue
-                try:
-                    key_configs.extend(
-                        update_helpers.resolve_tsig_key_configs(
-                            zone_cfg,
-                            source_loaders=source_loaders,
-                        )
-                    )
-                except Exception:
-                    continue
-
-        if not key_configs:
-            logger.warning(
-                "TSIG-signed opcode %s from %s rejected: no keyring configured",
-                opcode,
-                client_ip,
-            )
-            if msg is not None:
-                resp = dns.message.make_response(msg)
-                resp.set_rcode(dns.rcode.REFUSED)
-                wire = resp.to_wire()
-            else:
-                try:
-                    mid = (
-                        int.from_bytes(data_bytes[0:2], "big")
-                        if len(data_bytes) >= 2
-                        else 0
-                    )
-                except Exception:
-                    mid = 0
-                r = DNSRecord(DNSHeader(id=mid, qr=1, ra=1, opcode=int(opcode)))
-                r.header.rcode = RCODE.REFUSED
-                wire = r.pack()
-            return _ResolveCoreResult(
-                wire=wire,
-                dnssec_status=None,
-                upstream_id=None,
-                rcode_name="REFUSED",
-            )
-
-        ok, err, cfg = update_processor.verify_tsig_auth(
-            data_bytes, key_configs=key_configs
-        )
-        if not ok:
-            logger.warning(
-                "TSIG-signed opcode %s from %s rejected: %s",
-                opcode,
-                client_ip,
-                err or "TSIG verification failed",
-            )
-            if msg is not None:
-                resp = dns.message.make_response(msg)
-                resp.set_rcode(dns.rcode.REFUSED)
-                wire = resp.to_wire()
-            else:
-                try:
-                    mid = (
-                        int.from_bytes(data_bytes[0:2], "big")
-                        if len(data_bytes) >= 2
-                        else 0
-                    )
-                except Exception:
-                    mid = 0
-                r = DNSRecord(DNSHeader(id=mid, qr=1, ra=1, opcode=int(opcode)))
-                r.header.rcode = RCODE.REFUSED
-                wire = r.pack()
-            return _ResolveCoreResult(
-                wire=wire,
-                dnssec_status=None,
-                upstream_id=None,
-                rcode_name="REFUSED",
-            )
-        tsig_sign_keys = list(key_configs)
-        try:
-            from foghorn.servers import tsig_utils as _tsig
-
-            vr = _tsig.verify_request_tsig(data_bytes, key_configs)
-            if vr.ok:
-                tsig_sign_ctx = {
-                    "ok": True,
-                    "keyname": vr.keyname,
-                    "algorithm": vr.algorithm,
-                    "request_msg": vr.request_msg,
-                    "passthrough": False,
-                }
-            elif isinstance(cfg, dict) and cfg.get("name"):
-                tsig_sign_ctx = {
-                    "ok": True,
-                    "keyname": cfg.get("name"),
-                    "algorithm": cfg.get("algorithm"),
-                    "request_msg": msg,
-                    "passthrough": False,
-                }
-        except Exception:
-            if isinstance(cfg, dict) and cfg.get("name"):
-                tsig_sign_ctx = {
-                    "ok": True,
-                    "keyname": cfg.get("name"),
-                    "algorithm": cfg.get("algorithm"),
-                    "request_msg": msg,
-                    "passthrough": False,
-                }
 
     def _sign_opcode_wire(wire: bytes) -> bytes:
         """Brief: Best-effort TSIG re-sign for non-QUERY opcode replies.
@@ -536,7 +393,7 @@ def _handle_non_query_opcode(
                 wire = _set_response_id(wire, int.from_bytes(data_bytes[0:2], "big"))
             except Exception:
                 warn_suppressed_exception(
-                    "best-effort operation failed in servers/server_opcode.py:_looks_like_dns_name",
+                    "best-effort operation failed in servers/server_opcode.py:_set_response_id",
                     logger=logger,
                 )
             # Ensure QR bit is set in case a plugin accidentally returns a query.
@@ -545,7 +402,7 @@ def _handle_non_query_opcode(
                     wire = wire[:2] + bytes([wire[2] | 0x80]) + wire[3:]
             except Exception:
                 warn_suppressed_exception(
-                    "best-effort operation failed in servers/server_opcode.py:_looks_like_dns_name",
+                    "best-effort operation failed in servers/server_opcode.py:_handle_non_query_opcode",
                     logger=logger,
                 )
             wire = _sign_opcode_wire(wire)
@@ -586,7 +443,7 @@ def _handle_non_query_opcode(
                     )
                 except Exception:
                     warn_suppressed_exception(
-                        "best-effort operation failed in servers/server_opcode.py:_looks_like_dns_name",
+                        "best-effort operation failed in servers/server_opcode.py:_set_response_id",
                         logger=logger,
                     )
             return _ResolveCoreResult(
@@ -614,7 +471,7 @@ def _handle_non_query_opcode(
             wire = _set_response_id(wire, int.from_bytes(data_bytes[0:2], "big"))
         except Exception:
             warn_suppressed_exception(
-                "best-effort operation failed in servers/server_opcode.py:_looks_like_dns_name",
+                "best-effort operation failed in servers/server_opcode.py:_set_response_id",
                 logger=logger,
             )
     return _ResolveCoreResult(

@@ -15,7 +15,6 @@ Outputs:
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import math
 import threading
@@ -444,32 +443,6 @@ def parse_admin_rate_limit_settings(
     )
 
 
-def _auth_identity_fragment(
-    authorization_header: str | None,
-    api_key_header: str | None,
-) -> str:
-    """Brief: Return a stable, non-secret auth identity fragment.
-
-    Inputs:
-      - authorization_header: Optional Authorization header.
-      - api_key_header: Optional X-API-Key header.
-
-    Outputs:
-      - Stable hash-based identity string; empty when no auth token is present.
-    """
-
-    token = ""
-    auth_text = str(authorization_header or "")
-    if auth_text.lower().startswith("bearer "):
-        token = auth_text[7:].strip()
-    elif api_key_header is not None:
-        token = str(api_key_header).strip()
-    if not token:
-        return ""
-    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
-    return f"token:{digest}"
-
-
 class AdminRateLimitService:
     """Brief: Shared service that evaluates admin request rate-limit decisions.
 
@@ -517,12 +490,21 @@ class AdminRateLimitService:
         Inputs:
           - action: Stable action identifier for the endpoint.
           - client_ip: Request client IP string.
-          - authorization_header: Optional Authorization header.
-          - api_key_header: Optional X-API-Key header.
+          - authorization_header: Optional Authorization header; accepted for
+            API compatibility but deliberately excluded from the rate-limit
+            key (see Notes).
+          - api_key_header: Optional X-API-Key header; same treatment as
+            authorization_header.
           - now_ts: Optional epoch timestamp override.
 
         Outputs:
           - AdminRateLimitDecision.
+
+        Notes:
+          - Auth material is deliberately NOT part of the rate-limit key: the
+            bucket is the socket peer IP (+ optional action) only. Mixing
+            token material in would let rotating forged tokens mint a fresh
+            bucket per guess and defeat the pre-auth rate limit.
         """
 
         if not bool(self._settings.enabled):

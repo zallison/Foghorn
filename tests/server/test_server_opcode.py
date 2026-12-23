@@ -7,15 +7,14 @@ Outputs:
   - None; validates branch behavior of _handle_non_query_opcode().
 """
 
-from types import SimpleNamespace
 import builtins
+from types import SimpleNamespace
 
 import dns.message
 import dns.opcode
 import dns.rcode
 import dns.tsigkeyring
 import dns.update
-
 from dnslib import OPCODE, QTYPE, RCODE, DNSRecord
 
 from foghorn.plugins.resolve.base import PluginDecision
@@ -472,15 +471,17 @@ def test_default_notimp_with_non_bytes_input_uses_mid_zero_fallback() -> None:
     assert resp.header.rcode == RCODE.NOTIMP
 
 
-def test_tsig_signed_update_refused_when_no_keys_configured(monkeypatch) -> None:
-    """Brief: TSIG-signed non-QUERY messages are refused when no keys exist.
+def test_tsig_signed_update_not_refused_by_dispatcher_without_keys(monkeypatch) -> None:
+    """Brief: The dispatcher no longer inspects TSIG on non-QUERY messages.
 
     Inputs:
       - None.
 
     Outputs:
-      - None; asserts REFUSED response for TSIG-signed UPDATE when keyring config
-        is absent.
+      - None; asserts a TSIG-signed UPDATE with no keys configured is delegated
+        to plugins (NOTIMP with none loaded) instead of refused by the
+        dispatcher. UPDATE authentication is the plugin's job: the zone_records
+        plugin answers NOTAUTH without valid TSIG.
     """
 
     wire = _make_update_with_tsig(
@@ -490,14 +491,12 @@ def test_tsig_signed_update_refused_when_no_keys_configured(monkeypatch) -> None
         request_id=0xBEEF,
     )
 
-    # Ensure server_opcode sees had_tsig=True even when parsing without keyring.
+    # A signed wire cannot be parsed without a keyring; the dispatcher retries
+    # with continue_on_error purely to recover opcode/question metadata.
     keyring = dns.tsigkeyring.from_text({"key.example.com.": "dGVzdHNlY3JldA=="})
     signed_msg = dns.message.from_wire(wire, keyring=keyring)
-    assert getattr(signed_msg, "had_tsig", False) is True
 
     def _fake_from_wire(w, *args, **kwargs):  # noqa: ANN001
-        # Simulate a first parse error (no keyring supplied) and then a
-        # continue_on_error parse that yields a TSIG-bearing message.
         if kwargs.get("continue_on_error"):
             return signed_msg
         raise Exception("parse failed")
@@ -515,20 +514,23 @@ def test_tsig_signed_update_refused_when_no_keys_configured(monkeypatch) -> None
     )
 
     assert result is not None
-    assert result.rcode_name == "REFUSED"
+    assert result.rcode_name == "NOTIMP"
     resp = DNSRecord.parse(result.wire)
     assert resp.header.id == 0xBEEF
-    assert resp.header.rcode == RCODE.REFUSED
+    assert resp.header.rcode == RCODE.NOTIMP
 
 
-def test_tsig_signed_update_refused_on_bad_signature(monkeypatch) -> None:
-    """Brief: TSIG-signed messages are refused when MAC verification fails.
+def test_tsig_signed_update_reaches_plugin_with_recovered_metadata(monkeypatch) -> None:
+    """Brief: A TSIG-signed UPDATE reaches plugins; the dispatcher does not verify.
 
     Inputs:
       - None.
 
     Outputs:
-      - None; asserts REFUSED when configured TSIG secret does not match.
+      - None; asserts the dispatcher performs no TSIG verification before
+        dispatch (the plugin receives the message and its deny decision yields
+        REFUSED), and that qname/qtype metadata is recovered via the
+        continue_on_error parse of the keyless wire.
     """
 
     wire = _make_update_with_tsig(
@@ -538,44 +540,24 @@ def test_tsig_signed_update_refused_on_bad_signature(monkeypatch) -> None:
         request_id=0xCAFE,
     )
 
-    # Ensure server_opcode sees had_tsig=True on the initial parsing path while
-    # still allowing update_processor.verify_tsig_auth() to call the real parser
-    # with a keyring.
     keyring = dns.tsigkeyring.from_text({"key.example.com.": "dGVzdHNlY3JldA=="})
     signed_msg = dns.message.from_wire(wire, keyring=keyring)
-    assert getattr(signed_msg, "had_tsig", False) is True
-
-    real_from_wire = dns.message.from_wire
 
     def _fake_from_wire(w, *args, **kwargs):  # noqa: ANN001
-        if "keyring" in kwargs:
-            return real_from_wire(w, *args, **kwargs)
         if kwargs.get("continue_on_error"):
             return signed_msg
         raise Exception("parse failed")
 
     monkeypatch.setattr(dns.message, "from_wire", _fake_from_wire)
 
-    class _KeysPlugin:
-        _dns_update_tsig_key_source_loaders = None
-        _dns_update_config = {
-            "zones": [
-                {
-                    "zone": "example.com",
-                    "tsig": {
-                        "keys": [
-                            {
-                                "name": "key.example.com.",
-                                "algorithm": "hmac-sha256",
-                                "secret": "b3RoZXJzZWNyZXQ=",
-                            }
-                        ]
-                    },
-                }
-            ]
-        }
+    seen: list = []
 
-    handler = SimpleNamespace(plugins=[_KeysPlugin()])
+    class _DenyPlugin:
+        def handle_opcode(self, opcode, qname, qtype, raw_data, ctx):  # noqa: ANN001
+            seen.append((opcode, qname, qtype))
+            return PluginDecision(action="deny")
+
+    handler = SimpleNamespace(plugins=[_DenyPlugin()])
     result = _handle_non_query_opcode(
         opcode=OPCODE.UPDATE,
         data=wire,
@@ -585,6 +567,9 @@ def test_tsig_signed_update_refused_on_bad_signature(monkeypatch) -> None:
         handler=handler,
     )
 
+    assert len(seen) == 1
+    assert str(seen[0][1]).lower() == "example.com"
+    assert seen[0][2] == QTYPE.SOA
     assert result is not None
     assert result.rcode_name == "REFUSED"
     resp = DNSRecord.parse(result.wire)

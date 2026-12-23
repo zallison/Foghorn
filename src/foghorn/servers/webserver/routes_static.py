@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from typing import Any, Dict
 
 from fastapi import FastAPI, HTTPException
@@ -30,6 +29,9 @@ def _register_static_routes(
         (``*.html``, ``js/``, ``assets/``, ``styles.css``, ``tokens.css``, etc.).
       - API routes registered earlier take precedence over the catch-all, so
         ``/config`` remains the YAML API while ``/config.html`` is static.
+      - These routes are unauthenticated: www_root must contain public admin
+        UI assets only, and symlinked files resolving outside www_root are
+        rejected by ``resolve_www_file``.
     """
 
     index_enabled = bool(web_cfg.get("index", True))
@@ -50,8 +52,8 @@ def _register_static_routes(
             )
 
         www_root_local = getattr(app.state, "www_root", www_root)
-        index_path = os.path.abspath(os.path.join(www_root_local, "index.html"))
-        if not os.path.isfile(index_path):
+        index_path = resolve_www_file(www_root_local, "index.html")
+        if index_path is None:
             raise HTTPException(
                 status_code=404,
                 detail="index not found",

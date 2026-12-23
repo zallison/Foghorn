@@ -37,6 +37,64 @@ def test_backup_file_if_exists_copies_only_when_source_exists(tmp_path: Path) ->
     assert backup.read_text(encoding="utf-8") == "a: 1\n"
 
 
+def test_backup_file_if_exists_chmods_backup_to_0600(tmp_path: Path) -> None:
+    """Brief: New backups are chmodded 0600 so secret-bearing snapshots are not readable.
+
+    Inputs:
+      - Existing source file and backup path.
+
+    Outputs:
+      - Backup exists with owner-only permissions (0600).
+    """
+
+    src = tmp_path / "config.yaml"
+    backup = tmp_path / "config.yaml.bak"
+    src.write_text("secret: hunter2\n", encoding="utf-8")
+
+    cp.backup_file_if_exists(str(src), str(backup))
+
+    assert backup.read_text(encoding="utf-8") == "secret: hunter2\n"
+    assert backup.stat().st_mode & 0o777 == 0o600
+
+
+def test_backup_file_if_exists_chmod_failure_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brief: A chmod failure on the new backup fails closed.
+
+    Inputs:
+      - os.chmod monkeypatched to raise.
+
+    Outputs:
+      - OSError propagates instead of leaving a loosely-permissioned backup.
+    """
+
+    src = tmp_path / "config.yaml"
+    backup = tmp_path / "config.yaml.bak"
+    src.write_text("a: 1\n", encoding="utf-8")
+
+    def _boom(path: str, mode: int) -> None:
+        raise OSError("chmod failed")
+
+    monkeypatch.setattr(cp.os, "chmod", _boom)
+
+    with pytest.raises(OSError, match="chmod failed"):
+        cp.backup_file_if_exists(str(src), str(backup))
+
+
+def test_default_backup_retention_count_is_small() -> None:
+    """Brief: Retention default stays small to bound secret-bearing snapshots.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts the module default is 5 (audit #43).
+    """
+
+    assert cp.DEFAULT_CONFIG_BACKUP_RETENTION_COUNT == 5
+
+
 def test_write_text_file_overwrites_existing_content(tmp_path: Path) -> None:
     """Brief: write_text_file should overwrite the destination with provided text.
 
@@ -52,6 +110,38 @@ def test_write_text_file_overwrites_existing_content(tmp_path: Path) -> None:
 
     cp.write_text_file(str(dst), "new")
     assert dst.read_text(encoding="utf-8") == "new"
+
+
+def test_write_text_file_fsync_kwarg_durably_flushes_before_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brief: fsync=True fsyncs the file before close; default does not.
+
+    Inputs:
+      - tmp_path fixture and os.fsync monkeypatched to record calls.
+
+    Outputs:
+      - One fsync call with fsync=True, none without it; content intact.
+    """
+
+    dst = tmp_path / "out.txt"
+    calls: list[int] = []
+    real_fsync = cp.os.fsync
+
+    def _fsync(fd: int) -> None:
+        calls.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(cp.os, "fsync", _fsync)
+
+    cp.write_text_file(str(dst), "data", fsync=True)
+    assert len(calls) == 1
+    assert dst.read_text(encoding="utf-8") == "data"
+
+    calls.clear()
+    cp.write_text_file(str(dst), "data2")
+    assert calls == []
+    assert dst.read_text(encoding="utf-8") == "data2"
 
 
 def test_list_timestamped_backups_filters_by_prefix_and_regular_files(
@@ -184,29 +274,113 @@ def test_prune_timestamped_backups_sorts_by_mtime_and_ignores_delete_errors(
     assert removed == ["/tmp/a", "/tmp/b"]
 
 
-def test_write_raw_yaml_via_copy_updates_destination_and_keeps_tmp(
+def test_prune_timestamped_backups_chmods_retained_backups_to_0600(
     tmp_path: Path,
 ) -> None:
-    """Brief: write_raw_yaml_via_copy atomically replaces destination from temp.
+    """Brief: Retained backups are tightened to 0600 even when nothing is pruned.
 
     Inputs:
-      - tmp_path fixture with destination and temp paths.
+      - Two backups (older one pruned with keep_count=1), both 0644.
 
     Outputs:
-      - Destination contains new YAML; temp path is consumed by os.replace.
+      - The older backup is removed; the retained one ends at 0600.
+    """
+
+    dst = tmp_path / "config.yaml"
+    old = tmp_path / "config.yaml.bak.old"
+    new = tmp_path / "config.yaml.bak.new"
+    old.write_text("old", encoding="utf-8")
+    new.write_text("new", encoding="utf-8")
+    old.chmod(0o644)
+    new.chmod(0o644)
+    # Deterministic mtime ordering: 'old' is strictly older.
+    newest_ts = new.stat().st_mtime
+    cp.os.utime(old, (newest_ts - 100.0, newest_ts - 100.0))
+
+    cp.prune_timestamped_backups(dst_path=str(dst), keep_count=1)
+
+    assert not old.exists()
+    assert new.stat().st_mode & 0o777 == 0o600
+
+
+def test_prune_timestamped_backups_chmod_failure_is_best_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brief: A chmod failure while tightening retained backups never raises.
+
+    Inputs:
+      - One backup within the keep limit; os.chmod monkeypatched to raise.
+
+    Outputs:
+      - prune returns normally and the backup survives.
+    """
+
+    dst = tmp_path / "config.yaml"
+    bak = tmp_path / "config.yaml.bak.1"
+    bak.write_text("x", encoding="utf-8")
+
+    def _boom(path: str, mode: int) -> None:
+        raise OSError("chmod failed")
+
+    monkeypatch.setattr(cp.os, "chmod", _boom)
+
+    cp.prune_timestamped_backups(dst_path=str(dst), keep_count=5)
+
+    assert bak.exists()
+
+
+def test_write_raw_yaml_via_replace_fsyncs_tmp_before_atomic_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brief: The temp file is fsynced before os.replace consumes it (#39).
+
+    Inputs:
+      - tmp_path fixture; os.fsync/os.replace monkeypatched to record order.
+
+    Outputs:
+      - Events are ['fsync', 'replace']; destination holds the new YAML.
     """
 
     dst = tmp_path / "config.yaml"
     tmp = tmp_path / "config.yaml.new"
     dst.write_text("old: true\n", encoding="utf-8")
+    events: list[str] = []
+    real_fsync = cp.os.fsync
+    real_replace = cp.os.replace
 
-    cp.write_raw_yaml_via_copy(
+    def _fsync(fd: int) -> None:
+        events.append("fsync")
+        real_fsync(fd)
+
+    def _replace(src: str, dst_path: str) -> None:
+        events.append("replace")
+        real_replace(src, dst_path)
+
+    monkeypatch.setattr(cp.os, "fsync", _fsync)
+    monkeypatch.setattr(cp.os, "replace", _replace)
+
+    cp.write_raw_yaml_via_replace(
         dst_path=str(dst),
         raw_yaml="new: true\n",
         tmp_path=str(tmp),
     )
+
+    assert events == ["fsync", "replace"]
     assert dst.read_text(encoding="utf-8") == "new: true\n"
     assert not tmp.exists()
+
+
+def test_write_raw_yaml_via_copy_variant_was_removed() -> None:
+    """Brief: The duplicate non-atomic 'copy' writer is gone (#45/#71).
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts only write_raw_yaml_via_replace remains on the module.
+    """
+
+    assert not hasattr(cp, "write_raw_yaml_via_copy")
 
 
 def test_write_raw_yaml_via_replace_updates_destination_and_removes_tmp(
@@ -274,6 +448,7 @@ def test_safe_write_raw_yaml_copy_with_backup_prune_and_cleanup(
 
     assert dst.read_text(encoding="utf-8") == "new: true\n"
     assert backup.read_text(encoding="utf-8") == "old: true\n"
+    assert backup.stat().st_mode & 0o777 == 0o600
     assert not tmp.exists()
     assert prune_calls == [(str(dst), 7)]
 

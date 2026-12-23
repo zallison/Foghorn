@@ -13,9 +13,13 @@ from __future__ import annotations
 
 import os
 import shutil
+
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
-DEFAULT_CONFIG_BACKUP_RETENTION_COUNT = 20
+# Number of newest timestamped config backups to retain. Kept small so a
+# long-running server cannot accumulate unbounded config snapshots that may
+# carry secrets (security audit #43).
+DEFAULT_CONFIG_BACKUP_RETENTION_COUNT = 5
 
 
 def backup_file_if_exists(src_path: str, backup_path: str) -> None:
@@ -29,20 +33,30 @@ def backup_file_if_exists(src_path: str, backup_path: str) -> None:
       - None.
 
     Notes:
-      - Uses shutil.copy() to preserve permissions where possible.
+      - Uses shutil.copy() to preserve permissions where possible, then
+        chmods the backup to 0600: config snapshots may carry secrets and
+        must never be group/world-readable (security audit #43). A chmod
+        failure propagates (fail closed), mirroring the fatal chmod handling
+        for key material elsewhere in the codebase.
     """
 
     if os.path.exists(src_path):
         shutil.copy(src_path, backup_path)
+        os.chmod(backup_path, 0o600)
 
 
-def write_text_file(path: str, text: str, *, encoding: str = "utf-8") -> None:
+def write_text_file(
+    path: str, text: str, *, encoding: str = "utf-8", fsync: bool = False
+) -> None:
     """Brief: Write text to a file, overwriting any existing contents.
 
     Inputs:
       - path: Destination path.
       - text: Contents to write.
       - encoding: Text encoding.
+      - fsync: When True, flush and fsync the file before closing so its
+        contents are durable before any later rename over a destination
+        (security audit #39).
 
     Outputs:
       - None.
@@ -50,6 +64,9 @@ def write_text_file(path: str, text: str, *, encoding: str = "utf-8") -> None:
 
     with open(path, "w", encoding=encoding) as f:
         f.write(text)
+        if fsync:
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def list_timestamped_backups_for_path(dst_path: str) -> list[str]:
@@ -92,6 +109,11 @@ def prune_timestamped_backups(*, dst_path: str, keep_count: int) -> None:
 
     Outputs:
       - None.
+
+    Notes:
+      - Retained backups are chmodded to 0600 on a best-effort basis so
+        older snapshots created before the 0600 default are tightened too
+        (security audit #43); chmod failures only warn, never abort.
     """
 
     keep = int(keep_count)
@@ -99,7 +121,7 @@ def prune_timestamped_backups(*, dst_path: str, keep_count: int) -> None:
         return
 
     backups = list_timestamped_backups_for_path(dst_path)
-    if len(backups) <= keep:
+    if not backups:
         return
 
     def _sort_key(path: str) -> tuple[float, str]:
@@ -119,33 +141,14 @@ def prune_timestamped_backups(*, dst_path: str, keep_count: int) -> None:
                 logger_name="foghorn.servers.webserver.config_persistence",
             )
 
-
-def write_raw_yaml_via_copy(
-    *,
-    dst_path: str,
-    raw_yaml: str,
-    tmp_path: str,
-) -> None:
-    """Brief: Write raw YAML via tmp then atomic replace (copy strategy name kept).
-
-    Inputs:
-      - dst_path: Destination YAML file path.
-      - raw_yaml: YAML document text.
-      - tmp_path: Temporary file path to write before replace.
-
-    Outputs:
-      - None.
-
-    Notes:
-      - Historically used shutil.copy (non-atomic). Now uses os.replace so a
-        concurrent reader never observes a torn destination file. The
-        strategy name remains 'copy' for API compatibility.
-      - This helper does not remove tmp_path when replace consumes it;
-        caller-managed cleanup is expected if replace fails mid-flight.
-    """
-
-    write_text_file(tmp_path, raw_yaml)
-    os.replace(tmp_path, dst_path)
+    for kept_path in ordered[:keep]:
+        try:
+            os.chmod(kept_path, 0o600)
+        except Exception:  # pragma: nocover - tightening perms is best-effort
+            warn_suppressed_exception(
+                "best-effort operation failed in servers/webserver/config_persistence.py:prune_timestamped_backups",
+                logger_name="foghorn.servers.webserver.config_persistence",
+            )
 
 
 def write_raw_yaml_via_replace(
@@ -154,7 +157,7 @@ def write_raw_yaml_via_replace(
     raw_yaml: str,
     tmp_path: str,
 ) -> None:
-    """Brief: Write raw YAML using atomic os.replace().
+    """Brief: Write raw YAML atomically: fsync tmp, then os.replace().
 
     Inputs:
       - dst_path: Destination YAML file path.
@@ -165,10 +168,17 @@ def write_raw_yaml_via_replace(
       - None.
 
     Notes:
-      - This mirrors the threaded fallback implementation's behaviour.
+      - The temp file is written and fsynced before os.replace, so a crash
+        cannot leave a torn or zero-length destination behind (security
+        audit #39).
+      - This is the single implementation for both the historical 'copy'
+        and 'replace' strategies: the old shutil.copy path was non-atomic
+        and has been removed (security audit #45/#71).
+      - This helper does not remove tmp_path when replace consumes it;
+        caller-managed cleanup is expected if replace fails mid-flight.
     """
 
-    write_text_file(tmp_path, raw_yaml)
+    write_text_file(tmp_path, raw_yaml, fsync=True)
     os.replace(tmp_path, dst_path)
 
 
@@ -187,9 +197,11 @@ def safe_write_raw_yaml(
     Inputs:
       - dst_path: Destination YAML file path.
       - raw_yaml: YAML document text.
-      - backup_path: Optional backup file path.
+      - backup_path: Optional backup file path. The backup is chmodded 0600
+        and old timestamped backups are pruned to backup_retention_count.
       - tmp_path: Temporary file used during write.
-      - strategy: Either 'copy' or 'replace'.
+      - strategy: Either 'copy' or 'replace'; both route to the single atomic
+        fsync+os.replace implementation ('copy' kept for compatibility).
       - cleanup_tmp: When True, remove tmp_path if it still exists at the end.
       - backup_retention_count: Number of newest timestamped backups to retain.
 
@@ -208,13 +220,10 @@ def safe_write_raw_yaml(
         if backup_path:
             backup_file_if_exists(dst_path, backup_path)
 
-        if strategy == "copy":
-            write_raw_yaml_via_copy(
-                dst_path=dst_path,
-                raw_yaml=raw_yaml,
-                tmp_path=tmp_path,
-            )
-        elif strategy == "replace":
+        if strategy in ("copy", "replace"):
+            # Both strategy names route to the single atomic implementation;
+            # 'copy' is kept accepted for backwards compatibility (the old
+            # non-atomic shutil.copy path is gone — audit #45/#71).
             write_raw_yaml_via_replace(
                 dst_path=dst_path,
                 raw_yaml=raw_yaml,

@@ -7,10 +7,10 @@ import sqlite3
 from pathlib import Path
 
 from foghorn.servers.webserver.api_request_audit import (
-    ApiRequestAuditLogger,
     _DEFAULT_AUDIT_RETENTION_MAX_DB_BYTES,
     _DEFAULT_AUDIT_RETENTION_MAX_RECORDS,
     _DEFAULT_AUDIT_RETENTION_PRUNE_EVERY_N_INSERTS,
+    ApiRequestAuditLogger,
 )
 
 
@@ -148,17 +148,21 @@ def test_api_request_audit_from_web_cfg_parses_retention_options(
     assert logger.retention_prune_every_n_inserts == 7
 
 
-def test_api_request_audit_from_web_cfg_applies_default_retention_guardrails() -> None:
+def test_api_request_audit_from_web_cfg_applies_default_retention_guardrails(
+    tmp_path: Path,
+) -> None:
     """Brief: from_web_cfg applies bounded retention defaults when unset.
 
     Inputs:
-      - None.
+      - tmp_path: Pytest temporary directory fixture used as the config dir.
 
     Outputs:
       - None; asserts default record/db-size retention safeguards are enabled.
     """
 
-    logger = ApiRequestAuditLogger.from_web_cfg({})
+    logger = ApiRequestAuditLogger.from_web_cfg(
+        {}, config_path=str(tmp_path / "foghorn.yaml")
+    )
     assert logger.enabled is True
     assert logger.retention_max_records == int(_DEFAULT_AUDIT_RETENTION_MAX_RECORDS)
     assert logger.retention_max_db_bytes == int(_DEFAULT_AUDIT_RETENTION_MAX_DB_BYTES)
@@ -167,30 +171,40 @@ def test_api_request_audit_from_web_cfg_applies_default_retention_guardrails() -
     )
 
 
-def test_api_request_audit_from_web_cfg_warns_on_implicit_defaults(caplog) -> None:
+def test_api_request_audit_from_web_cfg_warns_on_implicit_defaults(
+    tmp_path: Path, caplog
+) -> None:
     """Brief: from_web_cfg warns when db path/retention are left implicit.
 
     Inputs:
+      - tmp_path: Pytest temporary directory fixture used as the config dir.
       - caplog fixture.
 
     Outputs:
-      - None; asserts warning about implicit audit defaults is logged.
+      - None; asserts warning about implicit audit defaults is logged and
+        names the resolved db path.
     """
 
     with caplog.at_level("WARNING", logger="foghorn.webserver"):
-        _ = ApiRequestAuditLogger.from_web_cfg({"api_request_audit": {"enabled": True}})
+        _ = ApiRequestAuditLogger.from_web_cfg(
+            {"api_request_audit": {"enabled": True}},
+            config_path=str(tmp_path / "foghorn.yaml"),
+        )
 
     assert any(
         "API request audit is enabled with implicit defaults" in rec.getMessage()
+        and "api-request-audit.sqlite3" in rec.getMessage()
         for rec in caplog.records
     )
 
 
-def test_api_request_audit_from_web_cfg_allows_explicit_retention_disable() -> None:
+def test_api_request_audit_from_web_cfg_allows_explicit_retention_disable(
+    tmp_path: Path,
+) -> None:
     """Brief: Explicit non-positive retention values disable corresponding defaults.
 
     Inputs:
-      - None.
+      - tmp_path: Pytest temporary directory fixture used as the config dir.
 
     Outputs:
       - None; asserts operator-provided disable values take precedence.
@@ -203,7 +217,8 @@ def test_api_request_audit_from_web_cfg_allows_explicit_retention_disable() -> N
                 "retention_max_records": 0,
                 "retention_max_db_bytes": 0,
             }
-        }
+        },
+        config_path=str(tmp_path / "foghorn.yaml"),
     )
     assert logger.enabled is True
     assert logger.retention_max_records is None

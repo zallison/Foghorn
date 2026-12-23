@@ -6,29 +6,16 @@ from typing import Any, Dict
 from fastapi import Depends, FastAPI, HTTPException
 
 from ...stats import StatsCollector, StatsSnapshot
-from pydantic import ValidationError
-
 from . import admin_logic as _admin_logic
-from . import request_models as _req
 from . import core as web_mod
 from . import endpoint_services as _endpoint_services
+from . import request_models as _req
+from .http_helpers import _validate_or_400
 from .stats_helpers import (
     _get_stats_snapshot_cached,
     _utc_now_iso,
     resolve_stats_table_rows,
 )
-
-
-def _validate_or_400(model_cls, data):
-    """Validate external input with a pydantic model, raising HTTP 400 on failure."""
-    try:
-        return model_cls.model_validate(data)
-    except ValidationError as exc:
-        first = exc.errors()[0] if exc.errors() else {}
-        loc = ".".join(str(x) for x in first.get("loc", ()))
-        msg = first.get("msg", "invalid input")
-        detail = f"{loc}: {msg}" if loc else str(msg)
-        raise HTTPException(status_code=400, detail=detail) from exc
 
 
 def _register_stats_routes(app: FastAPI, auth_dep: Any, version: str) -> None:

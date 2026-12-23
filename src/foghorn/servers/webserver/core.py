@@ -26,10 +26,11 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import yaml
 from cachetools import TTLCache
@@ -40,11 +41,13 @@ from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
+    Response,
 )
 from pydantic import BaseModel
 
-from foghorn.utils.register_caches import registered_cached, registered_lru_cache
 from foghorn.utils.exception_logging import warn_suppressed_exception
+from foghorn.utils.register_caches import registered_cached, registered_lru_cache
+from foghorn.utils.token_handoff import resolve_token_file_path
 
 # psutil is an optional dependency. stats_helpers.get_system_info() consults
 # foghorn.servers.webserver.psutil so tests can monkeypatch it.
@@ -55,6 +58,8 @@ except Exception:  # pragma: no cover - environment dependent
 
 from . import config_helpers as _config_helpers
 from . import stats_helpers as _stats_helpers
+from .admin_state import AdminRuntimeState
+from .api_request_audit import ApiRequestAuditLogger
 from .config_helpers import (
     _get_config_raw_json,
     _get_config_raw_text,
@@ -68,20 +73,18 @@ from .config_helpers import (
     sanitize_config,
 )
 from .http_helpers import (
+    _AUDIT_BODY_OMITTED_ATTR,
     _build_auth_dependency,
     _json_safe,
     ensure_web_auth_token,
     resolve_www_root,
     validate_web_auth_config,
 )
-
 from .logging_utils import (
     RingBuffer,
     _Suppress2xxAccessFilter,
     install_uvicorn_2xx_suppression,
 )
-from .admin_state import AdminRuntimeState
-from .api_request_audit import ApiRequestAuditLogger
 from .meta_helpers import (
     _GITHUB_URL,
     FOGHORN_VERSION,
@@ -124,13 +127,13 @@ _last_stats_snapshots = _stats_helpers._last_stats_snapshots
 _SYSTEM_INFO_CACHE_TTL_SECONDS = _stats_helpers._SYSTEM_INFO_CACHE_TTL_SECONDS
 
 from ...plugins.resolve.base import AdminPageSpec
-from ...stats import StatsCollector, StatsSnapshot, get_process_uptime_seconds
-from ..udp_server import DNSUDPHandler
 from ...security_limits import (
     RequestBodyTooLargeError,
     maybe_parse_content_length,
     read_async_body_with_limit,
 )
+from ...stats import StatsCollector, StatsSnapshot, get_process_uptime_seconds
+from ..udp_server import DNSUDPHandler
 from .routes_core import (
     _register_admin_routes,
     _register_config_routes,
@@ -197,7 +200,7 @@ def create_app(
     web_cfg = _config_helpers._get_web_cfg(config)
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """FastAPI lifespan context that installs the 2xx access-log suppression filter.
 
         Inputs:
@@ -301,15 +304,37 @@ def create_app(
     if runtime_state is not None:
         runtime_state.set_listener("webserver", enabled=True, thread=None)
 
-    # CORS configuration
+    # CORS configuration. Fail closed: an enabled CORS policy must list
+    # explicit origins, and the wildcard origin is only acceptable on a
+    # loopback admin bind.
     cors_cfg = web_cfg.get("cors") or {}
     if cors_cfg.get("enabled"):
-        allow_origins = cors_cfg.get("allowlist") or []
+        cors_allowlist = cors_cfg.get("allowlist")
+        if isinstance(cors_allowlist, str):
+            cors_allowlist_values = [cors_allowlist]
+        elif isinstance(cors_allowlist, list):
+            cors_allowlist_values = [str(v) for v in cors_allowlist]
+        else:
+            cors_allowlist_values = []
+        if not cors_allowlist_values:
+            raise ValueError(
+                "server.http.cors.enabled=true requires a non-empty "
+                "server.http.cors.allowlist of explicit origins"
+            )
+        if "*" in cors_allowlist_values:
+            bind_host = str(web_cfg.get("host", "127.0.0.1"))
+            if not _is_loopback_bind_host(bind_host):
+                raise ValueError(
+                    "server.http.cors.allowlist=['*'] is only allowed on a "
+                    f"loopback admin bind (current host={bind_host!r}); "
+                    "restrict server.http.cors.allowlist for non-loopback servers"
+                )
+        allow_origins = cors_allowlist_values
         allow_methods = ["GET", "POST", "OPTIONS"]
         allow_headers = ["*"]
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=allow_origins or ["*"],
+            allow_origins=allow_origins,
             allow_credentials=False,
             allow_methods=allow_methods,
             allow_headers=allow_headers,
@@ -318,8 +343,12 @@ def create_app(
     # Fail closed on ambiguous auth before wiring dependencies.
     validate_web_auth_config(web_cfg)
 
-    # When auth.mode=token and no token is configured, generate one and log it.
-    ensure_web_auth_token(web_cfg)
+    # When auth.mode=token and no token is configured, generate one and hand it
+    # off via the owner-only token file (the ``foghorn token`` CLI prints it).
+    ensure_web_auth_token(
+        web_cfg,
+        token_file=resolve_token_file_path(config_path),
+    )
 
     auth_dep = _build_auth_dependency(web_cfg)
     admin_auth_dep = _build_auth_dependency(web_cfg, default_mode="token")
@@ -340,7 +369,9 @@ def create_app(
         _register_plugin_routes(app, auth_dep)
 
     @app.middleware("http")
-    async def _api_request_audit_middleware(request: Request, call_next):
+    async def _api_request_audit_middleware(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         """Brief: Persist redacted API request audit rows into append-only SQLite.
 
         Inputs:
@@ -389,6 +420,12 @@ def create_app(
                             )
                             setattr(request, "_body", raw_body)
                         except RequestBodyTooLargeError:
+                            # Stream consumed but body omitted: set the sentinel
+                            # on the shared ASGI scope (Request instances are
+                            # rebuilt per hop, so attributes do not propagate)
+                            # so downstream readers return 413 instead of
+                            # failing on the exhausted stream.
+                            request.scope[_AUDIT_BODY_OMITTED_ATTR] = True
                             body_obj = {
                                 "_omitted_too_large": True,
                                 "max_bytes": int(max_body_bytes),
@@ -402,7 +439,8 @@ def create_app(
                                         "_non_json_body": True,
                                         "length": len(raw_body),
                                     }
-            except Exception:
+            except Exception as exc:
+                logger.debug("admin audit body capture unavailable: %s", exc)
                 body_obj = {"_unavailable": True}
 
         try:
@@ -436,6 +474,7 @@ def create_app(
 # Import server management classes and functions from extracted modules
 from .server_management import (
     _AdminHTTPServer,
+    _is_loopback_bind_host,
     _start_admin_server_threaded,
     start_webserver,
 )

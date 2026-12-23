@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from dnslib import QTYPE, RCODE, DNSRecord
 
@@ -151,6 +151,14 @@ def _handle_tsig(
 
     Outputs:
       - (tsig_ctx, optional early _ResolveCoreResult).
+
+    Notes:
+      - tsig_allow_clients scopes which clients the TSIG feature applies to.
+        In require mode, a client outside the allowlist is rejected with
+        NOTAUTH (fail closed); in optional/passthrough modes such a client
+        proceeds unsigned without TSIG errors.
+      - handler.tsig_min_algorithm (optional) can lower the default TSIG
+        algorithm floor; see tsig_utils.DEFAULT_MIN_TSIG_ALGORITHM.
     """
 
     tsig_ctx: dict[str, Any] = {
@@ -178,6 +186,9 @@ def _handle_tsig(
         tsig_max_fudge = int(getattr(handler, "tsig_max_fudge_seconds", 300) or 300)
     except Exception:
         tsig_max_fudge = 300
+    # Optional operator override for the algorithm floor; None keeps the
+    # DEFAULT_MIN_TSIG_ALGORITHM default (refuses hmac-md5/hmac-sha1).
+    tsig_min_algorithm = getattr(handler, "tsig_min_algorithm", None)
     tsig_allow_clients = list(getattr(handler, "tsig_allow_clients", []) or [])
     tsig_listeners = list(getattr(handler, "tsig_listeners", []) or [])
     listener_l = str(listener or "").lower()
@@ -194,33 +205,6 @@ def _handle_tsig(
     data_bytes = data if isinstance(data, (bytes, bytearray)) else b""
     may_tsig = _tsig.wire_may_contain_tsig(data_bytes)
     need_check = bool(may_tsig) or tsig_mode == "require"
-    if need_check:
-        if tsig_allow_clients:
-            if not _ipn.ip_string_in_cidrs(
-                str(client_ip or "").strip(), tsig_allow_clients
-            ):
-                # Outside allowlist: ignore TSIG feature for this client.
-                need_check = False
-                tsig_enabled = False
-    if not need_check:
-        return tsig_ctx, None
-
-    # Passthrough: no local verify/re-sign. When TSIG may be present, mark
-    # context so cache is bypassed and the original wire is forwarded upstream.
-    if tsig_mode == "passthrough":
-        if may_tsig:
-            # Confirm TSIG presence best-effort without requiring keys.
-            had = False
-            try:
-                had = bool(_tsig._detect_tsig_without_keyring(bytes(data_bytes)))
-            except Exception:
-                had = bool(may_tsig)
-            if had:
-                tsig_ctx["had_tsig"] = True
-                tsig_ctx["passthrough"] = True
-                request_result_meta["tsig_passthrough"] = True
-                request_result_meta["tsig_had"] = True
-        return tsig_ctx, None
 
     def _tsig_fail(
         *,
@@ -243,6 +227,56 @@ def _handle_tsig(
             error=error,
             result=result,
         )
+
+    # tsig_allow_clients scopes which clients the TSIG feature applies to.
+    #
+    # - require mode: a client outside the allowlist is rejected with NOTAUTH
+    #   (fail closed). The allowlist decides who the TSIG requirement applies
+    #   to; it never exempts a client from required authentication.
+    # - optional/passthrough modes: a client outside the allowlist proceeds
+    #   unsigned without TSIG errors, so optional mode stays non-breaking.
+    if need_check and tsig_allow_clients:
+        if not _ipn.ip_string_in_cidrs(
+            str(client_ip or "").strip(), tsig_allow_clients
+        ):
+            if tsig_mode == "require":
+                wire = _tsig.build_tsig_error_response(
+                    bytes(data_bytes),
+                    key_configs=tsig_keys,
+                    sign=False,
+                )
+                return tsig_ctx, _tsig_fail(
+                    wire=wire,
+                    status="tsig_client_not_allowed",
+                    error=None,
+                    result={
+                        "source": "tsig",
+                        "action": "reject",
+                        "tsig_error": "client_not_allowed",
+                    },
+                )
+            # Outside allowlist (optional mode): ignore TSIG for this client.
+            need_check = False
+            tsig_enabled = False
+    if not need_check:
+        return tsig_ctx, None
+
+    # Passthrough: no local verify/re-sign. When TSIG may be present, mark
+    # context so cache is bypassed and the original wire is forwarded upstream.
+    if tsig_mode == "passthrough":
+        if may_tsig:
+            # Confirm TSIG presence best-effort without requiring keys.
+            had = False
+            try:
+                had = bool(_tsig._detect_tsig_without_keyring(bytes(data_bytes)))
+            except Exception:
+                had = bool(may_tsig)
+            if had:
+                tsig_ctx["had_tsig"] = True
+                tsig_ctx["passthrough"] = True
+                request_result_meta["tsig_passthrough"] = True
+                request_result_meta["tsig_had"] = True
+        return tsig_ctx, None
 
     if not may_tsig:
         # require + no additional section => missing TSIG
@@ -268,6 +302,7 @@ def _handle_tsig(
         bytes(data_bytes),
         tsig_keys,
         max_fudge_seconds=tsig_max_fudge,
+        min_algorithm=tsig_min_algorithm,
     )
     tsig_ctx["had_tsig"] = bool(vr.had_tsig)
 
@@ -357,7 +392,7 @@ def _handle_refuse_any(
     client_ip: str,
     qname: str,
     qtype: object,
-    qtype_label_fn,
+    qtype_label_fn: Callable[[object], str],
     stats: object | None,
     t0: float | None,
     request_result_meta: dict[str, Any],
@@ -424,9 +459,9 @@ def _handle_local_blocked(
     client_ip: str,
     qname: str,
     qtype: object,
-    qtype_label_fn,
-    is_forward_local_blocked_query,
-    is_rfc1918_ptr_query_name,
+    qtype_label_fn: Callable[[object], str],
+    is_forward_local_blocked_query: Callable[[str, object], bool],
+    is_rfc1918_ptr_query_name: Callable[[str], bool],
     stats: object | None,
     t0: float | None,
     request_result_meta: dict[str, Any],

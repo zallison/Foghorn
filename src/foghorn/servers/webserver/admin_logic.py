@@ -10,17 +10,20 @@ The functions here deliberately avoid importing FastAPI or http.server types.
 from __future__ import annotations
 
 import ipaddress
+import json
 import math
 import os
 import re
 import time
-import json
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cmp_to_key
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+
 from dnslib import QTYPE
+
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from ...plugins.resolve.base import AdminPageSpec
 from ...security_limits import (
@@ -29,7 +32,6 @@ from ...security_limits import (
 )
 from ...utils import dns_names
 from .config_helpers import _ts_to_utc_iso
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 
 @dataclass(frozen=True)
@@ -2091,9 +2093,10 @@ def build_config_verify_payload(
       - Dict containing verify status, source path, and analyze_config_change output.
     """
 
-    from foghorn import runtime_config as _runtime_config
     import os
     import tempfile
+
+    from foghorn import runtime_config as _runtime_config
 
     cfg_path_text = str(config_path or "")
     if not cfg_path_text:
@@ -2647,6 +2650,7 @@ def build_config_diff_payload(
 
     import os
     import tempfile
+
     from foghorn import runtime_config as _runtime_config
 
     cfg_path_text = str(config_path or "").strip()
@@ -2895,7 +2899,7 @@ def execute_query_log_export(
                 status_code=500, detail=f"query_log export failed: {exc}"
             ) from exc
 
-        items = payload.get("items") if isinstance(payload, dict) else None
+        items = payload.get("items") if hasattr(payload, "get") else None
         if not isinstance(items, list) or not items:
             break
         for item in items:

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import signal
 import sys as _sys
+import tempfile
 from datetime import UTC, datetime, timezone
 from typing import Annotated, Any, Dict, Optional
 
@@ -17,6 +20,8 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from foghorn.utils.exception_logging import warn_suppressed_exception
+
 from ...security_limits import (
     MAX_ADMIN_JSON_BODY_BYTES,
     RequestBodyTooLargeError,
@@ -24,16 +29,22 @@ from ...security_limits import (
     read_async_body_with_limit,
 )
 from ...stats import StatsCollector
-from pydantic import ValidationError
-
 from . import admin_logic as _admin_logic
 from . import admin_rate_limit as _admin_rate_limit
 from . import config_persistence as _config_persistence
 from . import endpoint_services as _endpoint_services
-from .http_helpers import _schedule_process_signal
 from . import request_models as _req
+from .http_helpers import (
+    _AUDIT_BODY_OMITTED_ATTR,
+    _config_flag_enabled,
+    _is_hex_hash_like,
+    _schedule_process_signal,
+    _table_path_from_descriptor,
+    _validate_or_400,
+)
 from .stats_helpers import _utc_now_iso
-from foghorn.utils.exception_logging import warn_suppressed_exception
+
+logger = logging.getLogger("foghorn.webserver")
 
 
 def _json_safe(value: Any) -> Any:
@@ -50,29 +61,75 @@ def _json_safe(value: Any) -> Any:
     return web_core._json_safe(value)
 
 
-def _validate_or_400(model_cls: Any, data: Any) -> Any:
-    """Validate external input with a pydantic model, raising HTTP 400 on failure.
+async def _read_admin_json_body(request: Request) -> dict[str, Any]:
+    """Brief: Read and parse an admin JSON request body with the shared cap.
 
     Inputs:
-      - model_cls: pydantic model class.
-      - data: raw input dict/values.
+      - request: FastAPI Request object.
 
     Outputs:
-      - Validated model instance.
+      - Parsed JSON object as Dict[str, Any]; an empty body yields {}.
 
     Raises:
-      - HTTPException(400) when validation fails.
+      - HTTPException 413 when the body exceeds MAX_ADMIN_JSON_BODY_BYTES,
+        including when the audit middleware already consumed an oversized
+        body and omitted it (sentinel flag).
+      - HTTPException 400 for invalid JSON, non-object bodies, or stream
+        read failures.
+
+    Notes:
+      - Uses Content-Length for early rejection when available.
+      - Checks the audit-middleware omission sentinel first so an already-
+        consumed oversized body yields 413 instead of a stream error.
     """
-    try:
-        return model_cls.model_validate(data)
-    except ValidationError as exc:
-        first: Any = exc.errors()[0] if exc.errors() else {}
-        loc = ".".join(str(x) for x in first.get("loc", ()))
-        msg = first.get("msg", "invalid input")
-        detail = f"{loc}: {msg}" if loc else str(msg)
+
+    max_bytes = int(MAX_ADMIN_JSON_BODY_BYTES)
+    # The audit middleware consumes oversized bodies and stashes the omission
+    # sentinel on the shared ASGI scope (Request instances are rebuilt per hop,
+    # so instance attributes alone would not reach the endpoint). Check both.
+    omitted = bool(getattr(request, _AUDIT_BODY_OMITTED_ATTR, False))
+    if not omitted:
+        scope = getattr(request, "scope", None)
+        if isinstance(scope, dict):
+            omitted = bool(scope.get(_AUDIT_BODY_OMITTED_ATTR, False))
+    if omitted:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=detail
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"request body too large (max {max_bytes:,} bytes)",
+        )
+    length = maybe_parse_content_length(request.headers.get("content-length"))
+    if length > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"request body too large (max {max_bytes:,} bytes)",
+        )
+    try:
+        raw = await read_async_body_with_limit(request.stream(), max_bytes=max_bytes)
+    except RequestBodyTooLargeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"request body too large (max {max_bytes:,} bytes)",
         ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"failed to read request body: {exc}",
+        ) from exc
+    if not raw:
+        return {}
+    try:
+        body = json.loads(raw.decode("utf-8") or "{}")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="invalid JSON body",
+        ) from exc
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="request body must be a JSON object",
+        )
+    return body
 
 
 def _register_core_routes(app: FastAPI) -> None:
@@ -239,90 +296,6 @@ def _register_config_routes(
         )
         _schedule_process_signal(signal.SIGHUP, delay_seconds=float(delay_seconds))
 
-    async def _read_json_body_limited(
-        request: Request, *, max_bytes: int, too_large_detail: str
-    ) -> dict[str, Any]:
-        """Brief: Read and parse a JSON-object request body with a strict byte cap.
-
-        Inputs:
-          - request: FastAPI Request object.
-          - max_bytes: Maximum accepted body size in bytes.
-          - too_large_detail: Error detail text used for 413 responses.
-
-        Outputs:
-          - Parsed JSON object as Dict[str, Any].
-
-        Notes:
-          - Uses Content-Length for early rejection when available.
-          - Enforces the same cap while streaming body chunks.
-          - Empty body is treated as {}.
-        """
-
-        max_allowed = int(max_bytes)
-        length = maybe_parse_content_length(request.headers.get("content-length"))
-        if length > max_allowed:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=str(too_large_detail),
-            )
-
-        chunks: list[bytes] = []
-        total = 0
-        try:
-            async for chunk in request.stream():
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > max_allowed:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail=str(too_large_detail),
-                    )
-                chunks.append(bytes(chunk))
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"failed to read request body: {exc}",
-            ) from exc
-
-        raw_body = b"".join(chunks)
-        if not raw_body:
-            return {}
-
-        try:
-            body = json.loads(raw_body.decode("utf-8") or "{}")
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="invalid JSON body",
-            ) from exc
-
-        if not isinstance(body, dict):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="request body must be a JSON object",
-            )
-        return body
-
-    async def _read_admin_json_body(request: Request) -> dict[str, Any]:
-        """Brief: Parse admin JSON request bodies using the shared size limit.
-
-        Inputs:
-          - request: FastAPI Request object.
-
-        Outputs:
-          - Parsed JSON object for admin config/restart endpoints.
-        """
-
-        max_bytes = int(MAX_ADMIN_JSON_BODY_BYTES)
-        return await _read_json_body_limited(
-            request,
-            max_bytes=max_bytes,
-            too_large_detail=f"request body too large (max {max_bytes:,} bytes)",
-        )
-
     def _save_config_to_disk(*, body: dict[str, Any]) -> dict[str, Any]:
         """Brief: Persist raw YAML to disk and validate it.
 
@@ -361,12 +334,17 @@ def _register_config_routes(
 
         raw_yaml = params.raw_yaml
 
+        # Unique tmp file in the config dir: a fixed path races two concurrent
+        # saves. mkstemp also yields owner-only (0600) permissions.
+        cfg_dir = os.path.dirname(cfg_path_abs) or "."
+        fd, tmp_path = tempfile.mkstemp(prefix=".new-", suffix=".tmp", dir=cfg_dir)
+        os.close(fd)
         try:
             _config_persistence.safe_write_raw_yaml(
                 dst_path=cfg_path_abs,
                 raw_yaml=raw_yaml,
                 backup_path=backup_path,
-                tmp_path=cfg_path_abs + ".new",
+                tmp_path=tmp_path,
                 strategy="replace",
                 cleanup_tmp=False,
             )
@@ -375,10 +353,19 @@ def _register_config_routes(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"failed to write config to {cfg_path_abs}: {exc}",
             ) from exc
+        finally:
+            # safe_write_raw_yaml consumes the tmp via os.replace on success;
+            # remove leftovers best-effort so failed saves don't accumulate.
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
 
         from foghorn import runtime_config as _runtime_config
 
         restored = False
+        restore_error: str | None = None
         try:
             desired_cfg = _runtime_config.load_config_from_disk(
                 config_path=cfg_path_abs
@@ -394,12 +381,20 @@ def _register_config_routes(
                         os.fsync(dst.fileno())
                     os.replace(restore_tmp, cfg_path_abs)
                     restored = True
-            except Exception:
+            except Exception as restore_exc:
                 restored = False
+                restore_error = str(restore_exc)
+                logger.error(
+                    "Failed to restore config backup %s after invalid save to %s: %s",
+                    backup_path,
+                    cfg_path_abs,
+                    restore_exc,
+                )
 
+            restore_note = f", restore_error={restore_error}" if restore_error else ""
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"failed to parse/validate saved config (restored_backup={restored}): {exc}",
+                detail=f"failed to parse/validate saved config (restored_backup={restored}{restore_note}): {exc}",
             ) from exc
 
         analysis = _runtime_config.analyze_config_change(
@@ -838,6 +833,12 @@ def _register_config_routes(
                 delay_seconds = float(body.get("delay_seconds", delay_seconds))
             except Exception:
                 delay_seconds = 1.0
+            # Clamp to a sane range so a bogus or absurd value cannot park the
+            # restart arbitrarily far in the future; NaN/inf fall back to the
+            # default.
+            if not math.isfinite(delay_seconds):
+                delay_seconds = 1.0
+            delay_seconds = min(max(delay_seconds, 0.0), 300.0)
             _schedule_restart(delay_seconds=delay_seconds, reason="restart.endpoint")
             payload = {
                 "status": "ok",
@@ -1111,40 +1112,6 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
             detail="admin API rate limit exceeded",
             headers=decision.to_headers(),
         )
-
-    async def _read_admin_json_body(request: Request) -> dict[str, Any]:
-        max_bytes = int(MAX_ADMIN_JSON_BODY_BYTES)
-        length = maybe_parse_content_length(request.headers.get("content-length"))
-        if length > max_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=f"request body too large (max {max_bytes:,} bytes)",
-            )
-        try:
-            raw = await read_async_body_with_limit(
-                request.stream(),
-                max_bytes=max_bytes,
-            )
-        except RequestBodyTooLargeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=f"request body too large (max {max_bytes:,} bytes)",
-            ) from exc
-        if not raw:
-            return {}
-        try:
-            body = json.loads(raw.decode("utf-8") or "{}")
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="invalid JSON body",
-            ) from exc
-        if not isinstance(body, dict):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="request body must be a JSON object",
-            )
-        return body
 
     def _audit(
         *,
@@ -1563,7 +1530,13 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
             filters = {}
         if not isinstance(filters, dict):
             raise HTTPException(status_code=400, detail="filters must be an object")
-        limit = int(body.get("limit", 5000) or 5000)
+        raw_limit = body.get("limit", 5000) or 5000
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="limit must be an integer"
+            ) from exc
         if limit <= 0:
             raise HTTPException(status_code=400, detail="limit must be > 0")
         export_format = str(body.get("format", "jsonl") or "jsonl")
@@ -1726,24 +1699,6 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
 def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
     """Register plugin-related admin, cache, logs, and snapshot endpoints."""
 
-    def _config_flag_enabled(value: object) -> bool:
-        """Brief: Normalize config flag values to booleans.
-
-        Inputs:
-          - value: Any scalar-like config value.
-
-        Outputs:
-          - bool: True for truthy values such as true/1/yes/on.
-        """
-
-        if isinstance(value, bool):
-            return bool(value)
-        if isinstance(value, (int, float)):
-            return bool(value)
-        if isinstance(value, str):
-            return value.strip().lower() in {"1", "true", "yes", "on"}
-        return False
-
     def _plugin_api_disabled_names() -> set[str]:
         """Brief: Return plugin instance names where disable_api is true.
 
@@ -1798,6 +1753,28 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
                 disabled.add(plugin_name)
 
         return disabled
+
+    async def _read_optional_json_body(request: Request) -> dict[str, Any]:
+        """Brief: Parse a size-capped JSON object body for plugin endpoints.
+
+        Inputs:
+          - request: FastAPI Request object.
+
+        Outputs:
+          - Parsed JSON object; an empty body yields {}.
+
+        Raises:
+          - HTTPException 413 when the body exceeds MAX_ADMIN_JSON_BODY_BYTES
+            (rejected via Content-Length before reading, and again while
+            streaming).
+          - HTTPException 400 for invalid JSON or non-object bodies.
+
+        Notes:
+          - Delegates to the shared module-level _read_admin_json_body so a
+            single implementation owns the size/shape contract.
+        """
+
+        return await _read_admin_json_body(request)
 
     def _assert_plugin_api_enabled(plugin_name: str) -> None:
         """Brief: Raise HTTP 404 when a plugin API is disabled by config.
@@ -1907,69 +1884,6 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         cache_mod = _sys.modules.get("foghorn.plugins.resolve.base")
         cache = getattr(cache_mod, "DNS_CACHE", None) if cache_mod is not None else None
         return cache
-
-    def _is_hex_hash_like(name: object) -> bool:
-        """Brief: Return True for hash-like labels (12–64 hex characters).
-
-        Inputs:
-          - name: Hostname-like value; only the left-most label is inspected.
-
-        Outputs:
-          - bool: True when the first label looks like a short/long hex hash.
-        """
-
-        token = str(name or "").split(".", 1)[0].lower().strip()
-        if len(token) < 12 or len(token) > 64:
-            return False
-        return all(ch in "0123456789abcdef" for ch in token)
-
-    def _table_path_from_descriptor(
-        desc: object, table_id: str
-    ) -> tuple[str, str | None, str]:
-        """Brief: Resolve a table section path and default sort from an admin descriptor.
-
-        Inputs:
-          - desc: Plugin/cache admin UI descriptor (dict-like).
-          - table_id: Section id from the frontend.
-
-        Outputs:
-          - (path, default_sort_key, default_sort_dir)
-        """
-
-        table_id_norm = str(table_id or "").strip()
-        default_sort_key: str | None = None
-        default_sort_dir = "asc"
-
-        if not isinstance(desc, dict):
-            return table_id_norm, default_sort_key, default_sort_dir
-
-        layout = desc.get("layout")
-        if not isinstance(layout, dict):
-            return table_id_norm, default_sort_key, default_sort_dir
-
-        sections = layout.get("sections")
-        if not isinstance(sections, list):
-            return table_id_norm, default_sort_key, default_sort_dir
-
-        for sec in sections:
-            if not isinstance(sec, dict):
-                continue
-            if str(sec.get("id") or "") != table_id_norm:
-                continue
-            if str(sec.get("type") or "") != "table":
-                continue
-
-            path = str(sec.get("path") or "").strip()
-
-            sort_hint = sec.get("sort")
-            if sort_hint == "by_calls":
-                default_sort_key = "calls_total"
-                default_sort_dir = "desc"
-
-            return path, default_sort_key, default_sort_dir
-
-        # Descriptor exists but does not define this table_id.
-        return "", default_sort_key, default_sort_dir
 
     def _find_admin_page_detail(
         plugin_name: str, page_slug: str
@@ -2607,15 +2521,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         request: Request,
     ) -> dict[str, Any]:
         _assert_plugin_api_enabled(plugin_name)
-        try:
-            body_any = await request.json()
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail="invalid JSON body") from exc
-        if not isinstance(body_any, dict):
-            raise HTTPException(
-                status_code=400, detail="request body must be a JSON object"
-            )
-        body = body_any
+        body = await _read_optional_json_body(request)
         zone_raw = body.get("zone")
         if zone_raw is not None and not isinstance(zone_raw, str):
             raise HTTPException(status_code=400, detail="zone must be a string")

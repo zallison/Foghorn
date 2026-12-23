@@ -2,6 +2,8 @@
 
 from typing import Dict, Optional
 
+from foghorn.runtime_config import UpstreamHealthConfig
+
 from .dns_runtime_state import DNSRuntimeState
 
 _REDACTED_VALUE = "***REDACTED***"
@@ -137,7 +139,7 @@ class _UpstreamHealth:
         role: str,
         upstream: Dict,
         now: float,
-        cfg,
+        cfg: Optional[UpstreamHealthConfig],
     ) -> Optional[Dict[str, object]]:
         """Brief: Build a health/status record for a single upstream.
 

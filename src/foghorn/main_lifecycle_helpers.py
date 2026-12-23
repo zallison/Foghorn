@@ -128,7 +128,7 @@ def _start_asyncio_server(
     name: str,
     *,
     listener_key: str,
-    on_permission_error=None,
+    on_permission_error: Callable[[], object] | None = None,
     record_listener_error: Callable[..., None],
     loop_threads: list[threading.Thread],
     runtime_state: RuntimeState,

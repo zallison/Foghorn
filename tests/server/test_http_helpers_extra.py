@@ -66,10 +66,11 @@ def test_ensure_web_auth_token_edge_shapes(capsys: pytest.CaptureFixture[str]) -
     """Brief: ensure_web_auth_token handles None config, secret refs and bad lengths.
 
     Inputs:
-      - capsys: captures the one-time generated-token stdout notice.
+      - capsys: captures stdout to assert the generated token is never printed.
 
     Outputs:
-      - None; asserts None/None/generated behavior per input shape.
+      - None; asserts None/None/generated behavior per input shape and that a
+        configured-but-unresolvable token_secret fails closed.
     """
 
     assert http_helpers.ensure_web_auth_token(None) is None
@@ -80,6 +81,8 @@ def test_ensure_web_auth_token_edge_shapes(capsys: pytest.CaptureFixture[str]) -
     assert generated is not None
     assert len(generated) == 32
     assert web_cfg["auth"]["token"] == generated
+    # The generated token is never printed to stdout.
+    assert generated not in capsys.readouterr().out
 
     # Secrets-backed token is adopted without generating a new one.
     web_cfg = {
@@ -96,7 +99,8 @@ def test_ensure_web_auth_token_edge_shapes(capsys: pytest.CaptureFixture[str]) -
         assert http_helpers.ensure_web_auth_token(web_cfg) is None
     assert web_cfg["auth"]["token"] == "resolved-token-xyz"
 
-    # Secret resolution failure falls through to generation.
+    # Secret resolution failure fails closed: no silent fall-through to a
+    # generated token the operator never configured.
     web_cfg = {
         "auth": {
             "mode": "token",
@@ -109,10 +113,153 @@ def test_ensure_web_auth_token_edge_shapes(capsys: pytest.CaptureFixture[str]) -
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr("foghorn.plugins.secrets.resolve.resolve_token_value", _boom)
-        generated = http_helpers.ensure_web_auth_token(web_cfg)
+        with pytest.raises(ValueError) as excinfo:
+            http_helpers.ensure_web_auth_token(web_cfg)
+    message = str(excinfo.value)
+    # Names the ref identity only; never secret material.
+    assert "local-files" in message
+    assert "admin-api" in message
+    assert web_cfg["auth"].get("token") is None
+
+    # A ref that resolves to None/empty also fails closed.
+    web_cfg = {
+        "auth": {
+            "mode": "token",
+            "token_secret": {"id": "local-files", "key": "admin-api"},
+        }
+    }
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(
+            "foghorn.plugins.secrets.resolve.resolve_token_value",
+            lambda auth_cfg, **kwargs: None,
+        )
+        with pytest.raises(ValueError):
+            http_helpers.ensure_web_auth_token(web_cfg)
+    assert web_cfg["auth"].get("token") is None
+
+
+def test_ensure_web_auth_token_backend_error_fails_closed(monkeypatch, caplog) -> None:
+    """Brief: A secrets-backend resolution failure raises, never regenerates.
+
+    Inputs:
+      - auth.token_secret ref; the active router's resolve_ref raises a
+        backend error (the real resolve_token_value/resolve_secret_string
+        chain, not a mocked resolver).
+
+    Outputs:
+      - None; asserts ValueError fail-closed naming the ref identity, no
+        token generated into the config, and no secret material logged.
+    """
+
+    import logging
+
+    class _BrokenRouter:
+        def resolve_ref(self, ref, *, require=False):
+            raise RuntimeError("secrets backend unavailable")
+
+    monkeypatch.setattr(
+        "foghorn.plugins.secrets.resolve.get_active_secrets_router",
+        lambda: _BrokenRouter(),
+    )
+    web_cfg: dict[str, Any] = {
+        "auth": {
+            "mode": "token",
+            "token_secret": {"id": "local-files", "key": "admin-api"},
+        }
+    }
+    caplog.set_level(logging.WARNING, logger="foghorn.plugins.secrets.resolve")
+    with pytest.raises(ValueError) as excinfo:
+        http_helpers.ensure_web_auth_token(web_cfg)
+    message = str(excinfo.value)
+    # Fail closed: the backend error surfaces as ValueError, not a fresh
+    # generated token the operator never configured.
+    assert "resolved to no token" in message
+    assert "local-files" in message
+    assert "admin-api" in message
+    assert web_cfg["auth"].get("token") is None
+    # The backend error is logged by identity only; no secret material.
+    assert "secrets backend unavailable" in caplog.text
+
+
+def test_ensure_web_auth_token_writes_handoff_file(tmp_path) -> None:
+    """Brief: Generation with token_file writes the owner-only handoff file."""
+
+    import os
+
+    token_path = tmp_path / "foghorn.token"
+    web_cfg: dict[str, Any] = {"auth": {"mode": "token"}}
+    generated = http_helpers.ensure_web_auth_token(web_cfg, token_file=str(token_path))
     assert generated is not None
-    assert len(generated) == 32
-    assert capsys.readouterr().out
+    assert token_path.is_file()
+    assert token_path.read_text(encoding="utf-8") == generated
+    assert os.stat(token_path).st_mode & 0o777 == 0o600
+
+
+def test_ensure_web_auth_token_without_token_file_stays_pure(tmp_path) -> None:
+    """Brief: token_file=None keeps the helper file-free (unit-test purity)."""
+
+    web_cfg: dict[str, Any] = {"auth": {"mode": "token"}}
+    generated = http_helpers.ensure_web_auth_token(web_cfg)
+    assert generated is not None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_ensure_web_auth_token_secret_path_does_not_write_file(tmp_path) -> None:
+    """Brief: Only generated tokens reach the handoff file."""
+
+    token_path = tmp_path / "foghorn.token"
+    web_cfg: dict[str, Any] = {
+        "auth": {
+            "mode": "token",
+            "token_secret": {"id": "local-files", "key": "admin-api"},
+        }
+    }
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(
+            "foghorn.plugins.secrets.resolve.resolve_token_value",
+            lambda auth_cfg, **kwargs: "resolved-token-xyz",
+        )
+        assert (
+            http_helpers.ensure_web_auth_token(web_cfg, token_file=str(token_path))
+            is None
+        )
+    assert web_cfg["auth"]["token"] == "resolved-token-xyz"
+    assert not token_path.exists()
+
+
+def test_ensure_web_auth_token_warning_never_logs_token(caplog) -> None:
+    """Brief: The generation warning names the retrieval command, not the token."""
+
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="foghorn.webserver")
+    web_cfg: dict[str, Any] = {"auth": {"mode": "token"}}
+    generated = http_helpers.ensure_web_auth_token(web_cfg)
+    assert generated is not None
+    assert generated not in caplog.text
+    assert "foghorn token" in caplog.text
+
+
+def test_ensure_web_auth_token_unwritable_file_warns_but_keeps_token(
+    tmp_path, caplog
+) -> None:
+    """Brief: A failed handoff write warns and does not abort token generation."""
+
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="foghorn.webserver")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    web_cfg: dict[str, Any] = {"auth": {"mode": "token"}}
+    generated = http_helpers.ensure_web_auth_token(
+        web_cfg, token_file=str(blocker / "foghorn.token")
+    )
+    assert generated is not None
+    assert web_cfg["auth"]["token"] == generated
+    assert generated not in caplog.text
+    assert "foghorn token" not in caplog.text  # no misleading retrieval hint
+    # The warning mentions the file location, not the token value.
+    assert str(blocker) in caplog.text
 
 
 def test_validate_web_auth_config_non_mapping() -> None:
@@ -415,3 +562,164 @@ def test_schedule_process_signal_delayed_uses_timer(
     timers[0].func()
     assert sent == [(4321, int(signal.SIGHUP))]
     monkeypatch.setattr(http_helpers.os, "kill", real_kill)
+
+
+def test_resolve_www_file_rejects_symlink_escape(tmp_path) -> None:
+    """Brief: Symlinks inside www_root cannot serve files outside it.
+
+    Inputs:
+      - tmp_path: Fixture dir with www_root, an outside secret file and a
+        direct symlink pointing at it.
+
+    Outputs:
+      - None; the escaping symlink resolves to None while lexical traversal
+        and directory candidates also resolve to None.
+    """
+
+    www_root = tmp_path / "html"
+    www_root.mkdir()
+    secret = tmp_path / "outside-secret.html"
+    secret.write_text("<html>secret</html>", encoding="utf-8")
+    (www_root / "link.html").symlink_to(secret)
+
+    assert http_helpers.resolve_www_file(str(www_root), "link.html") is None
+    assert (
+        http_helpers.resolve_www_file(str(www_root), "../outside-secret.html") is None
+    )
+    assert http_helpers.resolve_www_file(str(www_root), "") is None
+
+
+def test_resolve_www_file_serves_nested_and_internal_symlinks(tmp_path) -> None:
+    """Brief: Real nested files and in-root symlinks still resolve.
+
+    Inputs:
+      - tmp_path: Fixture dir with a nested real file and a symlink to it
+        inside www_root.
+
+    Outputs:
+      - None; both candidates resolve to their www_root-joined paths.
+    """
+
+    www_root = tmp_path / "html"
+    (www_root / "sub").mkdir(parents=True)
+    target = www_root / "sub" / "real.html"
+    target.write_text("<html>ok</html>", encoding="utf-8")
+    (www_root / "alias.html").symlink_to(target)
+
+    import os as _os
+
+    resolved = http_helpers.resolve_www_file(str(www_root), "sub/real.html")
+    assert resolved == _os.path.join(str(www_root), "sub", "real.html")
+
+    aliased = http_helpers.resolve_www_file(str(www_root), "alias.html")
+    assert aliased == _os.path.join(str(www_root), "alias.html")
+
+
+def test_resolve_www_file_rejects_symlinked_index(tmp_path) -> None:
+    """Brief: A symlinked index.html escaping www_root is rejected.
+
+    Inputs:
+      - tmp_path: Fixture dir whose www_root/index.html is a symlink outside
+        the root.
+
+    Outputs:
+      - None; the escaped index does not resolve (index handler 404s).
+    """
+
+    www_root = tmp_path / "html"
+    www_root.mkdir()
+    outside = tmp_path / "index-outside.html"
+    outside.write_text("<html>outside</html>", encoding="utf-8")
+    (www_root / "index.html").symlink_to(outside)
+
+    assert http_helpers.resolve_www_file(str(www_root), "index.html") is None
+
+
+def test_format_validation_error_covers_loc_msg_and_empty_errors() -> None:
+    """Brief: _format_validation_error renders 'loc: msg' and falls back cleanly.
+
+    Inputs:
+      - A pydantic ValidationError for a bad int field and a stub with no errors.
+
+    Outputs:
+      - None; asserts the first error's loc/msg detail and the bare fallback.
+    """
+
+    from pydantic import BaseModel, ValidationError
+
+    class _CountModel(BaseModel):
+        count: int
+
+    try:
+        _CountModel.model_validate({"count": "abc"})
+    except ValidationError as exc:
+        detail = http_helpers._format_validation_error(exc)
+    else:
+        raise AssertionError("expected ValidationError")
+
+    assert "count" in detail
+    assert ":" in detail
+
+    class _NoErrorsStub(Exception):
+        def errors(self):
+            return []
+
+    assert http_helpers._format_validation_error(_NoErrorsStub()) == "invalid input"
+
+
+def test_validate_or_400_maps_validation_failure_to_http_400() -> None:
+    """Brief: _validate_or_400 raises HTTPException(400) with the shared detail.
+
+    Inputs:
+      - A pydantic model with a required int field.
+
+    Outputs:
+      - None; asserts 400 with loc-prefixed detail on failure and the
+        validated instance on success.
+    """
+
+    from fastapi import HTTPException
+    from pydantic import BaseModel
+
+    class _CountModel(BaseModel):
+        count: int
+
+    with pytest.raises(HTTPException) as exc_info:
+        http_helpers._validate_or_400(_CountModel, {"count": "abc"})
+
+    assert exc_info.value.status_code == 400
+    assert "count" in exc_info.value.detail
+
+    ok = http_helpers._validate_or_400(_CountModel, {"count": 3})
+    assert ok.count == 3
+
+
+def test_threaded_validation_detail_uses_shared_formatter() -> None:
+    """Brief: threaded_handlers raises ValueError with the shared detail format.
+
+    Inputs:
+      - A pydantic model validated through threaded_handlers._validate_or_400.
+
+    Outputs:
+      - None; asserts the ValueError detail equals the shared formatter output
+        (audit #65: one formatting implementation, two exception surfaces).
+    """
+
+    from pydantic import BaseModel, ValidationError
+
+    from foghorn.servers.webserver import threaded_handlers
+
+    class _CountModel(BaseModel):
+        count: int
+
+    with pytest.raises(ValueError) as exc_info:
+        threaded_handlers._validate_or_400(_CountModel, {"count": "abc"})
+
+    assert "count" in str(exc_info.value)
+
+    try:
+        _CountModel.model_validate({"count": "abc"})
+    except ValidationError as exc:
+        assert str(exc_info.value) == http_helpers._format_validation_error(exc)
+    else:
+        raise AssertionError("expected ValidationError")

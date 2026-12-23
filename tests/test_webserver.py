@@ -2814,7 +2814,8 @@ def test_ensure_web_auth_token_helper_generates_once_and_skips_existing(capsys) 
       - capsys: pytest capture fixture.
 
     Outputs:
-      - Generates a 32-char token once and prints it to stdout; leaves existing tokens unchanged; ignores non-token modes.
+      - Generates a 32-char token once without printing it; leaves existing
+        tokens unchanged; ignores non-token modes.
     """
 
     from foghorn.servers.webserver.http_helpers import ensure_web_auth_token
@@ -2832,7 +2833,8 @@ def test_ensure_web_auth_token_helper_generates_once_and_skips_existing(capsys) 
     assert generated is not None
     assert len(generated) == 32
     assert cfg_missing["auth"]["token"] == generated
-    assert generated in capsys.readouterr().out
+    # The generated token is never printed to stdout (secret-free logging).
+    assert generated not in capsys.readouterr().out
     # Second call is a no-op.
     assert ensure_web_auth_token(cfg_missing) is None
 
@@ -2845,7 +2847,7 @@ def test_token_auth_auto_generates_token_when_missing(capsys) -> None:
       - capsys: pytest capture fixture.
 
     Outputs:
-      - A 32-character token is written into config and printed to stdout.
+      - A 32-character token is written into config and NOT printed to stdout.
       - /stats requires the generated token (401 without, 200 with).
     """
 
@@ -2867,7 +2869,8 @@ def test_token_auth_auto_generates_token_when_missing(capsys) -> None:
     token = str(cfg["server"]["http"]["auth"].get("token") or "")
     assert len(token) == 32
     assert token.isalnum()
-    assert token in capsys.readouterr().out
+    # The generated token must never leak to stdout/logs.
+    assert token not in capsys.readouterr().out
 
     client = TestClient(app)
     denied = client.get("/stats")
@@ -3052,6 +3055,86 @@ def test_fastapi_cors_headers_when_enabled(monkeypatch) -> None:
     # FastAPI/Starlette normalize header casing; use case-insensitive access.
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "https://example.com"
+
+
+def test_create_app_cors_enabled_requires_non_empty_allowlist() -> None:
+    """Brief: CORS enabled with an empty allowlist fails closed.
+
+    Inputs:
+      - server.http.cors enabled without any allowlist origins.
+
+    Outputs:
+      - ValueError naming server.http.cors.allowlist; no app is built.
+    """
+
+    cfg = {
+        "server": {
+            "http": {
+                "enabled": True,
+                "cors": {"enabled": True},
+            }
+        }
+    }
+    with pytest.raises(ValueError, match=r"server\.http\.cors\.allowlist"):
+        create_app(stats=None, config=cfg, log_buffer=RingBuffer())
+
+
+def test_create_app_cors_wildcard_requires_loopback_bind() -> None:
+    """Brief: The wildcard CORS origin is only allowed on loopback binds.
+
+    Inputs:
+      - Two configs: wildcard CORS on 127.0.0.1 and on 0.0.0.0.
+
+    Outputs:
+      - The loopback config builds the app; the public bind raises ValueError
+        naming server.http.cors.allowlist.
+    """
+
+    loopback_cfg = {
+        "server": {
+            "http": {
+                "enabled": True,
+                "host": "127.0.0.1",
+                "cors": {"enabled": True, "allowlist": ["*"]},
+            }
+        }
+    }
+    app = create_app(stats=None, config=loopback_cfg, log_buffer=RingBuffer())
+    assert app is not None
+
+    public_cfg = {
+        "server": {
+            "http": {
+                "enabled": True,
+                "host": "0.0.0.0",
+                "cors": {"enabled": True, "allowlist": ["*"]},
+            }
+        }
+    }
+    with pytest.raises(ValueError, match=r"server\.http\.cors\.allowlist"):
+        create_app(stats=None, config=public_cfg, log_buffer=RingBuffer())
+
+
+def test_create_app_cors_disabled_is_unchanged() -> None:
+    """Brief: CORS disabled never validates the allowlist.
+
+    Inputs:
+      - cors enabled=False with no allowlist.
+
+    Outputs:
+      - App builds without raising.
+    """
+
+    cfg = {
+        "server": {
+            "http": {
+                "enabled": True,
+                "cors": {"enabled": False},
+            }
+        }
+    }
+    app = create_app(stats=None, config=cfg, log_buffer=RingBuffer())
+    assert app is not None
 
 
 def test_start_webserver_returns_none_when_disabled() -> None:
@@ -3461,6 +3544,155 @@ def test_save_config_400_when_raw_yaml_missing(tmp_path) -> None:
     assert resp.status_code == 400
     detail = resp.json()["detail"]
     assert "raw_yaml: Field required" in detail
+
+
+def test_save_config_reports_restore_error_when_backup_restore_fails(
+    tmp_path, monkeypatch
+) -> None:
+    """Brief: Save 400 detail includes the restore failure reason.
+
+    Inputs:
+      - load_config_from_disk patched to raise; os.replace patched to fail
+        during the backup restore.
+
+    Outputs:
+      - HTTP 400 whose detail mentions restored_backup=False and the
+        restore_error text; the failure is also logged.
+    """
+
+    from foghorn import runtime_config
+    from foghorn.servers.webserver import routes_core as routes_core_mod
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("server: {}\n", encoding="utf-8")
+
+    def _fake_safe_write_raw_yaml(**kwargs) -> None:
+        Path(kwargs["dst_path"]).write_text(str(kwargs["raw_yaml"]), encoding="utf-8")
+        Path(kwargs["backup_path"]).write_text("backup-data", encoding="utf-8")
+
+    monkeypatch.setattr(
+        routes_core_mod._config_persistence,
+        "safe_write_raw_yaml",
+        _fake_safe_write_raw_yaml,
+    )
+    monkeypatch.setattr(
+        runtime_config,
+        "load_config_from_disk",
+        lambda **_kw: (_ for _ in ()).throw(ValueError("bad-config")),
+    )
+    monkeypatch.setattr(
+        routes_core_mod.os,
+        "replace",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("replace-failed")),
+    )
+
+    app = create_app(
+        stats=None,
+        config={"webserver": {"enabled": True}},
+        log_buffer=RingBuffer(),
+        config_path=str(cfg_path),
+    )
+    client = TestClient(app)
+
+    resp = client.post("/config/save", json={"raw_yaml": "invalid: ["})
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "restored_backup=False" in detail
+    assert "restore_error=" in detail
+    assert "replace-failed" in detail
+
+
+def test_root_index_rejects_symlinked_index_html(tmp_path) -> None:
+    """Brief: / returns 404 when index.html is a symlink escaping www_root.
+
+    Inputs:
+      - www_root whose index.html points at a file outside the root.
+
+    Outputs:
+      - HTTP 404 "index not found" instead of serving the outside file.
+    """
+
+    import os
+
+    html_dir = tmp_path / "html"
+    html_dir.mkdir()
+    outside = tmp_path / "outside-index.html"
+    outside.write_text("<html>outside</html>", encoding="utf-8")
+    (html_dir / "index.html").symlink_to(outside)
+
+    app = create_app(
+        stats=None,
+        config={"webserver": {"enabled": True}},
+        log_buffer=RingBuffer(),
+    )
+    app.state.www_root = os.fspath(html_dir)
+    client = TestClient(app)
+
+    for path in ["/", "/index.html"]:
+        resp = client.get(path)
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "index not found"
+
+
+def test_zone_records_compact_body_is_size_capped(monkeypatch) -> None:
+    """Brief: The compact endpoint enforces the admin JSON body cap.
+
+    Inputs:
+      - Small, empty and oversized bodies posted to
+        /api/v1/plugins/demo/zone_records/compact.
+
+    Outputs:
+      - Small bodies compact the named zone; an empty body still compacts
+        with zone=None; oversized bodies get 413 "request body too large"
+        without being read into memory.
+    """
+
+    from foghorn.security_limits import MAX_ADMIN_JSON_BODY_BYTES
+    from foghorn.servers.webserver import routes_core as routes_core_mod
+
+    monkeypatch.setattr(
+        routes_core_mod._admin_logic,
+        "build_plugin_zone_records_compact_payload",
+        lambda _plugins, plugin_name, zone=None: {
+            "plugin": plugin_name,
+            "action": "compact_journals",
+            "zone": zone,
+            "result": {},
+            "summary": {"requested_zones": 0, "successful": 0, "failed": 0},
+        },
+    )
+
+    cfg = {"server": {"http": {"enabled": True}}}
+    app = create_app(stats=None, config=cfg, log_buffer=RingBuffer())
+    client = TestClient(app)
+    url = "/api/v1/plugins/demo/zone_records/compact"
+
+    small = client.post(url, json={"zone": "example.com"})
+    assert small.status_code == 200
+    assert small.json()["zone"] == "example.com"
+
+    empty = client.post(url)
+    assert empty.status_code == 200
+    assert empty.json()["zone"] is None
+
+    invalid = client.post(
+        url, content=b"{not json", headers={"content-type": "application/json"}
+    )
+    assert invalid.status_code == 400
+    assert invalid.json()["detail"] == "invalid JSON body"
+
+    non_object = client.post(
+        url, content=b"[1, 2]", headers={"content-type": "application/json"}
+    )
+    assert non_object.status_code == 400
+    assert non_object.json()["detail"] == "request body must be a JSON object"
+
+    oversize = b'{"zone": "' + b"x" * (MAX_ADMIN_JSON_BODY_BYTES + 1) + b'"}'
+    too_large = client.post(
+        url, content=oversize, headers={"content-type": "application/json"}
+    )
+    assert too_large.status_code == 413
+    assert "request body too large" in too_large.json()["detail"]
 
 
 def test_root_index_404_when_disabled(tmp_path) -> None:
@@ -4127,7 +4359,10 @@ def test_resolve_admin_tls_files_requires_both_or_neither() -> None:
     assert web_mgmt._resolve_admin_tls_files({}) == (None, None)
     assert web_mgmt._resolve_admin_tls_files(
         {"cert_file": "a.pem", "key_file": "a.key"}
-    ) == ("a.pem", "a.key")
+    ) == (
+        "a.pem",
+        "a.key",
+    )
     try:
         web_mgmt._resolve_admin_tls_files({"cert_file": "a.pem"})
         raise AssertionError("expected ValueError")
@@ -4422,10 +4657,12 @@ def test_start_webserver_warns_for_public_openapi_and_docs_exposure(
 
 
 def test_start_webserver_warns_for_permissive_public_cors(monkeypatch, caplog) -> None:
-    """Brief: start_webserver warns on wildcard/credentialed CORS for public bind.
+    """Brief: start_webserver warns on credentialed CORS for public bind.
 
     Inputs:
-      - Config with non-loopback host and permissive CORS settings.
+      - Config with non-loopback host and credentialed CORS settings. Wildcard
+        allowlists on public binds are refused earlier by create_app (see
+        test_create_app_cors_wildcard_requires_loopback_bind).
 
     Outputs:
       - Warning log mentions permissive CORS exposure.
@@ -4463,7 +4700,7 @@ def test_start_webserver_warns_for_permissive_public_cors(monkeypatch, caplog) -
                 "auth": {"mode": "token", "token": "abc123"},
                 "cors": {
                     "enabled": True,
-                    "allowlist": ["*"],
+                    "allowlist": ["https://example.com"],
                     "allow_credentials": True,
                 },
                 "enable_schema": False,
@@ -4482,16 +4719,73 @@ def test_start_webserver_warns_for_permissive_public_cors(monkeypatch, caplog) -
     )
 
 
-def test_start_webserver_warns_for_public_threaded_fallback(
+def test_start_webserver_refuses_public_threaded_fallback_without_opt_in(
     monkeypatch, caplog
 ) -> None:
-    """Brief: start_webserver warns when threaded fallback serves public bind.
+    """Brief: start_webserver refuses threaded fallback on public bind (fail closed).
 
     Inputs:
-      - Config with non-loopback host and asyncio disabled.
+      - Config with non-loopback host, asyncio disabled, and no
+        server.limits.allow_unsafe_threaded_listeners opt-in.
 
     Outputs:
-      - Warning log mentions non-loopback threaded fallback.
+      - None; warnings name the disabled threaded fallback and the refusal,
+        and the fake threaded starter is never reached.
+    """
+
+    import foghorn.servers.webserver.core as web_core
+
+    def fake_threaded(stats, config, log_buffer, config_path=None):
+        raise AssertionError("threaded fallback must not start on refusal path")
+
+    monkeypatch.setattr(
+        web_core,
+        "_start_admin_server_threaded",
+        fake_threaded,
+        raising=True,
+    )
+
+    cfg = {
+        "foghorn": {"use_asyncio": False},
+        "server": {
+            "http": {
+                "enabled": True,
+                "host": "0.0.0.0",
+                "port": 0,
+                "auth": {"mode": "token", "token": "abc123"},
+                "enable_schema": False,
+                "enable_docs": False,
+            }
+        },
+    }
+
+    with caplog.at_level("WARNING", logger="foghorn.webserver"):
+        handle = start_webserver(stats=None, config=cfg, log_buffer=RingBuffer())
+
+    assert handle is None
+    assert any(
+        "disabling threaded fallback unless server.limits.allow_unsafe_threaded_listeners=true"
+        in rec.getMessage()
+        for rec in caplog.records
+    )
+    assert any(
+        "Refusing to start admin webserver without uvicorn/FastAPI" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+
+def test_start_webserver_allows_public_threaded_fallback_with_opt_in(
+    monkeypatch, caplog
+) -> None:
+    """Brief: explicit unsafe-threaded opt-in still starts threaded fallback publicly.
+
+    Inputs:
+      - Config with non-loopback host, asyncio disabled, and
+        server.limits.allow_unsafe_threaded_listeners=true.
+
+    Outputs:
+      - WebServerHandle from the threaded fallback; the non-loopback warning
+        is kept so operators still see the exposure.
     """
 
     import foghorn.servers.webserver.core as web_core
@@ -4516,6 +4810,7 @@ def test_start_webserver_warns_for_public_threaded_fallback(
     cfg = {
         "foghorn": {"use_asyncio": False},
         "server": {
+            "limits": {"allow_unsafe_threaded_listeners": True},
             "http": {
                 "enabled": True,
                 "host": "0.0.0.0",
@@ -4523,7 +4818,7 @@ def test_start_webserver_warns_for_public_threaded_fallback(
                 "auth": {"mode": "token", "token": "abc123"},
                 "enable_schema": False,
                 "enable_docs": False,
-            }
+            },
         },
     }
 

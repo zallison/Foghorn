@@ -437,3 +437,188 @@ def test_log_event_connect_failure(monkeypatch, tmp_path: Path) -> None:
         duration_ms=1.0,
         client_ip=None,
     )
+
+
+def test_from_web_cfg_without_db_path_or_config_path_disables(caplog) -> None:
+    """Brief: Enabled audit without db_path or config_path fails closed.
+
+    Inputs:
+      - caplog: Captures the disable warning.
+
+    Outputs:
+      - None; asserts a disabled logger and a warning naming the
+        server.http.api_request_audit.db_path key.
+    """
+
+    with caplog.at_level("WARNING", logger="foghorn.webserver"):
+        lg = audit.ApiRequestAuditLogger.from_web_cfg({})
+
+    assert lg.enabled is False
+    assert lg.db_path is None
+    assert any(
+        "server.http.api_request_audit.db_path" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+
+def test_from_web_cfg_default_db_path_sits_next_to_config(tmp_path: Path) -> None:
+    """Brief: The default audit DB resolves next to the config file.
+
+    Inputs:
+      - tmp_path: Fixture dir standing in for the config directory.
+
+    Outputs:
+      - None; asserts the enabled logger's db_path is under tmp_path.
+    """
+
+    lg = audit.ApiRequestAuditLogger.from_web_cfg(
+        {}, config_path=str(tmp_path / "foghorn.yaml")
+    )
+    assert lg.enabled is True
+    assert lg.db_path == (tmp_path / "api-request-audit.sqlite3").resolve()
+
+
+def test_log_event_chmods_fresh_db_to_owner_only(tmp_path: Path) -> None:
+    """Brief: A freshly created audit DB is restricted to owner-only mode.
+
+    Inputs:
+      - tmp_path: Fixture dir for the SQLite database.
+
+    Outputs:
+      - None; asserts the db file mode bits are 0600 after first write.
+    """
+
+    db = tmp_path / "audit.sqlite3"
+    lg = audit.ApiRequestAuditLogger(enabled=True, db_path=db)
+    lg.log_event(
+        method="GET",
+        path="/api/v1/health",
+        query={},
+        headers={},
+        body=None,
+        status_code=200,
+        duration_ms=1.0,
+        client_ip="127.0.0.1",
+    )
+
+    assert db.exists()
+    assert db.stat().st_mode & 0o777 == 0o600
+
+
+def test_log_event_leaves_existing_db_mode_untouched(tmp_path: Path) -> None:
+    """Brief: Pre-existing audit DBs keep their permissions (no chmod churn).
+
+    Inputs:
+      - tmp_path: Fixture dir with a pre-created 0640 database file.
+
+    Outputs:
+      - None; asserts the mode stays 0640 after logging.
+    """
+
+    db = tmp_path / "audit.sqlite3"
+    db.write_bytes(b"")
+    db.chmod(0o640)
+    lg = audit.ApiRequestAuditLogger(enabled=True, db_path=db)
+    lg.log_event(
+        method="GET",
+        path="/api/v1/health",
+        query={},
+        headers={},
+        body=None,
+        status_code=200,
+        duration_ms=1.0,
+        client_ip="127.0.0.1",
+    )
+
+    assert db.stat().st_mode & 0o777 == 0o640
+
+
+def test_log_event_redacts_raw_yaml_body_secrets(tmp_path: Path) -> None:
+    """Brief: raw_yaml request bodies have sensitive YAML values redacted.
+
+    Inputs:
+      - tmp_path: Fixture dir for the SQLite database.
+
+    Outputs:
+      - None; asserts the secret token value never lands in body_json while
+        non-sensitive YAML structure is preserved.
+    """
+
+    db = tmp_path / "audit.sqlite3"
+    lg = audit.ApiRequestAuditLogger(enabled=True, db_path=db)
+    lg.log_event(
+        method="POST",
+        path="/api/v1/config/save",
+        query={},
+        headers={},
+        body={
+            "raw_yaml": (
+                "server:\n"
+                "  http:\n"
+                "    auth:\n"
+                "      token: hunter2\n"
+                "  listen: {}\n"
+            )
+        },
+        status_code=200,
+        duration_ms=1.0,
+        client_ip="127.0.0.1",
+    )
+
+    conn = sqlite3.connect(str(db))
+    try:
+        body_json = conn.execute("SELECT body_json FROM api_request_audit").fetchone()[
+            0
+        ]
+    finally:
+        conn.close()
+
+    assert body_json is not None
+    assert "hunter2" not in str(body_json)
+    assert "[REDACTED:sha256:" in str(body_json)
+    assert "listen: {}" in str(body_json)
+
+
+def test_redact_yaml_text_block_scalar_and_list_items() -> None:
+    """Brief: Block scalars under sensitive keys and list items are redacted.
+
+    Inputs:
+      - None; raw YAML text samples.
+
+    Outputs:
+      - None; asserts secrets are removed in both forms and non-sensitive
+        lines keep their shape.
+    """
+
+    text = (
+        "secrets:\n"
+        "  private_key: |\n"
+        "    -----BEGIN SECRET-----\n"
+        "    topsecret\n"
+        "keys:\n"
+        "  - api_key: abc123\n"
+        "  - name: ok\n"
+    )
+    out = audit._redact_yaml_text(text)
+
+    assert "topsecret" not in out
+    assert "abc123" not in out
+    assert "[REDACTED:sha256:" in out
+    assert "- name: ok" in out
+
+
+def test_redact_sensitive_raw_yaml_key() -> None:
+    """Brief: The raw_yaml key redacts its YAML text payload.
+
+    Inputs:
+      - None; dict body shaped like a config-save request.
+
+    Outputs:
+      - None; asserts the nested YAML secret is replaced by a digest marker
+        while sibling lines survive.
+    """
+
+    out = audit.redact_sensitive({"raw_yaml": "token: hunter2\nother: keep\n"})
+    assert "hunter2" not in out["raw_yaml"]
+    assert "[REDACTED:sha256:" in out["raw_yaml"]
+    assert "other: keep" in out["raw_yaml"]

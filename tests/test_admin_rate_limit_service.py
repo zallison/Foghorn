@@ -283,3 +283,18 @@ def test_get_admin_rate_limit_service_rebuilds_when_plugin_attrs_change() -> Non
         plugins=[plugin],
     )
     assert service_a is not service_b
+
+
+def test_auth_identity_dead_code_removed() -> None:
+    """Brief: The unused auth-identity fragment helper and its hashlib import are gone.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts _auth_identity_fragment no longer exists on the module
+        and hashlib is not imported (audit #33 dead-code removal).
+    """
+
+    assert not hasattr(rl, "_auth_identity_fragment")
+    assert not hasattr(rl, "hashlib")

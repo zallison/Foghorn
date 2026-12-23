@@ -9,7 +9,7 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from typing import Final
+from typing import Any, Callable, Final
 
 from dnslib import QTYPE, RCODE, DNSRecord
 
@@ -17,9 +17,9 @@ from foghorn.security_limits import MAX_DOH_DNS_MESSAGE_BYTES
 from foghorn.servers.transports.dot import DoTError, get_dot_pool
 from foghorn.servers.transports.tcp import TCPError, get_tcp_pool, tcp_query
 from foghorn.utils import dns_names
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from .dns_runtime_state import DNSRuntimeState
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 logger = logging.getLogger("foghorn.server")
 
@@ -443,7 +443,7 @@ def _warn_upstream_skip_once_with_health(
     upstream_key: str,
     upstream_health: str,
     fmt: str,
-    *args,
+    *args: object,
 ) -> None:
     """Brief: Emit deduplicated upstream skip warning with health context.
 
@@ -461,7 +461,7 @@ def _warn_upstream_skip_once_with_health(
     )
 
 
-def _warn_upstream_skip_once(upstream_key: str, fmt: str, *args) -> None:
+def _warn_upstream_skip_once(upstream_key: str, fmt: str, *args: object) -> None:
     """Brief: Log a skip warning only once per upstream until it succeeds again.
 
     Inputs:
@@ -551,7 +551,9 @@ def _all_upstreams_failed_key(upstreams: list[dict]) -> str:
     return "|".join(sorted(keys))
 
 
-def _warn_all_upstreams_failed_once(all_failed_key: str, fmt: str, *args) -> bool:
+def _warn_all_upstreams_failed_once(
+    all_failed_key: str, fmt: str, *args: object
+) -> bool:
     """Brief: Log aggregate all-failed warning once per upstream set until recovery.
 
     Inputs:
@@ -620,11 +622,11 @@ def _send_query_with_failover_impl(
     *,
     outbound_wire: bytes | None = None,
     client_tsig_passthrough: bool = False,
-    get_dot_pool_fn=get_dot_pool,
-    get_tcp_pool_fn=get_tcp_pool,
-    tcp_query_fn=tcp_query,
-    dot_error_cls=DoTError,
-    tcp_error_cls=TCPError,
+    get_dot_pool_fn: Callable[..., Any] = get_dot_pool,
+    get_tcp_pool_fn: Callable[..., Any] = get_tcp_pool,
+    tcp_query_fn: Callable[..., Any] = tcp_query,
+    dot_error_cls: type[Exception] = DoTError,
+    tcp_error_cls: type[Exception] = TCPError,
 ) -> tuple[bytes | None, dict | None, str]:
     """Brief: Send a DNS query with upstream failover and optional fan-out.
 
@@ -1122,9 +1124,7 @@ def _send_query_with_failover_impl(
                     port,
                 )
                 try:
-                    from foghorn.servers.transports.udp import (
-                        udp_query as _udp_query,
-                    )
+                    from foghorn.servers.transports.udp import udp_query as _udp_query
 
                     no_edns_query = DNSRecord.parse(query.pack())
                     no_edns_query.ar = [

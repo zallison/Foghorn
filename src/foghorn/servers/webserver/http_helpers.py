@@ -13,13 +13,61 @@ import string
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from fastapi import HTTPException, Request, status
+from pydantic import ValidationError
 
 from .stats_helpers import _utc_now_iso
 
 logger = logging.getLogger("foghorn.webserver")
+
+# Attribute name used by the audit middleware to signal that it consumed an
+# oversized request body without stashing it (request._body) for handlers;
+# downstream body readers check it to return 413 instead of a stream error.
+_AUDIT_BODY_OMITTED_ATTR = "_audit_body_omitted_too_large"
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    """Brief: Format the first pydantic validation error as a 'loc: msg' detail.
+
+    Inputs:
+      - exc: Pydantic ValidationError raised by model_validate.
+
+    Outputs:
+      - Detail string combining the first error's location and message.
+    """
+
+    first: Any = {}
+    if exc.errors():
+        first = exc.errors()[0]
+    loc = ".".join(str(x) for x in first.get("loc", ()))
+    msg = first.get("msg", "invalid input")
+    return f"{loc}: {msg}" if loc else str(msg)
+
+
+def _validate_or_400(model_cls: Any, data: Any) -> Any:
+    """Brief: Validate external input with a pydantic model, raising HTTP 400.
+
+    Inputs:
+      - model_cls: pydantic model class.
+      - data: raw input dict/values.
+
+    Outputs:
+      - Validated model instance.
+
+    Raises:
+      - HTTPException(400) when validation fails.
+    """
+
+    try:
+        return model_cls.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_format_validation_error(exc),
+        ) from exc
+
 
 # Multi-page admin UI asset extensions and content-type fallbacks.
 _STATIC_CONTENT_TYPE_BY_EXT: dict[str, str] = {
@@ -140,9 +188,13 @@ def resolve_www_file(www_root: str, rel_path: str) -> str | None:
         www_root; None when missing, not a file, or outside www_root.
 
     Notes:
-      - Rejects empty paths and path-traversal attempts via abspath containment.
-      - Used by FastAPI and threaded static handlers for the multi-page admin UI
-        (html/, js/, assets/, css).
+      - Rejects empty paths, lexical path-traversal attempts, and symlinks
+        whose resolved target escapes www_root (realpath containment).
+      - www_root must contain public admin UI assets only: the static
+        catch-all route is unauthenticated, so any file reachable under
+        www_root is readable without credentials.
+      - Used by FastAPI and threaded static handlers for the multi-page admin
+        UI (html/, js/, assets/, css).
     """
 
     if not isinstance(rel_path, str):
@@ -154,6 +206,12 @@ def resolve_www_file(www_root: str, rel_path: str) -> str | None:
     root_abs = os.path.abspath(str(www_root or ""))
     candidate = os.path.abspath(os.path.join(root_abs, rel))
     if not candidate.startswith(root_abs + os.sep):
+        return None
+    root_real = os.path.realpath(root_abs)
+    candidate_real = os.path.realpath(candidate)
+    if candidate_real != root_real and not candidate_real.startswith(
+        root_real + os.sep
+    ):
         return None
     if not os.path.isfile(candidate):
         return None
@@ -223,25 +281,59 @@ def basic_auth_credentials_configured(auth_cfg: dict[str, Any] | None) -> bool:
     return False
 
 
+def _token_secret_ref_labels(ref: object) -> str:
+    """Brief: Describe a token_secret ref by identity fields only.
+
+    Inputs:
+      - ref: auth.token_secret value (mapping {id|backend, key} or string).
+
+    Outputs:
+      - Short label like "id=local-files key=admin-api" for error messages.
+        Never includes secret material.
+    """
+
+    if isinstance(ref, dict):
+        parts = []
+        for field in ("id", "backend", "key"):
+            value = ref.get(field)
+            if value is not None and str(value).strip():
+                parts.append(f"{field}={str(value).strip()}")
+        return " ".join(parts) or "<unrecognized ref>"
+    if ref is not None and str(ref).strip():
+        return f"ref={str(ref).strip()}"
+    return "<empty ref>"
+
+
 def ensure_web_auth_token(
     web_cfg: dict[str, Any] | None,
     *,
     length: int = 32,
+    token_file: str | None = None,
 ) -> str | None:
     """Brief: Ensure server.http.auth.token exists when auth.mode is token.
 
     Inputs:
       - web_cfg: server.http mapping (mutated in place when a token is generated).
       - length: Generated token length (default 32).
+      - token_file: Optional path for a 0600 handoff file holding the generated
+        token (see foghorn.utils.token_handoff); the ``foghorn token`` CLI
+        action prints it. Never receives inline-configured or secret-resolved
+        tokens.
 
     Outputs:
       - str | None: Newly generated token when one was created; otherwise None.
 
+    Raises:
+      - ValueError: when auth.token_secret is configured but cannot be resolved
+        (backend error or empty result). Fail closed: never fall through to
+        generating an unknown token that the operator did not configure.
+
     Notes:
       - Acts when auth.mode is 'token' (the default when unset) and token is
         missing/blank.
-      - Resolves auth.token_secret via secrets backends when present.
-      - Prints the generated token to stdout so operators can retrieve it once.
+      - The generated token is never logged or printed; it is handed off via
+        ``token_file`` (owner-only) when provided, and a secret-free warning
+        points operators at ``foghorn token``.
     """
 
     if not isinstance(web_cfg, dict):
@@ -259,16 +351,24 @@ def ensure_web_auth_token(
     # Prefer secrets-backed token when configured and inline token is blank.
     existing = str(auth_cfg.get("token") or "").strip()
     if not existing and auth_cfg.get("token_secret") is not None:
+        ref_label = _token_secret_ref_labels(auth_cfg.get("token_secret"))
         try:
             from foghorn.plugins.secrets.resolve import resolve_token_value
 
             resolved = resolve_token_value(auth_cfg)
-        except Exception:
-            resolved = None
-        if resolved:
-            auth_cfg["token"] = str(resolved)
-            web_cfg["auth"] = auth_cfg
-            return None
+        except Exception as exc:
+            raise ValueError(
+                "server.http.auth.token_secret configured but could not be "
+                f"resolved ({ref_label}): {exc}"
+            ) from exc
+        if not resolved or not str(resolved).strip():
+            raise ValueError(
+                "server.http.auth.token_secret configured but resolved to no "
+                f"token ({ref_label}); set auth.token or fix the secret ref"
+            )
+        auth_cfg["token"] = str(resolved)
+        web_cfg["auth"] = auth_cfg
+        return None
 
     existing = str(auth_cfg.get("token") or "").strip()
     if existing:
@@ -283,9 +383,24 @@ def ensure_web_auth_token(
     auth_cfg["token"] = generated
     web_cfg["auth"] = auth_cfg
 
-    print(
-        "server.http.auth.mode=token but no token was configured; "
-        f"generated a temporary token (store this securely): {generated}"
+    if token_file:
+        try:
+            from foghorn.utils.token_handoff import write_token_file
+
+            write_token_file(token_file, generated)
+        except OSError as exc:
+            logger.warning(
+                "Generated a temporary admin token but could not write the "
+                "handoff file %s (%s); set server.http.auth.token explicitly "
+                "or fix the file location",
+                token_file,
+                exc,
+            )
+            return generated
+
+    logger.warning(
+        "server.http.auth.mode=token but no token was configured; generated a "
+        "temporary token that is never logged — retrieve it with: foghorn token"
     )
     return generated
 
@@ -594,7 +709,12 @@ def _evaluate_web_auth(
             from foghorn.plugins.secrets.resolve import resolve_token_value
 
             token = resolve_token_value(auth_cfg)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "token_secret resolution failed for admin auth (%s): %s",
+                _token_secret_ref_labels(auth_cfg.get("token_secret")),
+                exc,
+            )
             token = None
     if not token:
         return False, 500, "webserver.auth.token not configured", None
@@ -622,7 +742,9 @@ def _evaluate_web_auth(
     return True, None, None, None
 
 
-def _build_auth_dependency(web_cfg: dict[str, Any], *, default_mode: str = "token"):
+def _build_auth_dependency(
+    web_cfg: dict[str, Any], *, default_mode: str = "token"
+) -> Callable[[Request], Awaitable[None]]:
     """Build a FastAPI dependency enforcing optional admin auth.
 
     Inputs:
@@ -697,3 +819,87 @@ def _schedule_process_signal(
     timer = threading.Timer(float(delay_seconds), _send)
     timer.daemon = True
     timer.start()
+
+
+def _config_flag_enabled(value: object) -> bool:
+    """Brief: Normalize config flag values to booleans.
+
+    Inputs:
+      - value: Any scalar-like config value.
+
+    Outputs:
+      - bool: True for truthy values such as true/1/yes/on.
+    """
+
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def _is_hex_hash_like(name: object) -> bool:
+    """Brief: Return True for hash-like labels (12–64 hex characters).
+
+    Inputs:
+      - name: Hostname-like value; only the left-most label is inspected.
+
+    Outputs:
+      - bool: True when the first label looks like a short/long hex hash.
+    """
+
+    token = str(name or "").split(".", 1)[0].lower().strip()
+    if len(token) < 12 or len(token) > 64:
+        return False
+    return all(ch in "0123456789abcdef" for ch in token)
+
+
+def _table_path_from_descriptor(
+    desc: object, table_id: str
+) -> tuple[str, str | None, str]:
+    """Brief: Resolve a table section path and default sort from an admin descriptor.
+
+    Inputs:
+      - desc: Plugin/cache admin UI descriptor (dict-like).
+      - table_id: Section id from the frontend.
+
+    Outputs:
+      - (path, default_sort_key, default_sort_dir)
+    """
+
+    table_id_norm = str(table_id or "").strip()
+    default_sort_key: str | None = None
+    default_sort_dir = "asc"
+
+    if not isinstance(desc, dict):
+        return table_id_norm, default_sort_key, default_sort_dir
+
+    layout = desc.get("layout")
+    if not isinstance(layout, dict):
+        return table_id_norm, default_sort_key, default_sort_dir
+
+    sections = layout.get("sections")
+    if not isinstance(sections, list):
+        return table_id_norm, default_sort_key, default_sort_dir
+
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        if str(sec.get("id") or "") != table_id_norm:
+            continue
+        if str(sec.get("type") or "") != "table":
+            continue
+
+        path = str(sec.get("path") or "").strip()
+
+        sort_hint = sec.get("sort")
+        if sort_hint == "by_calls":
+            default_sort_key = "calls_total"
+            default_sort_dir = "desc"
+
+        return path, default_sort_key, default_sort_dir
+
+    # Descriptor exists but does not define this table_id.
+    return "", default_sort_key, default_sort_dir

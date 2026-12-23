@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 logger = logging.getLogger("foghorn.webserver")
 
@@ -109,6 +109,66 @@ def _digest_text(value: str) -> str:
     return f"[REDACTED:sha256:{digest}]"
 
 
+_YAML_LINE_RE = re.compile(r"^(\s*(?:-\s*)?)([A-Za-z0-9_.\-]+)\s*:\s*(.*)$")
+_YAML_BLOCK_INDICATORS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
+
+
+def _redact_yaml_text(raw_yaml: str) -> str:
+    """Brief: Redact sensitive values inside a raw YAML config document.
+
+    Inputs:
+      - raw_yaml: Raw YAML text captured from an audited request body.
+
+    Outputs:
+      - YAML text where sensitive key values are replaced with digest markers;
+        non-sensitive lines keep their original shape.
+
+    Notes:
+      - Handles inline values and list items (``key: value``, ``- key: value``).
+      - Sensitive keys with empty values or block-scalar indicators redact
+        every subsequent more-indented line.
+    """
+
+    out: list[str] = []
+    redacted_parent_indent: int | None = None
+    for line in raw_yaml.splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+
+        if redacted_parent_indent is not None:
+            if not stripped:
+                out.append(line)
+                continue
+            if indent > redacted_parent_indent:
+                out.append(" " * indent + _digest_text(stripped))
+                continue
+            redacted_parent_indent = None
+
+        match = _YAML_LINE_RE.match(line)
+        if match is None:
+            out.append(line)
+            continue
+        lead, key, value = match.groups()
+        if not _looks_sensitive_key(key):
+            out.append(line)
+            continue
+
+        value_text = value.strip()
+        if value_text in _YAML_BLOCK_INDICATORS:
+            # Block-scalar indicators carry no secret; the body lines below
+            # are redacted line-by-line.
+            redacted_parent_indent = indent
+            out.append(line)
+        elif value_text:
+            out.append(f"{lead}{key}: {_digest_text(value_text)}")
+        else:
+            # Nested mapping or block scalar under a sensitive key: redact the
+            # whole indented body.
+            redacted_parent_indent = indent
+            out.append(line)
+    return "\n".join(out)
+
+
 def redact_sensitive(value: Any, *, key: str | None = None) -> Any:
     """Brief: Recursively redact sensitive fields from a value.
 
@@ -122,6 +182,9 @@ def redact_sensitive(value: Any, *, key: str | None = None) -> Any:
 
     if key is not None and _looks_sensitive_key(key):
         return _digest_text(str(value or ""))
+
+    if key == "raw_yaml" and isinstance(value, str):
+        return _redact_yaml_text(value)
 
     if isinstance(value, dict):
         out: dict[str, Any] = {}
@@ -159,23 +222,29 @@ def redact_headers(headers: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _resolve_default_db_path(config_path: str | None) -> Path:
+def _resolve_default_db_path(config_path: str | None) -> Path | None:
     """Brief: Resolve default SQLite path for API audit logs.
 
     Inputs:
       - config_path: Optional active config file path.
 
     Outputs:
-      - Path to default sqlite file.
+      - Path to the default sqlite file next to the config file, or None when
+        config_path is unknown (no safe default location exists).
+
+    Notes:
+      - The historical ``Path.cwd()`` fallback is intentionally removed: audit
+        rows carry request metadata and must not be scattered into whatever
+        working directory the process happens to start in.
     """
 
     if isinstance(config_path, str) and config_path.strip():
         base_dir = Path(config_path).expanduser().resolve().parent
         return base_dir / "api-request-audit.sqlite3"
-    return Path.cwd() / "api-request-audit.sqlite3"
+    return None
 
 
-def _resolve_db_path(web_cfg: Dict[str, Any], config_path: str | None) -> Path:
+def _resolve_db_path(web_cfg: Dict[str, Any], config_path: str | None) -> Path | None:
     """Brief: Resolve configured SQLite path for API audit logs.
 
     Inputs:
@@ -183,7 +252,10 @@ def _resolve_db_path(web_cfg: Dict[str, Any], config_path: str | None) -> Path:
       - config_path: Optional active config file path.
 
     Outputs:
-      - Path to SQLite database file.
+      - Path to SQLite database file, or None when no explicit db_path is
+        configured and config_path is unknown. An explicit relative db_path
+        still resolves against the config dir (or CWD as last resort) because
+        it is explicit operator intent.
     """
 
     audit_cfg = web_cfg.get("api_request_audit")
@@ -256,7 +328,17 @@ class ApiRequestAuditLogger:
         if not enabled:
             return cls(enabled=False, db_path=None)
 
+        explicit_db_path = isinstance(audit_cfg, dict) and bool(
+            str(audit_cfg.get("db_path") or "").strip()
+        )
         db_path = _resolve_db_path(web_cfg, config_path)
+        if db_path is None:
+            # Fail closed: without an explicit db_path and without a config
+            # file there is no safe default location for the audit database.
+            logger.warning(
+                "API request audit is enabled but server.http.api_request_audit.db_path is unset and no config file path is known; disabling audit logging (set server.http.api_request_audit.db_path explicitly)",
+            )
+            return cls(enabled=False, db_path=None)
         retention_max_records: int | None = int(_DEFAULT_AUDIT_RETENTION_MAX_RECORDS)
         retention_max_age_seconds: float | None = None
         retention_max_db_bytes: int | None = int(_DEFAULT_AUDIT_RETENTION_MAX_DB_BYTES)
@@ -310,9 +392,6 @@ class ApiRequestAuditLogger:
                     retention_prune_every_n_inserts = int(
                         _DEFAULT_AUDIT_RETENTION_PRUNE_EVERY_N_INSERTS
                     )
-        explicit_db_path = isinstance(audit_cfg, dict) and bool(
-            str(audit_cfg.get("db_path") or "").strip()
-        )
         explicit_retention_cfg = bool(
             isinstance(audit_cfg, dict)
             and (
@@ -324,8 +403,9 @@ class ApiRequestAuditLogger:
         )
         if not explicit_db_path or not explicit_retention_cfg:
             logger.warning(
-                "API request audit is enabled with implicit defaults (db_path=%s retention_configured=%s); consider explicitly setting api_request_audit.db_path and retention limits",
+                "API request audit is enabled with implicit defaults (db_path=%s resolved=%s retention_configured=%s); explicitly set server.http.api_request_audit.db_path and server.http.api_request_audit.retention_max_records/retention_max_age_seconds/retention_max_db_bytes",
                 "set" if explicit_db_path else "default",
+                str(db_path),
                 explicit_retention_cfg,
             )
         return cls(
@@ -475,6 +555,32 @@ class ApiRequestAuditLogger:
                 continue
         return int(total)
 
+    def _chmod_owner_only_db_files(self) -> None:
+        """Brief: Restrict freshly created audit DB files to owner-only access.
+
+        Inputs:
+          - None (operates on self.db_path plus its -wal/-shm sidecars).
+
+        Outputs:
+          - None. Best effort: missing sidecars are skipped and chmod failures
+            are logged so request auditing continues.
+        """
+
+        if self.db_path is None:
+            return
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self.db_path) + suffix)
+            try:
+                p.chmod(0o600)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    "Failed to restrict API audit DB permissions for %s: %s",
+                    p,
+                    exc,
+                )
+
     def _set_allow_delete_for_prune(
         self, conn: sqlite3.Connection, *, enabled: bool
     ) -> None:
@@ -617,6 +723,10 @@ class ApiRequestAuditLogger:
         if not is_api_request_path(path):
             return
 
+        # Detect a freshly created database so the files can be restricted to
+        # owner-only access before any request data is written.
+        fresh_db = not Path(self.db_path).exists()
+
         created_at = _iso_utc_now()
         created_at_ts = datetime.now(timezone.utc).timestamp()
         safe_query = redact_sensitive(dict(query or {}))
@@ -639,6 +749,8 @@ class ApiRequestAuditLogger:
                 try:
                     conn.execute("PRAGMA journal_mode=WAL")
                     self._ensure_schema(conn)
+                    if fresh_db:
+                        self._chmod_owner_only_db_files()
                     now_ts = float(created_at_ts)
                     if self._retention_enabled():
                         if (

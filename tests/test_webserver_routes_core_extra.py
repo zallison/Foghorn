@@ -242,18 +242,18 @@ def test_admin_config_verify_happy_and_error_paths(monkeypatch) -> None:
     assert resp3.json()["detail"] == "bad yaml"
 
 
-def _config_app() -> FastAPI:
+def _config_app(*, enable_admin: bool = False) -> FastAPI:
     """Brief: Build a bare FastAPI app with config routes registered.
 
     Inputs:
-      - None.
+      - enable_admin: Register control-plane mutation endpoints (save/reload/restart).
 
     Outputs:
       - FastAPI application exposing the /api/v1/config endpoints.
     """
 
     app = FastAPI()
-    routes_core._register_config_routes(app, lambda: None)
+    routes_core._register_config_routes(app, lambda: None, enable_admin=enable_admin)
     return app
 
 
@@ -354,6 +354,184 @@ def test_admin_json_body_branches(monkeypatch) -> None:
     resp5 = client.post("/api/v1/admin/rate_limit/clear")
     assert resp5.status_code == 200
     assert resp5.json()["cleared"] == 0
+
+
+def test_read_admin_json_body_sentinel_returns_413() -> None:
+    """Brief: The audit-omission sentinel short-circuits the body reader with 413.
+
+    Inputs:
+      - Fake requests carrying the omission sentinel (instance attribute and
+        ASGI scope variants) and streams that raise if read.
+
+    Outputs:
+      - None; asserts HTTPException 413 before any stream is touched.
+    """
+
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from foghorn.servers.webserver import routes_core as rc
+
+    class _SentinelRequest:
+        headers: dict[str, str] = {}
+        _audit_body_omitted_too_large = True
+
+        def stream(self):
+            raise AssertionError("stream must not be read for sentinel requests")
+
+    class _ScopeSentinelRequest:
+        headers: dict[str, str] = {}
+        scope: dict[str, object] = {"_audit_body_omitted_too_large": True}
+
+        def stream(self):
+            raise AssertionError("stream must not be read for sentinel requests")
+
+    for fake in (_SentinelRequest(), _ScopeSentinelRequest()):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(rc._read_admin_json_body(fake))
+        assert exc_info.value.status_code == 413
+        assert "too large" in exc_info.value.detail
+
+
+def test_admin_body_omitted_attr_shared_across_modules() -> None:
+    """Brief: The omission sentinel name is one shared constant across modules.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts http_helpers, core and routes_core reference the same
+        attribute name used by the audit middleware and the body readers.
+    """
+
+    from foghorn.servers.webserver import core as web_core
+    from foghorn.servers.webserver import http_helpers
+    from foghorn.servers.webserver import routes_core as rc
+
+    assert web_core._AUDIT_BODY_OMITTED_ATTR == http_helpers._AUDIT_BODY_OMITTED_ATTR
+    assert rc._AUDIT_BODY_OMITTED_ATTR == http_helpers._AUDIT_BODY_OMITTED_ATTR
+    assert http_helpers._AUDIT_BODY_OMITTED_ATTR == "_audit_body_omitted_too_large"
+
+
+def test_restart_endpoint_clamps_delay_seconds(monkeypatch) -> None:
+    """Brief: /api/v1/restart clamps delay_seconds into [0, 300].
+
+    Inputs:
+      - monkeypatch: Fake allow rate-limit service and signal capture.
+      - Bodies with oversized, negative, NaN, inf and in-range delays.
+
+    Outputs:
+      - None; asserts captured delays are clamped and NaN/inf fall back to 1.0.
+    """
+
+    captured: list[float] = []
+    monkeypatch.setattr(
+        routes_core,
+        "_schedule_process_signal",
+        lambda sig, delay_seconds: captured.append(float(delay_seconds)),
+    )
+    monkeypatch.setattr(
+        routes_core._admin_rate_limit,
+        "get_admin_rate_limit_service",
+        lambda **_kwargs: _FakeRateService(),
+    )
+
+    client = TestClient(_config_app(enable_admin=True))
+
+    resp = client.post("/api/v1/restart", json={"delay_seconds": 10000})
+    assert resp.status_code == 200
+    assert captured[-1] == 300.0
+
+    resp = client.post("/api/v1/restart", json={"delay_seconds": -5})
+    assert resp.status_code == 200
+    assert captured[-1] == 0.0
+
+    # NaN/Infinity literals: Python's json.loads accepts them; the clamp must
+    # fall both back to the default. (httpx refuses to serialize them, so send
+    # the raw body.)
+    resp = client.post(
+        "/api/v1/restart",
+        content=b'{"delay_seconds": NaN}',
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert captured[-1] == 1.0
+
+    resp = client.post(
+        "/api/v1/restart",
+        content=b'{"delay_seconds": Infinity}',
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert captured[-1] == 1.0
+
+    resp = client.post("/api/v1/restart", json={"delay_seconds": 2.5})
+    assert resp.status_code == 200
+    assert captured[-1] == 2.5
+
+
+def test_audit_middleware_sentinel_yields_413_on_chunked_oversized_body(
+    monkeypatch,
+) -> None:
+    """Brief: Chunked oversized JSON bodies yield 413 via the omission sentinel.
+
+    Inputs:
+      - Full create_app (enable_admin) with an enabled audit logger whose
+        db_path is None (log_event no-ops).
+      - A 20KB chunked JSON body: no Content-Length, above the middleware's
+        16KB capture cap, so the stream is consumed but not stashed.
+
+    Outputs:
+      - None; asserts the endpoint reader returns 413 from the sentinel instead
+        of proceeding on the exhausted stream (audit #47).
+    """
+
+    from foghorn.servers.webserver import RingBuffer, create_app
+    from foghorn.servers.webserver.api_request_audit import ApiRequestAuditLogger
+    from tests.helpers.webserver_test_cfg import normalize_web_cfg_layout
+
+    cfg = normalize_web_cfg_layout(
+        {
+            "webserver": {
+                "enabled": True,
+                "auth": {"mode": "none"},
+                "enable_admin": True,
+            },
+            "server": {"http": {"enabled": True, "auth": {"mode": "none"}}},
+        }
+    )
+    app = create_app(
+        stats=None,
+        config=cfg,
+        log_buffer=RingBuffer(),
+        config_path=None,
+        runtime_state=None,
+        plugins=[],
+    )
+    app.state.api_request_audit_logger = ApiRequestAuditLogger(
+        enabled=True, db_path=None
+    )
+
+    monkeypatch.setattr(
+        routes_core._admin_logic,
+        "execute_rate_limit_clear",
+        lambda **_kwargs: {"cleared": 0},
+    )
+
+    def _chunked_body():
+        chunk = b"x" * 4096
+        for _ in range(5):  # 20 KiB total, above the 16_384 middleware cap.
+            yield chunk
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/admin/rate_limit/clear",
+        content=_chunked_body(),
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code == 413
+    assert "too large" in resp.json()["detail"]
 
 
 def test_admin_config_verify_rejects_non_string_raw_yaml(monkeypatch) -> None:
@@ -679,6 +857,11 @@ def test_admin_query_log_export_and_compact(monkeypatch) -> None:
     resp_lim = client.post("/api/v1/admin/query_log/export", json={"limit": -1})
     assert resp_lim.status_code == 400
     assert resp_lim.json()["detail"] == "limit must be > 0"
+
+    # Non-numeric limit is a 400 (no 500 from an unguarded int() coercion).
+    resp_str_lim = client.post("/api/v1/admin/query_log/export", json={"limit": "abc"})
+    assert resp_str_lim.status_code == 400
+    assert resp_str_lim.json()["detail"] == "limit must be an integer"
 
     def _exp_err(**_kw):
         raise routes_core._admin_logic.AdminLogicHttpError(

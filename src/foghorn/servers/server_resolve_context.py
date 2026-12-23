@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from foghorn.utils.exception_logging import warn_suppressed_exception
+
 from .dns_runtime_state import DNSRuntimeState
 from .server_opcode import _ResolveCoreResult
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 if TYPE_CHECKING:
     from foghorn.runtime_config import RuntimeSnapshot
@@ -57,6 +58,7 @@ def _build_handler_from_snapshot(snap: RuntimeSnapshot | None) -> object:
         tsig_mode=str(getattr(snap, "tsig_mode", "optional") or "optional"),
         tsig_keys=list(getattr(snap, "tsig_keys", []) or []),
         tsig_max_fudge_seconds=int(getattr(snap, "tsig_max_fudge_seconds", 300) or 300),
+        tsig_min_algorithm=getattr(snap, "tsig_min_algorithm", None),
         tsig_allow_clients=list(getattr(snap, "tsig_allow_clients", []) or []),
         tsig_listeners=list(getattr(snap, "tsig_listeners", []) or []),
         ecs_enabled=bool(getattr(snap, "ecs_enabled", False)),

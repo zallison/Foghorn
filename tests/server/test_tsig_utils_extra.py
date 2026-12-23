@@ -11,6 +11,7 @@ Outputs:
 from __future__ import annotations
 
 import base64
+import logging
 import sys
 
 import dns.exception
@@ -197,7 +198,7 @@ def test_build_tsig_keyring_skips_non_dict_entries() -> None:
     keyring, by_name = build_tsig_keyring(["not-a-dict", None, 42, *_key_configs()])
 
     assert keyring is not None
-    assert list(by_name.keys()) == [_KEY_NAME_PLAIN]
+    assert list(by_name.keys()) == [_KEY_NAME]
 
 
 def test_build_tsig_keyring_bad_secret_returns_none() -> None:
@@ -214,6 +215,144 @@ def test_build_tsig_keyring_bad_secret_returns_none() -> None:
 
     assert keyring is None
     assert by_name == {}
+
+
+# ---------------------------------------------------------------------------
+# build_tsig_keyring minimum-algorithm floor (#55) and dedupe warnings (#16)
+# ---------------------------------------------------------------------------
+
+
+def test_build_tsig_keyring_refuses_below_floor_algorithm() -> None:
+    """Brief: Legacy hmac-md5/hmac-sha1 keys are refused at the default floor.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts a below-floor key is skipped from the keyring (None when
+        it is the only key) while still reported in by_name, and a warning names
+        the key without the secret.
+    """
+
+    tsig._WARNED_KEYRING_DROPS.clear()
+
+    md5_cfg = [{"name": _KEY_NAME, "secret": _SECRET_B64, "algorithm": "hmac-md5"}]
+    sha1_cfg = [
+        {"name": "sha1-key.example.", "secret": _SECRET_B64, "algorithm": "hmac-sha1"}
+    ]
+
+    records: list[str] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    handler = _Collector(level=logging.WARNING)
+    tsig.logger.addHandler(handler)
+    try:
+        keyring, by_name = build_tsig_keyring(md5_cfg + sha1_cfg)
+    finally:
+        tsig.logger.removeHandler(handler)
+
+    # Both keys are below the hmac-sha256 floor: no usable keyring.
+    assert keyring is None
+    # by_name still reports both configured keys so callers can surface them.
+    assert set(by_name.keys()) == {_KEY_NAME, "sha1-key.example."}
+    # Drop warnings name each skipped key and the floor; secret values never
+    # appear. (The separate normalize weak-algorithm warning is not deduped and
+    # is intentionally left as-is.)
+    assert any(_KEY_NAME_PLAIN in m and "algorithm below" in m for m in records)
+    assert any("sha1-key.example" in m and "algorithm below" in m for m in records)
+    assert not any(_SECRET_B64 in m for m in records)
+
+
+def test_build_tsig_keyring_lowered_floor_accepts_legacy_algorithm() -> None:
+    """Brief: Lowering min_algorithm admits legacy keys for ancient peers.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts an hmac-md5 key builds a usable keyring when the floor is
+        explicitly lowered to hmac-md5.
+    """
+
+    tsig._WARNED_KEYRING_DROPS.clear()
+
+    md5_cfg = [{"name": _KEY_NAME, "secret": _SECRET_B64, "algorithm": "hmac-md5"}]
+
+    keyring, by_name = build_tsig_keyring(md5_cfg, min_algorithm="hmac-md5")
+
+    assert keyring is not None
+    assert list(by_name.keys()) == [_KEY_NAME]
+
+
+def test_build_tsig_keyring_dedupe_warns_once_per_key() -> None:
+    """Brief: Repeated identical keyring drops warn only once.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts the first below-floor build warns and an identical second
+        build is deduped (no second warning), bounding per-query log floods.
+    """
+
+    tsig._WARNED_KEYRING_DROPS.clear()
+
+    md5_cfg = [{"name": _KEY_NAME, "secret": _SECRET_B64, "algorithm": "hmac-md5"}]
+    records: list[str] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    handler = _Collector(level=logging.WARNING)
+    tsig.logger.addHandler(handler)
+    try:
+        build_tsig_keyring(md5_cfg)
+        first_drops = [m for m in records if "skipped TSIG key" in m]
+        build_tsig_keyring(md5_cfg)
+        second_drops = [m for m in records if "skipped TSIG key" in m]
+    finally:
+        tsig.logger.removeHandler(handler)
+
+    assert len(first_drops) >= 1
+    # The identical (name, reason) drop warning is deduped: no additional one.
+    # (The normalize weak-algorithm warning is separate and not deduped.)
+    assert len(second_drops) == len(first_drops)
+
+
+def test_build_tsig_keyring_unknown_min_algorithm_falls_back() -> None:
+    """Brief: An unknown min_algorithm warns and falls back to the default.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None; asserts a typo'd floor cannot silently disable enforcement: the
+        default sha256 floor still refuses an hmac-md5 key, with a warning.
+    """
+
+    tsig._WARNED_KEYRING_DROPS.clear()
+
+    md5_cfg = [{"name": _KEY_NAME, "secret": _SECRET_B64, "algorithm": "hmac-md5"}]
+    records: list[str] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    handler = _Collector(level=logging.WARNING)
+    tsig.logger.addHandler(handler)
+    try:
+        keyring, _by = build_tsig_keyring(md5_cfg, min_algorithm="hmac-sha999")
+    finally:
+        tsig.logger.removeHandler(handler)
+
+    # Unknown floor falls back to sha256, so the md5 key is still refused.
+    assert keyring is None
+    assert any("Unknown TSIG min_algorithm" in m for m in records)
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +417,9 @@ def test_verify_request_tsig_linear_scan_fallback_finds_key(
     """
 
     keyring = dns.tsigkeyring.from_text({_KEY_NAME: _SECRET_B64})
-    monkeypatch.setattr(tsig, "build_tsig_keyring", lambda cfgs: (keyring, {}))
+    monkeypatch.setattr(
+        tsig, "build_tsig_keyring", lambda cfgs, **kwargs: (keyring, {})
+    )
 
     result = verify_request_tsig(_signed_query_wire(), _key_configs())
 
@@ -300,7 +441,9 @@ def test_verify_request_tsig_scan_miss_reports_badkey(
     """
 
     keyring = dns.tsigkeyring.from_text({_KEY_NAME: _SECRET_B64})
-    monkeypatch.setattr(tsig, "build_tsig_keyring", lambda cfgs: (keyring, {}))
+    monkeypatch.setattr(
+        tsig, "build_tsig_keyring", lambda cfgs, **kwargs: (keyring, {})
+    )
 
     result = verify_request_tsig(
         _signed_query_wire(),
@@ -995,15 +1138,17 @@ def test_resolve_features_tsig_keys_import_failure_inline_fallback(
 
 
 def test_resolve_features_tsig_keys_resolver_failure_returns_empty(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
-    """Brief: A raising key-config resolver degrades to [].
+    """Brief: A raising key-config resolver degrades to [] and warns loudly.
 
     Inputs:
       - monkeypatch: Pytest fixture making resolve_tsig_key_configs raise.
+      - caplog: Pytest log-capture fixture.
 
     Outputs:
-      - None; asserts the except branch (lines 596-597).
+      - None; asserts the except branch returns [] and logs a warning naming the
+        configured key names (never secret values) and the exception type (#52).
     """
 
     from foghorn.plugins.resolve.zone_records import update_helpers
@@ -1013,7 +1158,17 @@ def test_resolve_features_tsig_keys_resolver_failure_returns_empty(
 
     monkeypatch.setattr(update_helpers, "resolve_tsig_key_configs", _boom)
 
-    assert resolve_features_tsig_keys({"keys": [{"name": "k", "secret": "s"}]}) == []
+    with caplog.at_level(logging.WARNING, logger=tsig.logger.name):
+        keys = resolve_features_tsig_keys({"keys": [{"name": "k", "secret": "s"}]})
+
+    assert keys == []
+    warning_texts = [rec.getMessage() for rec in caplog.records]
+    assert any(
+        "key resolution failed" in m and "configured_keys" in m for m in warning_texts
+    )
+    # The configured key NAME is reported in configured_keys; the secret value
+    # is never included (only names are extracted).
+    assert any("configured_keys=['k']" in m for m in warning_texts)
 
 
 # ---------------------------------------------------------------------------
@@ -1474,7 +1629,10 @@ def test_verify_response_tsig_wire_signed_success() -> None:
 
     assert verify_response_tsig_wire(
         wire, tsig={"name": _KEY_NAME, "secret": _SECRET_B64}
-    ) == (True, None)
+    ) == (
+        True,
+        None,
+    )
 
 
 def test_verify_response_tsig_wire_unsigned_allowed() -> None:

@@ -258,6 +258,71 @@ def test_save_config_sets_restored_false_when_backup_copy_fails(
     assert "restored_backup=False" in resp.text
 
 
+def test_save_config_uses_unique_tmp_path_and_cleans_leftovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brief: Config save writes through a unique mkstemp tmp and removes leftovers.
+
+    Inputs:
+      - Fake persistence writer recording tmp_path; a raising writer variant.
+
+    Outputs:
+      - None; asserts two saves use distinct tmp paths inside the config dir,
+        a failed save returns 500, and no .new-*.tmp files remain (audit #38).
+    """
+
+    from foghorn import runtime_config
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("server: {}\n", encoding="utf-8")
+
+    seen_tmp_paths: list[str] = []
+
+    def _record_safe_write(**kwargs: Any) -> None:
+        seen_tmp_paths.append(str(kwargs["tmp_path"]))
+
+    monkeypatch.setattr(
+        routes_core_mod._config_persistence,
+        "safe_write_raw_yaml",
+        _record_safe_write,
+    )
+    monkeypatch.setattr(
+        runtime_config, "load_config_from_disk", lambda **_kw: {"server": {}}
+    )
+    monkeypatch.setattr(
+        runtime_config,
+        "analyze_config_change",
+        lambda _desired, current_cfg=None: {"changed": False},
+    )
+
+    app = _create_test_app(config_path=str(cfg_path))
+    client = TestClient(app)
+
+    resp1 = client.post("/api/v1/config/save", json={"raw_yaml": "server: {a: 1}\n"})
+    resp2 = client.post("/api/v1/config/save", json={"raw_yaml": "server: {b: 2}\n"})
+    assert resp1.status_code == 200
+    assert resp2.status_code == 200
+
+    # Audit #38: unique tmp per save (no fixed-path race), inside the config dir.
+    assert len(seen_tmp_paths) == 2
+    assert seen_tmp_paths[0] != seen_tmp_paths[1]
+    assert all(Path(p).parent == tmp_path for p in seen_tmp_paths)
+
+    # The endpoint's finally-cleanup removed the unconsumed tmp files.
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".new-")] == []
+
+    # A failed write still returns 500 and leaves no tmp leftovers.
+    def _raise_write(**_kwargs: Any) -> None:
+        raise OSError("disk-full")
+
+    monkeypatch.setattr(
+        routes_core_mod._config_persistence, "safe_write_raw_yaml", _raise_write
+    )
+    resp3 = client.post("/api/v1/config/save", json={"raw_yaml": "server: {}\n"})
+    assert resp3.status_code == 500
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".new-")] == []
+
+
 def test_save_and_reload_config_branch_matrix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import contextlib
 import math
-
 import os
 import sqlite3
 import time
 from typing import Any, Dict
+
 from foghorn.config.plugin_profiles import resolve_plugin_profile
 
-from .stats_helpers import _find_rate_limit_db_paths_from_config
-from .stats_helpers import _is_rate_limit_plugin_entry
+from .stats_helpers import (
+    _find_rate_limit_db_paths_from_config,
+    _is_rate_limit_plugin_entry,
+)
 from .stats_helpers import logger as _stats_logger
 
 # Reuse the existing webserver logger name for consistency
@@ -18,6 +21,8 @@ _GLOBAL_RPS_DB_KEY = "global"
 _GLOBAL_RPS_LEGACY_DB_KEY = "__global__"
 _GLOBAL_RPS_API_KEY = "global"
 _INVARIANT_WARN_TTL_SECONDS = 60.0
+# Keys are stable path|field fingerprints; the per-key timestamp bounds cache
+# growth and suppresses repeat warnings for the same invariant within the TTL.
 _invariant_warn_cache: Dict[str, float] = {}
 
 
@@ -809,7 +814,7 @@ def _collect_rate_limit_stats(
         try:
             if not os.path.exists(path):
                 continue
-            with sqlite3.connect(path) as conn:
+            with contextlib.closing(sqlite3.connect(path)) as conn:
                 cur = conn.cursor()
                 cur.execute(
                     "SELECT key, avg_rps, max_rps, samples, last_update "
@@ -1218,10 +1223,7 @@ def _collect_rate_limit_stats(
                 # A one-sample skew is expected occasionally because global/key
                 # profile rows are updated in separate commits.
                 if int(max_non_global_samples - global_samples) > 1:
-                    warn_key = (
-                        f"{path}|samples|{global_samples}|{max_non_global_samples}|"
-                        f"{max_non_global_samples_key}|{global_profile.get('last_update', '')}"
-                    )
+                    warn_key = f"{path}|samples"
                     if _should_emit_invariant_warning(warn_key, now_for_warn):
                         logger.warning(
                             "rate_limit invariant violated db_path=%s field=samples global=%s global_key=%s max_key_value=%s max_key_name=%s global_last_update=%s key_last_update=%s; normalizing global samples",
@@ -1286,10 +1288,7 @@ def _collect_rate_limit_stats(
                 )
                 if global_value >= max_non_global_value:
                     continue
-                warn_key = (
-                    f"{path}|{canonical_metric}|{global_value:.4f}|{max_non_global_value:.4f}|"
-                    f"{max_non_global_key}|{global_profile.get('last_update', '')}"
-                )
+                warn_key = f"{path}|{canonical_metric}"
                 if _should_emit_invariant_warning(warn_key, now_for_warn):
                     logger.warning(
                         "rate_limit invariant violated db_path=%s field=%s global=%.4f global_key=%s max_key_value=%.4f max_key_name=%s global_last_update=%s key_last_update=%s; normalizing global value",

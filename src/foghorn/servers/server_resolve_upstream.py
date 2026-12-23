@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 import random
 import time as _time
-from typing import Any
+from typing import Any, Callable
 
-from dnslib import DNSRecord, RCODE
+from dnslib import RCODE, DNSRecord
 
 from foghorn.plugins.resolve import base as plugin_base
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from .dns_runtime_state import DNSRuntimeState
 from .server_opcode import _ResolveCoreResult
@@ -18,7 +19,6 @@ from .server_response_utils import (
     _echo_client_edns,
     _set_response_id,
 )
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 logger = logging.getLogger("foghorn.server")
 
@@ -37,10 +37,10 @@ def _resolve_upstream(
     request_result_meta: dict[str, Any],
     ede_code_for_logs: int | None,
     ede_text_for_logs: str | None,
-    send_query_with_failover,
-    ensure_edns_request,
-    sanitize_upstream_url,
-    qtype_label_fn,
+    send_query_with_failover: Callable[..., tuple[bytes | None, dict | None, str]],
+    ensure_edns_request: Callable[..., None],
+    sanitize_upstream_url: Callable[[str], str],
+    qtype_label_fn: Callable[[object], str],
 ) -> tuple[
     bytes | None,
     dict[str, Any] | None,
@@ -120,6 +120,11 @@ def _resolve_upstream(
         except Exception:  # pragma: no cover - defensive
             per_try_ms = recursion_timeout_ms
 
+        # Recursive next-hop destination policy (audit #75): the default (True)
+        # keeps split-horizon glue working, but malicious referral glue can
+        # steer the resolver at internal hosts. For public recursive
+        # deployments set server.resolver.allow_private_destinations=false and
+        # use server.resolver.destination_allowlist for private exceptions.
         allow_private_destinations = True
         destination_allowlist: list[str] = []
         try:

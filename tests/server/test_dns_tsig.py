@@ -10,6 +10,7 @@ Outputs:
 from __future__ import annotations
 
 import base64
+import logging
 
 import dns.message
 import dns.rcode
@@ -445,9 +446,11 @@ def test_empty_keyring_fails_closed(monkeypatch, set_runtime_snapshot):
 
 
 def test_allow_clients_scopes_enforcement(monkeypatch, set_runtime_snapshot):
-    """Brief: Clients outside allow_clients bypass TSIG enforcement entirely.
+    """Brief: allow_clients scopes who the TSIG requirement applies to.
 
-    Inputs/Outputs: None; asserts NOERROR + unsigned response outside CIDR.
+    Inputs/Outputs: None; asserts require-mode NOTAUTH outside the CIDR
+    (fail closed, no upstream call) and optional-mode NOERROR unsigned
+    outside the CIDR (non-breaking).
     """
 
     qname = "tsig-scope-allow.example"
@@ -478,7 +481,29 @@ def test_allow_clients_scopes_enforcement(monkeypatch, set_runtime_snapshot):
         tsig_allow_clients=["10.0.0.0/8"],
         cookies_enabled=False,
     )
-    # Outside the allowlist: unsigned queries pass and responses stay unsigned.
+    # require mode: a client outside the allowlist is rejected fail-closed;
+    # the allowlist decides who the requirement applies to, never exempts.
+    resp = DNSRecord.parse(
+        srv.resolve_query_bytes(
+            DNSRecord.question(qname, "A").pack(), "203.0.113.30", listener="udp"
+        )
+    )
+    assert resp.header.rcode == RCODE.NOTAUTH
+    assert calls["n"] == 0
+    outside = dns.message.from_wire(resp.pack(), continue_on_error=True)
+    assert getattr(outside, "had_tsig", False) is False
+
+    # optional mode: the same client proceeds unsigned without TSIG errors.
+    set_runtime_snapshot(
+        plugins=[],
+        upstream_addrs=[{"host": "1.1.1.1", "port": 53}],
+        resolver_mode="forward",
+        tsig_enabled=True,
+        tsig_mode="optional",
+        tsig_keys=_TSIG_KEYS,
+        tsig_allow_clients=["10.0.0.0/8"],
+        cookies_enabled=False,
+    )
     resp = DNSRecord.parse(
         srv.resolve_query_bytes(
             DNSRecord.question(qname, "A").pack(), "203.0.113.30", listener="udp"
@@ -763,3 +788,110 @@ def test_normalize_upstream_preserves_tsig():
     ups, _ = normalize_upstream_config(cfg)
     assert ups[0]["tsig"]["name"] == "k.example."
     assert ups[0]["tsig"]["secret"] == "c2VjcmV0"
+
+
+def test_client_tsig_unsigned_response_warns_when_sign_expected(
+    monkeypatch, set_runtime_snapshot, caplog
+):
+    """Brief: A verified client whose reply stays unsigned is warned about (#61).
+
+    Inputs/Outputs: None; asserts the sign_expected-but-unsigned branch logs a
+    warning naming the key while the unsigned response is still returned, so a
+    silent unsigned reply is no longer invisible.
+    """
+
+    qname = "tsig-sign-expected.example"
+
+    def _forward(
+        req,
+        upstreams,
+        timeout_ms,
+        qname,
+        qtype,
+        max_concurrent=None,
+        on_attempt_result=None,
+    ):
+        r = req.reply()
+        r.add_answer(RR(qname, rdata=A("6.6.6.6"), ttl=60))
+        return r.pack(), upstreams[0], "ok"
+
+    monkeypatch.setattr(srv, "send_query_with_failover", _forward)
+    set_runtime_snapshot(
+        plugins=[],
+        upstream_addrs=[{"host": "1.1.1.1", "port": 53}],
+        resolver_mode="forward",
+        tsig_enabled=True,
+        tsig_mode="optional",
+        tsig_keys=_TSIG_KEYS,
+        cookies_enabled=False,
+    )
+    # Re-signing returns the wire unchanged -> signed == result.wire.
+    monkeypatch.setattr(
+        "foghorn.servers.tsig_utils.apply_client_tsig_to_response",
+        lambda wire, **kwargs: wire,
+    )
+
+    with caplog.at_level(logging.WARNING, logger=srv.logger.name):
+        wire = srv.resolve_query_bytes(
+            _sign_query(qname), "203.0.113.40", listener="udp"
+        )
+
+    resp = DNSRecord.parse(wire)
+    assert resp.header.rcode == RCODE.NOERROR
+    warnings = [rec.getMessage() for rec in caplog.records]
+    assert any(
+        "not signed as expected" in m and "test-key.example" in m for m in warnings
+    )
+
+
+def test_client_tsig_signing_exception_warns_and_returns_unsigned(
+    monkeypatch, set_runtime_snapshot, caplog
+):
+    """Brief: A re-signing exception is warned about; unsigned reply still returns (#61).
+
+    Inputs/Outputs: None; asserts the exception branch logs a warning and the
+    unsigned response is returned so optional-mode clients keep working.
+    """
+
+    qname = "tsig-sign-exc.example"
+
+    def _forward(
+        req,
+        upstreams,
+        timeout_ms,
+        qname,
+        qtype,
+        max_concurrent=None,
+        on_attempt_result=None,
+    ):
+        r = req.reply()
+        r.add_answer(RR(qname, rdata=A("6.6.6.6"), ttl=60))
+        return r.pack(), upstreams[0], "ok"
+
+    monkeypatch.setattr(srv, "send_query_with_failover", _forward)
+    set_runtime_snapshot(
+        plugins=[],
+        upstream_addrs=[{"host": "1.1.1.1", "port": 53}],
+        resolver_mode="forward",
+        tsig_enabled=True,
+        tsig_mode="optional",
+        tsig_keys=_TSIG_KEYS,
+        cookies_enabled=False,
+    )
+
+    def _boom(wire, **kwargs):
+        raise RuntimeError("sign down")
+
+    monkeypatch.setattr(
+        "foghorn.servers.tsig_utils.apply_client_tsig_to_response", _boom
+    )
+
+    with caplog.at_level(logging.WARNING, logger=srv.logger.name):
+        wire = srv.resolve_query_bytes(
+            _sign_query(qname), "203.0.113.41", listener="udp"
+        )
+
+    resp = DNSRecord.parse(wire)
+    assert resp.header.rcode == RCODE.NOERROR
+    warnings = [rec.getMessage() for rec in caplog.records]
+    assert any("signing failed" in m and "RuntimeError" in m for m in warnings)

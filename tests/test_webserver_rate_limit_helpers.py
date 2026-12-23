@@ -827,6 +827,7 @@ def test_collect_rate_limit_stats_window_conversion_and_query_error_paths_additi
     class _FakeConn:
         def __init__(self, mode: str) -> None:
             self.mode = mode
+            self.closed = False
 
         def __enter__(self) -> "_FakeConn":
             return self
@@ -834,26 +835,75 @@ def test_collect_rate_limit_stats_window_conversion_and_query_error_paths_additi
         def __exit__(self, exc_type, exc, tb) -> bool:  # noqa: ANN001
             return False
 
+        def close(self) -> None:
+            self.closed = True
+
         def cursor(self) -> _FakeCursor:
             return _FakeCursor(self.mode)
 
     _reset_rate_limit_cache()
-    monkeypatch.setattr(
-        helpers.sqlite3, "connect", lambda _path: _FakeConn("window-bad-values")
-    )
+    bad_conns: list[_FakeConn] = []
+
+    def _connect_bad(_path):
+        conn = _FakeConn("window-bad-values")
+        bad_conns.append(conn)
+        return conn
+
+    monkeypatch.setattr(helpers.sqlite3, "connect", _connect_bad)
     data_bad = helpers._collect_rate_limit_stats(cfg, plugins=None)
     assert len(data_bad["databases"]) == 1
     assert data_bad["databases"][0]["total_profiles"] == 1
+    # Audit #36: connections are closed via contextlib.closing, not leaked.
+    assert bad_conns and all(conn.closed for conn in bad_conns)
 
     _reset_rate_limit_cache()
-    monkeypatch.setattr(
-        helpers.sqlite3,
-        "connect",
-        lambda _path: _FakeConn("window-query-error"),
-    )
+    error_conns: list[_FakeConn] = []
+
+    def _connect_error(_path):
+        conn = _FakeConn("window-query-error")
+        error_conns.append(conn)
+        return conn
+
+    monkeypatch.setattr(helpers.sqlite3, "connect", _connect_error)
     data_error = helpers._collect_rate_limit_stats(cfg, plugins=None)
     assert len(data_error["databases"]) == 1
     assert data_error["databases"][0]["total_profiles"] == 1
+    assert error_conns and all(conn.closed for conn in error_conns)
+
+
+def test_invariant_warn_keys_stable_and_ttl_bounded() -> None:
+    """Brief: Invariant warning cache keys are stable and TTL-bounded.
+
+    Inputs:
+      - Direct _should_emit_invariant_warning calls with path|field keys.
+
+    Outputs:
+      - None; asserts first emit, repeat suppression within TTL, expiry
+        re-emit, and independence across distinct metric keys (audit #37).
+    """
+
+    helpers._invariant_warn_cache.clear()
+    try:
+        now = 1000.0
+        assert helpers._should_emit_invariant_warning("/db/x|samples", now) is True
+        # Same stable key within TTL is suppressed even when the underlying
+        # volatile values (sample counts, timestamps) would have changed.
+        assert (
+            helpers._should_emit_invariant_warning("/db/x|samples", now + 1.0) is False
+        )
+        # Distinct metric keys do not collide.
+        assert (
+            helpers._should_emit_invariant_warning("/db/x|requests", now + 1.0) is True
+        )
+        # After the TTL elapses, the same key emits again.
+        assert (
+            helpers._should_emit_invariant_warning(
+                "/db/x|samples", now + helpers._INVARIANT_WARN_TTL_SECONDS + 0.1
+            )
+            is True
+        )
+    finally:
+        helpers._invariant_warn_cache.clear()
 
 
 def test_collect_rate_limit_stats_row_and_snapshot_recalculated_threshold_paths_additional(

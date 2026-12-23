@@ -16,32 +16,36 @@ import signal
 import time
 import urllib.parse
 from datetime import UTC, datetime, timezone
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 # Forward declaration - _AdminHTTPServer is defined in server_management
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, TypeVar
 
 import yaml
+from pydantic import BaseModel, ValidationError
+
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from ...security_limits import MAX_ADMIN_JSON_BODY_BYTES, maybe_parse_content_length
 from ...stats import StatsCollector, StatsSnapshot
 from ..udp_server import DNSUDPHandler
-from pydantic import ValidationError
-
 from . import admin_logic as _admin_logic
-from . import request_models as _req
 from . import admin_rate_limit as _admin_rate_limit
 from . import config_persistence as _config_persistence
 from . import endpoint_services as _endpoint_services
+from . import request_models as _req
 from .api_request_audit import ApiRequestAuditLogger
 from .config_helpers import (
     _get_web_cfg,
     _parse_utc_datetime,
 )
 from .http_helpers import (
+    _config_flag_enabled,
     _evaluate_web_auth,
+    _format_validation_error,
+    _is_hex_hash_like,
     _json_safe,
     _schedule_process_signal,
+    _table_path_from_descriptor,
     guess_static_content_type,
     resolve_www_file,
     resolve_www_root,
@@ -60,7 +64,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("foghorn.webserver")
 
 
-def _validate_or_400(model_cls, data):
+_M = TypeVar("_M", bound=BaseModel)
+
+
+def _validate_or_400(model_cls: type[_M], data: Any) -> _M:
     """Validate external input with a pydantic model.
 
     Inputs:
@@ -71,16 +78,16 @@ def _validate_or_400(model_cls, data):
       - Validated model instance.
 
     Raises:
-      - ValueError when validation fails.
+      - ValueError when validation fails (threaded handlers reply 400 for it).
+
+    Notes:
+      - Detail formatting is shared with the FastAPI validators via
+        http_helpers._format_validation_error.
     """
     try:
         return model_cls.model_validate(data)
     except ValidationError as exc:
-        first = exc.errors()[0] if exc.errors() else {}
-        loc = ".".join(str(x) for x in first.get("loc", ()))
-        msg = first.get("msg", "invalid input")
-        detail = f"{loc}: {msg}" if loc else str(msg)
-        raise ValueError(detail) from exc
+        raise ValueError(_format_validation_error(exc)) from exc
 
 
 def _first_query_value(params: dict[str, list[str]], key: str) -> str | None:
@@ -2614,13 +2621,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
           - bool: True for truthy values such as true/1/yes/on.
         """
 
-        if isinstance(value, bool):
-            return bool(value)
-        if isinstance(value, (int, float)):
-            return bool(value)
-        if isinstance(value, str):
-            return value.strip().lower() in {"1", "true", "yes", "on"}
-        return False
+        return _config_flag_enabled(value)
 
     def _plugin_api_disabled_names(self) -> set[str]:
         """Brief: Return plugin names where config.disable_api is enabled.
@@ -2977,39 +2978,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
           - (path, default_sort_key, default_sort_dir)
         """
 
-        table_id_norm = str(table_id or "").strip()
-        default_sort_key: str | None = None
-        default_sort_dir = "asc"
-
-        if not isinstance(desc, dict):
-            return table_id_norm, default_sort_key, default_sort_dir
-
-        layout = desc.get("layout")
-        if not isinstance(layout, dict):
-            return table_id_norm, default_sort_key, default_sort_dir
-
-        sections = layout.get("sections")
-        if not isinstance(sections, list):
-            return table_id_norm, default_sort_key, default_sort_dir
-
-        for sec in sections:
-            if not isinstance(sec, dict):
-                continue
-            if str(sec.get("id") or "") != table_id_norm:
-                continue
-            if str(sec.get("type") or "") != "table":
-                continue
-
-            path = str(sec.get("path") or "").strip()
-
-            sort_hint = sec.get("sort")
-            if sort_hint == "by_calls":
-                default_sort_key = "calls_total"
-                default_sort_dir = "desc"
-
-            return path, default_sort_key, default_sort_dir
-
-        return "", default_sort_key, default_sort_dir
+        return _table_path_from_descriptor(desc, table_id)
 
     def _is_hex_hash_like(self, name: object) -> bool:
         """Brief: Return True for hash-like labels (12–64 hex characters).
@@ -3021,10 +2990,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
           - bool: True when the first label looks like a short/long hex hash.
         """
 
-        token = str(name or "").split(".", 1)[0].lower().strip()
-        if len(token) < 12 or len(token) > 64:
-            return False
-        return all(ch in "0123456789abcdef" for ch in token)
+        return _is_hex_hash_like(name)
 
     def _handle_cache_snapshot(self) -> None:
         """Brief: Handle GET /api/v1/cache.

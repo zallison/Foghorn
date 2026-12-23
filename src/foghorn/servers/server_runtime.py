@@ -7,10 +7,11 @@ from urllib.parse import urlparse
 
 from foghorn.plugins.resolve import base as plugin_base
 from foghorn.plugins.resolve.base import BasePlugin
+from foghorn.stats import StatsCollector
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from .dns_runtime_state import DNSRuntimeState
 from .udp_server import DNSUDPHandler
-from foghorn.utils.exception_logging import warn_suppressed_exception
 
 logger = logging.getLogger("foghorn.server")
 _VALID_DNSSEC_MODES = {"ignore", "passthrough", "validate"}
@@ -191,8 +192,8 @@ class DNSServer:
         timeout: float = 2.0,
         timeout_ms: int = 2000,
         min_cache_ttl: int = 60,
-        stats_collector=None,
-        cache=None,
+        stats_collector: StatsCollector | None = None,
+        cache: object | None = None,
         *,
         dnssec_mode: str = "ignore",
         edns_udp_payload: int = 1232,
