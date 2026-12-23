@@ -5,19 +5,19 @@ import logging
 import random
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from dnslib import QTYPE, RCODE, DNSRecord
 
 from foghorn.servers.transports.tcp import tcp_query as _tcp_transport_query
 from foghorn.servers.transports.udp import udp_query as _udp_transport_query
-from foghorn.utils.current_cache import get_current_namespaced_cache, module_namespace
 from foghorn.utils import dns_names
+from foghorn.utils.current_cache import get_current_namespaced_cache, module_namespace
+from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from . import (
-    recursive_resolver as _recursive_module,  # Self-import to honour test monkeypatching.
-)
-from foghorn.utils.exception_logging import warn_suppressed_exception
+    recursive_resolver as _recursive_module,
+)  # Self-import to honour test monkeypatching.
 
 """Iterative recursive resolver for Foghorn.
 
@@ -153,6 +153,10 @@ class RecursiveResolver:
       - timeout_ms: Overall timeout budget per query (best effort).
       - per_try_timeout_ms: Per-authority query timeout in milliseconds.
       - allow_private_destinations: When false, skip non-global next-hop IPs.
+        SECURITY: the default (true) preserves split-horizon, but malicious
+        referral glue can steer the resolver at internal hosts; prefer false
+        for public recursive deployments (destination_allowlist re-allows
+        specific private nets/IPs as exceptions).
       - destination_allowlist: Optional IP/CIDR exceptions when private hops are blocked.
 
     Outputs:
@@ -162,8 +166,8 @@ class RecursiveResolver:
     def __init__(
         self,
         *,
-        cache,
-        stats,
+        cache: Any,
+        stats: Any,
         max_depth: int = 12,
         timeout_ms: int = 2000,
         per_try_timeout_ms: int = 2000,
@@ -281,15 +285,7 @@ class RecursiveResolver:
         """
 
         servers = _default_root_hints()
-        try:
-            random.shuffle(servers)
-        except (
-            Exception
-        ):  # pragma: nocover defensive: random.shuffle failure would indicate interpreter corruption and is not practical to test
-            warn_suppressed_exception(
-                "best-effort operation failed in servers/recursive_resolver.py:RecursiveResolver._choose_initial_servers",
-                logger=logger,
-            )
+        random.shuffle(servers)
         return servers
 
     @staticmethod
@@ -341,7 +337,10 @@ class RecursiveResolver:
           - bool: True when the destination may be queried.
 
         Notes:
-          - Default allow_private_destinations=True preserves split-horizon.
+          - SECURITY: the default allow_private_destinations=True preserves
+            split-horizon, but malicious referral glue can then steer this
+            resolver at internal hosts. For public recursive deployments prefer
+            False; destination_allowlist re-allows specific private nets.
           - When false, non-global addresses are skipped unless they match
             destination_allowlist.
         """
