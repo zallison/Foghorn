@@ -506,11 +506,7 @@ def _switch_cachetools_backend_for_entry(
 
     # Map backend labels to concrete cachetools classes.
     cache_cls: Optional[
-        type[TTLCache]
-        | type[LFUCache]
-        | type[RRCache]
-        | type[FIFOCache]
-        | type[LRUCache]
+        type[TTLCache] | type[LFUCache] | type[RRCache] | type[FIFOCache] | type[LRUCache]
     ] = None
     needs_ttl = False
     if new_backend == "ttlcache":
@@ -563,10 +559,16 @@ def _switch_cachetools_backend_for_entry(
         if eff_ttl < 0:
             eff_ttl = 0
 
-    # Rebuild the cache instance.
+    # Rebuild the cache instance. The two branches build different cachetools
+    # backends, so the variable stays loosely typed (it is only handed to
+    # ``cached(...)`` and stored back into the registry entry).
+    new_cache: Any
     try:
         if needs_ttl:
-            new_cache = cache_cls(maxsize=eff_maxsize, ttl=eff_ttl)  # type: ignore[call-arg]
+            # needs_ttl is only set for the ttlcache backend, and only
+            # TTLCache accepts a ttl argument; construct it directly so the
+            # call is checked against TTLCache's own signature.
+            new_cache = TTLCache(maxsize=eff_maxsize, ttl=eff_ttl)
         else:
             new_cache = cache_cls(maxsize=eff_maxsize)  # type: ignore[call-overload]
     except Exception:  # pragma: nocover defensive cache construction
@@ -698,9 +700,7 @@ def _apply_lru_override_for_entry(
     # Best-effort: clear the old wrapper so memory can be reclaimed when no
     # external references remain.
     try:
-        clear_fn = getattr(lru_wrapper, "cache_clear", None) or getattr(
-            lru_wrapper, "clear", None
-        )
+        clear_fn = getattr(lru_wrapper, "cache_clear", None) or getattr(lru_wrapper, "clear", None)
         if callable(clear_fn):
             clear_fn()
     except Exception:  # pragma: nocover defensive cache_clear
@@ -1099,8 +1099,7 @@ def apply_decorated_cache_overrides(overrides: List[Dict[str, Any]]) -> None:
                         entry["maxsize"] = int(maxsize_val)
                     except Exception:  # pragma: nocover defensive maxsize update
                         _logger.debug(
-                            "apply_decorated_cache_overrides: failed to set maxsize "
-                            "for %s.%s",
+                            "apply_decorated_cache_overrides: failed to set maxsize " "for %s.%s",
                             emod,
                             eqn,
                             exc_info=True,

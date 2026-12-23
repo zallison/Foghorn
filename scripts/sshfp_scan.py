@@ -202,6 +202,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     zone_ttl = int(getattr(args, "zone_ttl", 300) or 300)
 
+    # Opt in to quiet Paramiko peer-probing logs (import is side-effect-free).
+    ssh_keyscan.configure_paramiko_logging()
+
     # Accept one or more hostnames/IPs, and/or CIDRs such as ``192.0.2.0/24``,
     # and expand CIDRs to individual IP addresses.
     targets: List[str] = []

@@ -12,6 +12,10 @@ Inputs:
 Outputs:
   - Stateless helpers that can be reused from scripts and other modules to
     obtain SSHFP "<hostname> IN SSHFP <alg> <fptype> <fingerprint>" lines.
+
+Notes:
+  - Importing this module has no logging side effects. Host-scanning callers
+    opt in explicitly via ``configure_paramiko_logging()``.
 """
 
 import hashlib
@@ -38,10 +42,33 @@ class _IgnoreIncompatiblePeerLog(logging.Filter):
         return "Incompatible ssh peer" not in msg
 
 
-# Attach filter to all Paramiko loggers and silence them to avoid noisy tracebacks.
-_paramiko_root_logger = logging.getLogger("paramiko")
-_paramiko_root_logger.addFilter(_IgnoreIncompatiblePeerLog())
-_paramiko_root_logger.setLevel(logging.CRITICAL)
+_PARAMIKO_LOG_CONFIGURED = False
+
+
+def configure_paramiko_logging() -> None:
+    """Brief: Silence Paramiko's noisy peer-probing log output.
+
+    Inputs:
+      - None.
+
+    Outputs:
+      - None. Idempotent; repeat calls are no-ops.
+
+    Notes:
+      - Attaches a filter that drops "Incompatible ssh peer" records to the
+        Paramiko root logger and raises it to CRITICAL, so algorithm probing
+        against hosts without a usable key stays quiet. Host-scanning callers
+        (e.g. ``scripts/sshfp_scan.py``) call this explicitly; importing this
+        module does not mutate third-party loggers.
+    """
+
+    global _PARAMIKO_LOG_CONFIGURED
+    if _PARAMIKO_LOG_CONFIGURED:
+        return
+    paramiko_logger = logging.getLogger("paramiko")
+    paramiko_logger.addFilter(_IgnoreIncompatiblePeerLog())
+    paramiko_logger.setLevel(logging.CRITICAL)
+    _PARAMIKO_LOG_CONFIGURED = True
 
 
 # Common host key algorithms to probe. Extend if needed.
@@ -70,9 +97,7 @@ SSHFP_ALG_NUMBERS: Dict[str, int] = {
 }
 
 
-def fetch_host_key(
-    host: str, port: int, alg: str, timeout: float
-) -> Optional[paramiko.PKey]:
+def fetch_host_key(host: str, port: int, alg: str, timeout: float) -> Optional[paramiko.PKey]:
     """Brief: Connect with one host key algorithm and return the server's key.
 
     Inputs:
@@ -115,9 +140,7 @@ def fetch_host_key(
                 pass
 
 
-def sshfp_records_for_key(
-    hostname: str, key: paramiko.PKey
-) -> List[Tuple[int, int, str]]:
+def sshfp_records_for_key(hostname: str, key: paramiko.PKey) -> List[Tuple[int, int, str]]:
     """Brief: Compute SSHFP records (algorithm, fptype, hex) for a single key.
 
     Inputs:

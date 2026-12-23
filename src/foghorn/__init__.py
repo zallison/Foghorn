@@ -10,14 +10,19 @@ Outputs:
   - None
 
 Notes:
-  - Installs a narrow filter for dnspython's DSA algorithm registration, which
-    emits CryptographyDeprecationWarning on ``import dns.dnssec``. Foghorn does
-    not use DNSSEC DSA; the noise is third-party only.
+  - Installs a process-wide warnings filter for dnspython's DSA algorithm
+    registration, which emits CryptographyDeprecationWarning on ``import
+    dns.dnssec``. Foghorn does not use DNSSEC DSA; the noise is third-party
+    only. It is installed at package import because ``dns.dnssec`` is loaded
+    lazily from several submodules, so the package root is the only seam that
+    reliably precedes every one of them.
 """
 
 from __future__ import annotations
 
 import warnings
+
+from cryptography.utils import CryptographyDeprecationWarning
 
 _DSA_DEPRECATION_FILTER_INSTALLED = False
 
@@ -40,19 +45,8 @@ def _suppress_dnspython_dsa_deprecation() -> None:
     global _DSA_DEPRECATION_FILTER_INSTALLED
     if _DSA_DEPRECATION_FILTER_INSTALLED:
         return
-    try:
-        from cryptography.utils import CryptographyDeprecationWarning
-    except Exception:  # pragma: no cover - cryptography always present in runtime
-        CryptographyDeprecationWarning = DeprecationWarning  # type: ignore[misc,assignment]
-
-    # Match both the emitting module and the message so unrelated crypto
-    # deprecations still surface.
-    warnings.filterwarnings(
-        "ignore",
-        message=r".*DSA is deprecated.*",
-        category=CryptographyDeprecationWarning,
-        module=r"dns\.dnssecalgs\.dsa",
-    )
+    # Foghorn never uses DSA, so suppress the DSA-specific deprecation
+    # message process-wide; other cryptography deprecations still surface.
     warnings.filterwarnings(
         "ignore",
         message=r".*DSA is deprecated.*",
