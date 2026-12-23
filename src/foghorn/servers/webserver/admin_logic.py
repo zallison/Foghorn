@@ -19,13 +19,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import cmp_to_key
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from dnslib import QTYPE
 
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
 from ...plugins.resolve.base import AdminPageSpec
+from ...plugins.resolve.registry import _default_alias_for, discover_plugins
 from ...security_limits import (
     enforce_query_log_aggregate_bucket_limit,
     enforce_query_log_aggregate_grouped_result_limit,
@@ -60,7 +61,7 @@ def _get_store_from_collector(collector: object | None) -> Any | None:
       - collector: StatsCollector instance (or any object exposing _store), or None.
 
     Outputs:
-      - The store object (typically StatsSQLiteStore) if present, else None.
+      - The stats backend store (e.g. SqliteStatsStore) if present, else None.
     """
 
     if collector is None:
@@ -240,9 +241,7 @@ def build_query_log_aggregate_payload(
             continue
         out = dict(item)
         if "bucket_start_ts" in out:
-            out["bucket_start"] = _ts_to_utc_iso(
-                float(out.get("bucket_start_ts") or 0.0)
-            )
+            out["bucket_start"] = _ts_to_utc_iso(float(out.get("bucket_start_ts") or 0.0))
         if "bucket_end_ts" in out:
             out["bucket_end"] = _ts_to_utc_iso(float(out.get("bucket_end_ts") or 0.0))
         items.append(out)
@@ -296,9 +295,7 @@ def build_query_log_top_payload(
                 out["timestamp"] = _ts_to_utc_iso(float(out.get("ts") or 0.0))
             items.append(out)
     else:
-        raise AdminLogicHttpError(
-            status_code=400, detail="kind must be 'blocked' or 'slowest'"
-        )
+        raise AdminLogicHttpError(status_code=400, detail="kind must be 'blocked' or 'slowest'")
     return {"kind": kind_text, "limit": int(limit), "items": items}
 
 
@@ -343,9 +340,7 @@ def build_plugin_activity_payload(
 
     blocks_window = int((res.get("blocks") or {}).get("window", 0) or 0)
     queries_window = int((res.get("queries") or {}).get("window", 0) or 0)
-    rate = (
-        round(blocks_window / queries_window * 100.0, 2) if queries_window > 0 else 0.0
-    )
+    rate = round(blocks_window / queries_window * 100.0, 2) if queries_window > 0 else 0.0
 
     return {
         "window": res.get("window")
@@ -747,36 +742,30 @@ def build_upstream_status_payload(
         if not isinstance(health_cfg, UpstreamHealthConfig):
             health_cfg = parse_upstream_health_config({})
 
-        import foghorn.servers.server as server_mod
+        from foghorn.servers.server_upstream_health import _UPSTREAM_HEALTH
 
-        run_counts = _collect_run_upstream_counts(
-            getattr(snap, "stats_collector", None)
-        )
+        run_counts = _collect_run_upstream_counts(getattr(snap, "stats_collector", None))
 
         items: list[Dict[str, Any]] = []
         for up in primary:
             if not isinstance(up, dict):
                 continue
-            rec = server_mod._UPSTREAM_HEALTH.describe_upstream(
+            rec = _UPSTREAM_HEALTH.describe_upstream(
                 role="primary", upstream=up, now=now, cfg=health_cfg
             )
             if rec:
-                run_count = _resolve_run_count(
-                    run_counts, upstream=up, record_id=rec.get("id")
-                )
+                run_count = _resolve_run_count(run_counts, upstream=up, record_id=rec.get("id"))
                 rec["run_query_count"] = _safe_int(run_count.get("run_query_count"))
                 rec["run_failed_count"] = _safe_int(run_count.get("run_failed_count"))
                 items.append(rec)
         for up in backup:
             if not isinstance(up, dict):
                 continue
-            rec = server_mod._UPSTREAM_HEALTH.describe_upstream(
+            rec = _UPSTREAM_HEALTH.describe_upstream(
                 role="backup", upstream=up, now=now, cfg=health_cfg
             )
             if rec:
-                run_count = _resolve_run_count(
-                    run_counts, upstream=up, record_id=rec.get("id")
-                )
+                run_count = _resolve_run_count(run_counts, upstream=up, record_id=rec.get("id"))
                 rec["run_query_count"] = _safe_int(run_count.get("run_query_count"))
                 rec["run_failed_count"] = _safe_int(run_count.get("run_failed_count"))
                 items.append(rec)
@@ -811,9 +800,7 @@ def collect_admin_pages_for_response(plugins: Iterable[object]) -> list[dict[str
     for plugin in plugins or []:
         try:
             plugin_name = getattr(plugin, "name", None)
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against misbehaving plugin objects
+        except Exception:  # pragma: nocover - defensive against misbehaving plugin objects
             plugin_name = None  # pragma: nocover - defensive default
         if not plugin_name:
             continue
@@ -852,9 +839,7 @@ def collect_admin_pages_for_response(plugins: Iterable[object]) -> list[dict[str
                     description = getattr(spec, "description", None)
                     layout = getattr(spec, "layout", "one_column")
                     kind = getattr(spec, "kind", None)
-            except (
-                Exception
-            ):  # pragma: nocover - plugin page spec parsing is best-effort
+            except Exception:  # pragma: nocover - plugin page spec parsing is best-effort
                 continue  # pragma: nocover - ignore malformed plugin specs
 
             slug_str = str(slug or "").strip()
@@ -871,9 +856,7 @@ def collect_admin_pages_for_response(plugins: Iterable[object]) -> list[dict[str
                     "plugin": str(plugin_name),
                     "slug": slug_str,
                     "title": title_str,
-                    "description": (
-                        str(description) if description is not None else None
-                    ),
+                    "description": (str(description) if description is not None else None),
                     "layout": layout_str,
                     "kind": str(kind) if kind is not None else None,
                 }
@@ -905,9 +888,7 @@ def find_admin_page_detail(
             if getattr(plugin, "name", None) == plugin_name:
                 target = plugin
                 break
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against misbehaving plugin objects
+        except Exception:  # pragma: nocover - defensive against misbehaving plugin objects
             continue  # pragma: nocover - ignore plugin failures
     if target is None:
         return None
@@ -1045,6 +1026,94 @@ def build_plugin_doc_payload(doc_name: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _plugin_type_description(cls: type) -> str:
+    """Brief: Extract a one-line description from a plugin class docstring.
+
+    Inputs:
+      - cls: Plugin class.
+
+    Outputs:
+      - First non-empty docstring line with a leading "Brief:" marker removed
+        and truncated to 300 characters; empty string when undocumented.
+    """
+    doc = str(getattr(cls, "__doc__", "") or "").strip()
+    if not doc:
+        return ""
+    first = ""
+    for line in doc.splitlines():
+        line = line.strip()
+        if line:
+            first = line
+            break
+    if first.lower().startswith("brief:"):
+        first = first[len("brief:") :].strip()
+    return first[:300]
+
+
+def collect_plugin_types(
+    discover: Optional[Callable[[], Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Brief: List plugin types that can be added to the configuration.
+
+    Inputs:
+      - discover: Optional zero-argument callable returning an alias-to-class
+        mapping; defaults to foghorn.plugins.resolve.registry.discover_plugins.
+        Injectable so tests can exercise empty and failing registries.
+
+    Outputs:
+      - List of JSON-safe dicts sorted by ``type``, one entry per distinct
+        plugin class. Each entry has keys:
+        - ``type``: canonical type name (default alias) for ``plugins[].type``
+        - ``name``: class name
+        - ``module``: dotted module path
+        - ``description``: first docstring line ("Brief:" marker stripped)
+        - ``aliases``: sorted registry aliases claiming the class
+        - ``has_config_model``: True when the class exposes a Pydantic config
+          model via ``get_config_model()``
+
+    Raises:
+      - AdminLogicHttpError with status 500 when plugin discovery fails.
+    """
+    resolver = discover if callable(discover) else discover_plugins
+    try:
+        registry = resolver() or {}
+    except Exception as exc:
+        raise AdminLogicHttpError(
+            status_code=500, detail=f"plugin discovery failed: {exc}"
+        ) from exc
+
+    by_class: Dict[type, List[str]] = {}
+    for alias, cls in registry.items():
+        if not isinstance(cls, type):
+            continue
+        by_class.setdefault(cls, []).append(str(alias))
+
+    entries: List[Dict[str, Any]] = []
+    for cls, aliases in by_class.items():
+        try:
+            canonical = str(_default_alias_for(cls))
+            has_model = cls.get_config_model() is not None
+        except Exception:  # pragma: no cover - defensive against odd plugin classes
+            warn_suppressed_exception(
+                "plugin type introspection failed; using fallback name",
+                logger_name="foghorn.servers.webserver.admin_logic",
+            )
+            canonical = str(getattr(cls, "__name__", "") or "")
+            has_model = False
+        entries.append(
+            {
+                "type": canonical,
+                "name": str(getattr(cls, "__name__", "") or ""),
+                "module": str(getattr(cls, "__module__", "") or ""),
+                "description": _plugin_type_description(cls),
+                "aliases": sorted(set(aliases)),
+                "has_config_model": bool(has_model),
+            }
+        )
+    entries.sort(key=lambda entry: entry["type"])
+    return entries
+
+
 def collect_plugin_ui_descriptors(plugins: Iterable[object]) -> list[dict[str, Any]]:
     """Brief: Collect plugin admin UI descriptors.
 
@@ -1062,16 +1131,12 @@ def collect_plugin_ui_descriptors(plugins: Iterable[object]) -> list[dict[str, A
 
     items: list[dict[str, Any]] = []
 
-    def _normalise_descriptor(
-        source: object, desc: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    def _normalise_descriptor(source: object, desc: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(desc, dict):
             return None
         try:
             source_name = getattr(source, "name", "")
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against misbehaving plugin objects
+        except Exception:  # pragma: nocover - defensive against misbehaving plugin objects
             source_name = ""  # pragma: nocover - defensive default
 
         name = str(desc.get("name") or source_name or "").strip()
@@ -1084,9 +1149,7 @@ def collect_plugin_ui_descriptors(plugins: Iterable[object]) -> list[dict[str, A
         order_val = desc.get("order")
         try:
             order = int(order_val) if order_val is not None else 100
-        except (
-            Exception
-        ):  # pragma: nocover - defensive: plugins should provide int-ish order
+        except Exception:  # pragma: nocover - defensive: plugins should provide int-ish order
             order = 100  # pragma: nocover - defensive default
 
         item = dict(desc)
@@ -1100,9 +1163,7 @@ def collect_plugin_ui_descriptors(plugins: Iterable[object]) -> list[dict[str, A
         get_desc = None
         try:
             get_desc = getattr(plugin, "get_admin_ui_descriptor", None)
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against misbehaving plugin objects
+        except Exception:  # pragma: nocover - defensive against misbehaving plugin objects
             get_desc = None  # pragma: nocover - treat as missing
         if not callable(get_desc):
             continue
@@ -1142,9 +1203,7 @@ def collect_plugin_ui_descriptors(plugins: Iterable[object]) -> list[dict[str, A
     return items
 
 
-def find_plugin_instance_by_name(
-    plugins: Iterable[object], plugin_name: str
-) -> object | None:
+def find_plugin_instance_by_name(plugins: Iterable[object], plugin_name: str) -> object | None:
     """Brief: Find a plugin instance by its configured name.
 
     Inputs:
@@ -1159,9 +1218,7 @@ def find_plugin_instance_by_name(
         try:
             if getattr(p, "name", None) == plugin_name:
                 return p
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against misbehaving plugin objects
+        except Exception:  # pragma: nocover - defensive against misbehaving plugin objects
             continue  # pragma: nocover - ignore plugin failures
     return None
 
@@ -1205,9 +1262,7 @@ def build_named_plugin_snapshot(
     }
 
 
-def build_plugin_snapshot_payload(
-    plugins: Iterable[object], plugin_name: str
-) -> Dict[str, Any]:
+def build_plugin_snapshot_payload(plugins: Iterable[object], plugin_name: str) -> Dict[str, Any]:
     """Brief: Build a generic snapshot payload for a named plugin.
 
     Inputs:
@@ -1249,9 +1304,7 @@ def build_plugin_access_control_rules_payload(
             "allow_cidrs": allow_cidrs,
             "deny_cidrs": deny_cidrs,
             "default": str(getattr(target, "default", "allow") or "allow"),
-            "deny_response": str(
-                getattr(target, "deny_response", "refused") or "refused"
-            ),
+            "deny_response": str(getattr(target, "deny_response", "refused") or "refused"),
         },
     }
 
@@ -1364,9 +1417,7 @@ def build_plugin_mdns_services_payload(
 
     status_norm = str(status or "").strip().lower()
     if status_norm and status_norm not in {"up", "down"}:
-        raise AdminLogicHttpError(
-            status_code=400, detail="status must be 'up' or 'down'"
-        )
+        raise AdminLogicHttpError(status_code=400, detail="status must be 'up' or 'down'")
 
     if status_norm == "up":
         rows = up_rows
@@ -1377,9 +1428,7 @@ def build_plugin_mdns_services_payload(
 
     type_norm = str(service_type or "").strip().lower()
     if type_norm:
-        rows = [
-            it for it in rows if str(it.get("type", "")).strip().lower() == type_norm
-        ]
+        rows = [it for it in rows if str(it.get("type", "")).strip().lower() == type_norm]
 
     return {
         "plugin": str(plugin_name),
@@ -1559,9 +1608,7 @@ def build_plugin_rate_limit_profiles_payload(
     try:
         with db_lock:
             cur = conn.cursor()
-            cur.execute(
-                "SELECT key, avg_rps, max_rps, samples, last_update FROM rate_profiles"
-            )
+            cur.execute("SELECT key, avg_rps, max_rps, samples, last_update FROM rate_profiles")
             rows = list(cur.fetchall() or [])
     except Exception as exc:
         raise AdminLogicHttpError(
@@ -1577,9 +1624,7 @@ def build_plugin_rate_limit_profiles_payload(
             raw_current = {}
         if isinstance(raw_current, dict):
             current_rps_map = {
-                str(k): float(v)
-                for k, v in raw_current.items()
-                if k is not None and v is not None
+                str(k): float(v) for k, v in raw_current.items() if k is not None and v is not None
             }
 
     out_rows: list[dict[str, Any]] = []
@@ -1645,19 +1690,13 @@ def build_plugin_reload_payload(
         raise AdminLogicHttpError(status_code=400, detail="unsupported plugin kind")
 
     if not callable(reload_fn):
-        raise AdminLogicHttpError(
-            status_code=404, detail="plugin reload is unavailable"
-        )
+        raise AdminLogicHttpError(status_code=404, detail="plugin reload is unavailable")
 
     try:
         reload_fn()
-        snapshot = (
-            target.get_http_snapshot() if hasattr(target, "get_http_snapshot") else {}
-        )
+        snapshot = target.get_http_snapshot() if hasattr(target, "get_http_snapshot") else {}
     except Exception as exc:
-        raise AdminLogicHttpError(
-            status_code=500, detail=f"reload failed: {exc}"
-        ) from exc
+        raise AdminLogicHttpError(status_code=500, detail=f"reload failed: {exc}") from exc
 
     return {
         "plugin": str(plugin_name),
@@ -1758,9 +1797,7 @@ def build_plugin_zone_records_dns_update_zone_payload(
     if not isinstance(dns_update_cfg, dict):
         raise AdminLogicHttpError(status_code=409, detail="dns_update is disabled")
     persistence_cfg = dns_update_cfg.get("persistence")
-    if not isinstance(persistence_cfg, dict) or not bool(
-        persistence_cfg.get("enabled", False)
-    ):
+    if not isinstance(persistence_cfg, dict) or not bool(persistence_cfg.get("enabled", False)):
         raise AdminLogicHttpError(status_code=409, detail="dns_update is disabled")
 
     zones_raw = dns_update_cfg.get("zones")
@@ -1781,9 +1818,7 @@ def build_plugin_zone_records_dns_update_zone_payload(
             status_code=409, detail="dns_update persistence state is unavailable"
         )
 
-    last_seq = int(
-        getattr(target, "_dynamic_last_seq_by_zone", {}).get(zone_norm, 0) or 0
-    )
+    last_seq = int(getattr(target, "_dynamic_last_seq_by_zone", {}).get(zone_norm, 0) or 0)
     snapshot_seq: int | None = None
     journal_bytes: int | None = None
     try:
@@ -1804,13 +1839,9 @@ def build_plugin_zone_records_dns_update_zone_payload(
             "last_seq": int(last_seq),
             "snapshot_seq": snapshot_seq,
             "journal_bytes": journal_bytes,
-            "replay_entries": int(
-                getattr(target, "_dns_update_replay_entries", 0) or 0
-            ),
+            "replay_entries": int(getattr(target, "_dns_update_replay_entries", 0) or 0),
             "compactions": int(getattr(target, "_dns_update_compact_count", 0) or 0),
-            "rate_limit_hits": int(
-                getattr(target, "_dns_update_rate_limit_hits", 0) or 0
-            ),
+            "rate_limit_hits": int(getattr(target, "_dns_update_rate_limit_hits", 0) or 0),
         },
     }
 
@@ -1839,9 +1870,7 @@ def build_plugin_upstream_evaluate_payload(
 
     matcher = getattr(target, "_match_upstream_candidates", None)
     if not callable(matcher):
-        raise AdminLogicHttpError(
-            status_code=404, detail="upstream evaluation is unavailable"
-        )
+        raise AdminLogicHttpError(status_code=404, detail="upstream evaluation is unavailable")
 
     try:
         candidates = matcher(qname_norm)
@@ -1930,11 +1959,7 @@ def build_admin_status_payload(
     """
 
     queue_metrics: Dict[str, Any] | None = None
-    store = (
-        getattr(stats_collector, "_store", None)
-        if stats_collector is not None
-        else None
-    )
+    store = getattr(stats_collector, "_store", None) if stats_collector is not None else None
     if store is not None:
         get_metrics = getattr(store, "get_async_queue_metrics", None)
         if callable(get_metrics):
@@ -1969,9 +1994,7 @@ def build_admin_status_payload(
         "runtime_generation": int(runtime_generation),
         "plugin_count": int(len(list(plugins or []))),
         "stats_enabled": bool(stats_collector is not None),
-        "query_log_enabled": bool(
-            store is not None and hasattr(store, "select_query_log")
-        ),
+        "query_log_enabled": bool(store is not None and hasattr(store, "select_query_log")),
         "config_path_configured": bool(str(config_path or "").strip()),
         "restart_pending": restart_pending,
         "query_log_queue": queue_metrics,
@@ -2014,11 +2037,7 @@ def build_admin_capabilities_payload(
       - Dict describing action-level support flags.
     """
 
-    store = (
-        getattr(stats_collector, "_store", None)
-        if stats_collector is not None
-        else None
-    )
+    store = getattr(stats_collector, "_store", None) if stats_collector is not None else None
     query_log_clear_supported = False
     if store is not None:
         supports_clear_fn = getattr(store, "supports_query_log_clear", None)
@@ -2109,15 +2128,11 @@ def build_config_verify_payload(
         fd: int | None = None
         tmp_path: str | None = None
         try:
-            fd, tmp_path = tempfile.mkstemp(
-                prefix="foghorn-admin-verify-", suffix=".yaml"
-            )
+            fd, tmp_path = tempfile.mkstemp(prefix="foghorn-admin-verify-", suffix=".yaml")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 fd = None
                 f.write(raw_yaml)
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=str(tmp_path)
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=str(tmp_path))
             path_used = str(tmp_path)
         except AdminLogicHttpError:
             raise
@@ -2149,9 +2164,7 @@ def build_config_verify_payload(
                     )
     else:
         try:
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=cfg_path_text
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=cfg_path_text)
         except Exception as exc:
             raise AdminLogicHttpError(
                 status_code=400,
@@ -2244,9 +2257,7 @@ def _find_plugins_by_class_name(
         try:
             if str(type(plugin).__name__) == str(class_name):
                 out.append(plugin)
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against malformed plugin objects
+        except Exception:  # pragma: nocover - defensive against malformed plugin objects
             continue
     return out
 
@@ -2387,9 +2398,7 @@ def execute_records_validate(
                 detail="etc_hosts validation unsupported by plugin",
             )
         try:
-            out = fn(
-                name=str(payload.get("name", "")), value=str(payload.get("value", ""))
-            )
+            out = fn(name=str(payload.get("name", "")), value=str(payload.get("value", "")))
         except Exception as exc:
             raise AdminLogicHttpError(status_code=400, detail=str(exc)) from exc
         return {"status": "ok", "target": target, "plugin": plugin_name, "result": out}
@@ -2439,9 +2448,7 @@ def _runtime_add_task(
         return
     try:
         add_fn(task_type=str(task_type), status=str(status), details=details or {})
-    except (
-        Exception
-    ):  # pragma: nocover - best-effort task logging must not break admin actions
+    except Exception:  # pragma: nocover - best-effort task logging must not break admin actions
         return
 
 
@@ -2514,13 +2521,9 @@ def build_admin_restart_status_payload(
             "delay_seconds": float(pending.get("delay_seconds", 0.0) or 0.0),
             "reason": pending.get("reason"),
             "scheduled_at_ts": scheduled_at_ts,
-            "scheduled_at": (
-                _ts_to_utc_iso(scheduled_at_ts) if scheduled_at_ts > 0.0 else None
-            ),
+            "scheduled_at": (_ts_to_utc_iso(scheduled_at_ts) if scheduled_at_ts > 0.0 else None),
             "expected_at_ts": expected_at_ts,
-            "expected_at": (
-                _ts_to_utc_iso(expected_at_ts) if expected_at_ts > 0.0 else None
-            ),
+            "expected_at": (_ts_to_utc_iso(expected_at_ts) if expected_at_ts > 0.0 else None),
         },
     }
 
@@ -2556,9 +2559,7 @@ def build_admin_tasks_payload(
                 items = []
     for item in items:
         created_at_ts = float(item.get("created_at_ts", 0.0) or 0.0)
-        item["created_at"] = (
-            _ts_to_utc_iso(created_at_ts) if created_at_ts > 0.0 else None
-        )
+        item["created_at"] = _ts_to_utc_iso(created_at_ts) if created_at_ts > 0.0 else None
     return {"status": "ok", "items": items, "count": len(items)}
 
 
@@ -2579,9 +2580,7 @@ def build_admin_version_compat_payload(
 
     items: List[Dict[str, Any]] = []
     for plugin in plugins or []:
-        plugin_name = str(
-            getattr(plugin, "name", type(plugin).__name__) or type(plugin).__name__
-        )
+        plugin_name = str(getattr(plugin, "name", type(plugin).__name__) or type(plugin).__name__)
         class_name = str(type(plugin).__name__)
         item: Dict[str, Any] = {
             "plugin": plugin_name,
@@ -2599,18 +2598,12 @@ def build_admin_version_compat_payload(
                 "rate_limit_list_keys": bool(
                     callable(getattr(plugin, "admin_list_profile_keys", None))
                 ),
-                "rate_limit_clear": bool(
-                    callable(getattr(plugin, "admin_clear_profiles", None))
-                ),
+                "rate_limit_clear": bool(callable(getattr(plugin, "admin_clear_profiles", None))),
             },
         }
         items.append(item)
 
-    store = (
-        _get_store_from_collector(stats_collector)
-        if stats_collector is not None
-        else None
-    )
+    store = _get_store_from_collector(stats_collector) if stats_collector is not None else None
     query_log: Dict[str, Any] = {
         "enabled": bool(store is not None),
         "clear_supported": False,
@@ -2663,15 +2656,11 @@ def build_config_diff_payload(
         fd: int | None = None
         tmp_path: str | None = None
         try:
-            fd, tmp_path = tempfile.mkstemp(
-                prefix="foghorn-admin-diff-", suffix=".yaml"
-            )
+            fd, tmp_path = tempfile.mkstemp(prefix="foghorn-admin-diff-", suffix=".yaml")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 fd = None
                 f.write(raw_yaml)
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=str(tmp_path)
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=str(tmp_path))
             path_used = str(tmp_path)
         except Exception as exc:
             raise AdminLogicHttpError(
@@ -2700,9 +2689,7 @@ def build_config_diff_payload(
                     )
     else:
         try:
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=str(cfg_path_text)
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=str(cfg_path_text))
         except Exception as exc:
             raise AdminLogicHttpError(
                 status_code=400, detail=f"failed to parse/validate config: {exc}"
@@ -2736,9 +2723,7 @@ def build_config_diff_payload(
     added = sorted(desired_paths - current_paths)
     removed = sorted(current_paths - desired_paths)
     modified = sorted(
-        p
-        for p in (current_paths & desired_paths)
-        if current_flat.get(p) != desired_flat.get(p)
+        p for p in (current_paths & desired_paths) if current_flat.get(p) != desired_flat.get(p)
     )
 
     return {
@@ -2780,15 +2765,9 @@ def build_config_lint_payload(
         current_cfg=current_cfg,
     )
     analysis = (
-        diff_payload.get("analysis", {})
-        if isinstance(diff_payload.get("analysis"), dict)
-        else {}
+        diff_payload.get("analysis", {}) if isinstance(diff_payload.get("analysis"), dict) else {}
     )
-    diff_obj = (
-        diff_payload.get("diff", {})
-        if isinstance(diff_payload.get("diff"), dict)
-        else {}
-    )
+    diff_obj = diff_payload.get("diff", {}) if isinstance(diff_payload.get("diff"), dict) else {}
     issues: List[Dict[str, Any]] = []
 
     if not bool(diff_payload.get("changed", False)):
@@ -2999,13 +2978,9 @@ def execute_query_log_compact(
             detail="query_log compact is supported only for sqlite backend",
         )
     if conn is None:
-        raise AdminLogicHttpError(
-            status_code=500, detail="sqlite backend connection unavailable"
-        )
+        raise AdminLogicHttpError(status_code=500, detail="sqlite backend connection unavailable")
     if lock is None:
-        raise AdminLogicHttpError(
-            status_code=500, detail="sqlite backend lock unavailable"
-        )
+        raise AdminLogicHttpError(status_code=500, detail="sqlite backend lock unavailable")
 
     def _count_rows() -> int:
         cur = conn.execute("SELECT COUNT(1) FROM query_log")
@@ -3096,9 +3071,7 @@ def execute_rate_limit_hot_keys(
                         "SELECT key, avg_rps, max_rps, samples, last_update FROM rate_profiles WHERE key != ?",
                         ("global",),
                     )
-                    for key, avg_rps, max_rps, samples, last_update in list(
-                        cur.fetchall() or []
-                    ):
+                    for key, avg_rps, max_rps, samples, last_update in list(cur.fetchall() or []):
                         profile_meta[str(key)] = {
                             "avg_rps": float(avg_rps or 0.0),
                             "max_rps": float(max_rps or 0.0),
@@ -3122,9 +3095,7 @@ def execute_rate_limit_hot_keys(
                     "samples": int(meta.get("samples", 0) or 0),
                     "last_seen_ts": last_update_ts,
                     "last_seen": (
-                        _ts_to_utc_iso(float(last_update_ts))
-                        if last_update_ts > 0
-                        else None
+                        _ts_to_utc_iso(float(last_update_ts)) if last_update_ts > 0 else None
                     ),
                     "denies": 0,
                 }
@@ -3136,9 +3107,7 @@ def execute_rate_limit_hot_keys(
             ),
             reverse=True,
         )
-        out_items.append(
-            {"plugin": str(getattr(plugin, "name", "RateLimit")), "items": rows[:lim]}
-        )
+        out_items.append({"plugin": str(getattr(plugin, "name", "RateLimit")), "items": rows[:lim]})
 
     return {"status": "ok", "items": out_items}
 
@@ -3269,11 +3238,7 @@ def execute_records_list(
         raise AdminLogicHttpError(
             status_code=500, detail=f"failed to list temporary records: {exc}"
         ) from exc
-    items = (
-        [dict(it) for it in raw if isinstance(it, dict)]
-        if isinstance(raw, list)
-        else []
-    )
+    items = [dict(it) for it in raw if isinstance(it, dict)] if isinstance(raw, list) else []
     for item in items:
         row_payload = item.get("payload")
         if isinstance(row_payload, dict):
@@ -3282,15 +3247,9 @@ def execute_records_list(
         expires_at_ts = float(item.get("expires_at_ts", 0.0) or 0.0)
         created_at_ts = float(item.get("created_at_ts", 0.0) or 0.0)
         updated_at_ts = float(item.get("updated_at_ts", 0.0) or 0.0)
-        item["expires_at"] = (
-            _ts_to_utc_iso(expires_at_ts) if expires_at_ts > 0.0 else None
-        )
-        item["created_at"] = (
-            _ts_to_utc_iso(created_at_ts) if created_at_ts > 0.0 else None
-        )
-        item["updated_at"] = (
-            _ts_to_utc_iso(updated_at_ts) if updated_at_ts > 0.0 else None
-        )
+        item["expires_at"] = _ts_to_utc_iso(expires_at_ts) if expires_at_ts > 0.0 else None
+        item["created_at"] = _ts_to_utc_iso(created_at_ts) if created_at_ts > 0.0 else None
+        item["updated_at"] = _ts_to_utc_iso(updated_at_ts) if updated_at_ts > 0.0 else None
     return {"status": "ok", "items": items, "count": len(items)}
 
 
@@ -3341,9 +3300,7 @@ def execute_records_purge_expired(
     failed = 0
     out_items: List[Dict[str, Any]] = []
     for item in candidates:
-        payload = (
-            item.get("payload", {}) if isinstance(item.get("payload"), dict) else {}
-        )
+        payload = item.get("payload", {}) if isinstance(item.get("payload"), dict) else {}
         try:
             if str(target) == "etc_hosts":
                 delete_fn = getattr(plugin, "admin_delete_record_mutation", None)
@@ -3369,9 +3326,7 @@ def execute_records_purge_expired(
             out_items.append({"key": item.get("key"), "status": "removed"})
         except Exception as exc:
             failed += 1
-            out_items.append(
-                {"key": item.get("key"), "status": "failed", "detail": str(exc)}
-            )
+            out_items.append({"key": item.get("key"), "status": "failed", "detail": str(exc)})
     return {
         "status": "ok",
         "removed": int(removed),
@@ -3458,9 +3413,7 @@ def execute_records_apply(
     if target == "etc_hosts":
         fn = getattr(plugin, "admin_apply_record_mutation", None)
         if not callable(fn):
-            raise AdminLogicHttpError(
-                status_code=400, detail="etc_hosts apply unsupported"
-            )
+            raise AdminLogicHttpError(status_code=400, detail="etc_hosts apply unsupported")
         try:
             out = fn(
                 name=str(payload.get("name", "")),
@@ -3520,9 +3473,7 @@ def execute_records_apply(
     if target == "zone_records":
         fn = getattr(plugin, "admin_apply_record_mutation", None)
         if not callable(fn):
-            raise AdminLogicHttpError(
-                status_code=400, detail="zone_records apply unsupported"
-            )
+            raise AdminLogicHttpError(status_code=400, detail="zone_records apply unsupported")
         try:
             out = fn(
                 owner=str(payload.get("owner", "")),
@@ -3615,9 +3566,7 @@ def execute_records_delete(
     if target == "etc_hosts":
         fn = getattr(plugin, "admin_delete_record_mutation", None)
         if not callable(fn):
-            raise AdminLogicHttpError(
-                status_code=400, detail="etc_hosts delete unsupported"
-            )
+            raise AdminLogicHttpError(status_code=400, detail="etc_hosts delete unsupported")
         try:
             out = fn(
                 name=str(payload.get("name", "")),
@@ -3653,9 +3602,7 @@ def execute_records_delete(
     if target == "zone_records":
         fn = getattr(plugin, "admin_delete_record_mutation", None)
         if not callable(fn):
-            raise AdminLogicHttpError(
-                status_code=400, detail="zone_records delete unsupported"
-            )
+            raise AdminLogicHttpError(status_code=400, detail="zone_records delete unsupported")
         try:
             out = fn(
                 owner=str(payload.get("owner", "")),
@@ -3676,10 +3623,7 @@ def execute_records_delete(
             remove_fn = getattr(runtime_state, "remove_temporary_record", None)
             list_fn = getattr(runtime_state, "list_temporary_records", None)
             if callable(remove_fn):
-                if (
-                    str(payload.get("qtype", "")).strip()
-                    or str(payload.get("value", "")).strip()
-                ):
+                if str(payload.get("qtype", "")).strip() or str(payload.get("value", "")).strip():
                     key_text = _build_temporary_record_tracking_key(
                         target=target,
                         plugin_name=plugin_name,
@@ -3713,9 +3657,7 @@ def execute_records_delete(
                             if not isinstance(payload_map, dict):
                                 continue
                             if (
-                                dns_names.normalize_name(
-                                    str(payload_map.get("owner", ""))
-                                )
+                                dns_names.normalize_name(str(payload_map.get("owner", "")))
                                 != owner_norm
                             ):
                                 continue
@@ -3724,9 +3666,7 @@ def execute_records_delete(
                                 continue
                             try:
                                 remove_fn(key=key_text)
-                            except (
-                                Exception
-                            ):  # pragma: nocover - best-effort per-key cleanup
+                            except Exception:  # pragma: nocover - best-effort per-key cleanup
                                 continue
         return result_payload
     raise AdminLogicHttpError(status_code=400, detail="unknown records target")

@@ -166,6 +166,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         "/api/v1/cache": "_handle_cache_snapshot",
         "/api/v1/plugin_pages": "_handle_plugin_pages_list",
         "/api/v1/plugins/ui": "_handle_plugins_ui_descriptors",
+        "/api/v1/plugins/available": "_handle_plugins_available",
         "/api/v1/admin/status": "_handle_admin_status",
         "/api/v1/admin/capabilities": "_handle_admin_capabilities",
         "/api/v1/admin/restart/status": "_handle_admin_restart_status",
@@ -231,14 +232,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         if bool(getattr(self, "_api_audit_logged", False)):
             return
         started_ts_obj = getattr(self, "_api_audit_started_ts", None)
-        started_ts = (
-            float(started_ts_obj) if isinstance(started_ts_obj, (int, float)) else None
-        )
-        duration_ms = (
-            float((time.time() - started_ts) * 1000.0)
-            if started_ts is not None
-            else 0.0
-        )
+        started_ts = float(started_ts_obj) if isinstance(started_ts_obj, (int, float)) else None
+        duration_ms = float((time.time() - started_ts) * 1000.0) if started_ts is not None else 0.0
         path = str(getattr(self, "_api_audit_path", "") or "")
         params = getattr(self, "_api_audit_params", {})
         if not isinstance(params, dict):
@@ -252,9 +247,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         )
         self._api_audit_logged = True
 
-    def _begin_api_audit_context(
-        self, *, path: str, params: dict[str, list[str]]
-    ) -> None:
+    def _begin_api_audit_context(self, *, path: str, params: dict[str, list[str]]) -> None:
         """Brief: Initialize per-request context for send_response audit logging.
 
         Inputs:
@@ -287,9 +280,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _web_cfg(
         self,
-    ) -> dict[
-        str, Any
-    ]:  # pragma: no cover - thin helper mirrored by FastAPI config handling
+    ) -> dict[str, Any]:  # pragma: no cover - thin helper mirrored by FastAPI config handling
         """Brief: Return webserver config subsection from global config.
 
         Inputs: none
@@ -360,9 +351,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(body)
-        except (
-            BrokenPipeError
-        ):  # pragma: no cover - requires simulating client disconnect
+        except BrokenPipeError:  # pragma: no cover - requires simulating client disconnect
             logger.warning(
                 "Client disconnected while sending %s for %s %s",
                 str(body_kind or "response"),
@@ -545,9 +534,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             body_kind="HTML response",
         )
 
-    def _read_request_body_limited(
-        self, *, max_bytes: int, too_large_detail: str
-    ) -> bytes | None:
+    def _read_request_body_limited(self, *, max_bytes: int, too_large_detail: str) -> bytes | None:
         """Brief: Read request body after enforcing a strict Content-Length cap.
 
         Inputs:
@@ -715,9 +702,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         try:
             from fastapi.openapi.docs import get_swagger_ui_oauth2_redirect_html
         except Exception as exc:  # pragma: no cover - optional dependency
-            logger.debug(
-                "Swagger OAuth2 redirect unavailable (FastAPI import failed): %s", exc
-            )
+            logger.debug("Swagger OAuth2 redirect unavailable (FastAPI import failed): %s", exc)
             self._send_text(404, "not found")
             return
 
@@ -760,9 +745,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_health(
         self,
-    ) -> (
-        None
-    ):  # pragma: nocover - [threaded /health mirrors FastAPI /health tested via FastAPI]
+    ) -> None:  # pragma: nocover - [threaded /health mirrors FastAPI /health tested via FastAPI]
         """Brief: Handle GET /health.
 
         Inputs: none
@@ -800,9 +783,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_stats(
         self, params: dict[str, list[str]]
-    ) -> (
-        None
-    ):  # pragma: nocover - [threaded /stats mirrors FastAPI /stats tested via FastAPI]
+    ) -> None:  # pragma: nocover - [threaded /stats mirrors FastAPI /stats tested via FastAPI]
         """Brief: Handle GET /stats.
 
         Inputs:
@@ -816,8 +797,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         server = self._server()
         status_code, payload = _endpoint_services.build_stats_result(
             collector=getattr(server, "stats", None),
-            reset=str(params.get("reset", ["false"])[0]).lower()
-            in {"1", "true", "yes"},
+            reset=str(params.get("reset", ["false"])[0]).lower() in {"1", "true", "yes"},
             top=params.get("top", ["10"])[0],
             get_system_info=get_system_info,
             hostname=getattr(server, "hostname", None),
@@ -997,10 +977,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
         if not self._require_auth():
             return
-        status_code, raw_text, error_detail = (
-            _endpoint_services.build_config_raw_yaml_result(
-                config_path=getattr(self._server(), "config_path", None),
-            )
+        status_code, raw_text, error_detail = _endpoint_services.build_config_raw_yaml_result(
+            config_path=getattr(self._server(), "config_path", None),
         )
         if error_detail is not None:
             self._send_json(
@@ -1025,10 +1003,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
         if not self._require_auth():
             return
-        status_code, payload, error_detail = (
-            _endpoint_services.build_config_raw_json_result(
-                config_path=getattr(self._server(), "config_path", None),
-            )
+        status_code, payload, error_detail = _endpoint_services.build_config_raw_json_result(
+            config_path=getattr(self._server(), "config_path", None),
         )
         if error_detail is not None or payload is None:
             self._send_json(
@@ -1055,8 +1031,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
         if not self._require_auth():
             return
-        status_code, payload, error_detail = (
-            _endpoint_services.build_config_schema_result(include_path_in_error=True)
+        status_code, payload, error_detail = _endpoint_services.build_config_schema_result(
+            include_path_in_error=True
         )
         if error_detail is not None or payload is None:
             self._send_json(
@@ -1335,15 +1311,13 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         """Brief: Handle GET /api/v1/admin/diag/runtime-snapshot."""
         if not self._require_admin_action(action="admin.diag.runtime_snapshot"):
             return
-        status_code, payload = (
-            _endpoint_services.build_admin_diag_runtime_snapshot_result(
-                config=getattr(self._server(), "config", None),
-                config_path=getattr(self._server(), "config_path", None),
-                runtime_state=self._admin_runtime_state(),
-                plugins=list(getattr(self._server(), "plugins", []) or []),
-                stats_collector=getattr(self._server(), "stats", None),
-                build_payload=_admin_logic.build_admin_diag_runtime_snapshot,
-            )
+        status_code, payload = _endpoint_services.build_admin_diag_runtime_snapshot_result(
+            config=getattr(self._server(), "config", None),
+            config_path=getattr(self._server(), "config_path", None),
+            runtime_state=self._admin_runtime_state(),
+            plugins=list(getattr(self._server(), "plugins", []) or []),
+            stats_collector=getattr(self._server(), "stats", None),
+            build_payload=_admin_logic.build_admin_diag_runtime_snapshot,
         )
         self._send_json(int(status_code), payload)
 
@@ -1363,9 +1337,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         collector: StatsCollector | None = getattr(self._server(), "stats", None)
         store = getattr(collector, "_store", None) if collector is not None else None
         if store is None:
-            self._send_json(
-                200, {"status": "disabled", "server_time": _utc_now_iso(), "items": []}
-            )
+            self._send_json(200, {"status": "disabled", "server_time": _utc_now_iso(), "items": []})
             return
 
         interval_raw = (params.get("interval") or [""])[0]
@@ -1510,9 +1482,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             {"detail": exc.detail, "server_time": _utc_now_iso()},
         )
 
-    def _send_admin_payload(
-        self, payload: dict[str, Any], *, status_code: int = 200
-    ) -> None:
+    def _send_admin_payload(self, payload: dict[str, Any], *, status_code: int = 200) -> None:
         """Brief: Send admin JSON payload with server_time attached.
 
         Inputs:
@@ -1776,9 +1746,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         try:
             payload = _admin_logic.execute_rate_limit_clear(
                 plugins=list(getattr(self._server(), "plugins", []) or []),
-                plugin_name=(
-                    str(plugin_name) if isinstance(plugin_name, str) else None
-                ),
+                plugin_name=(str(plugin_name) if isinstance(plugin_name, str) else None),
                 key=(str(key) if isinstance(key, str) else None),
                 include_global=include_global,
             )
@@ -1816,9 +1784,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         """Brief: Handle POST record mutation admin endpoints."""
 
         action_norm = str(action or "").strip().lower()
-        if not self._require_admin_action(
-            action=f"admin.records.{action_norm or 'unknown'}"
-        ):
+        if not self._require_admin_action(action=f"admin.records.{action_norm or 'unknown'}"):
             return
         plugin_name = body.get("plugin")
         if not isinstance(plugin_name, str) or not plugin_name.strip():
@@ -1915,9 +1881,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_upstream_status(
         self,
-    ) -> (
-        None
-    ):  # pragma: no cover - threaded /api/v1/upstream_status mirrors FastAPI endpoint
+    ) -> None:  # pragma: no cover - threaded /api/v1/upstream_status mirrors FastAPI endpoint
         """Brief: Handle GET /api/v1/upstream_status.
 
         Inputs: none
@@ -1945,9 +1909,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         runtime_state: object | None = None
         try:
             runtime_state = _admin_logic.get_admin_runtime_state(self._server())
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against foreign server state objects
+        except Exception:  # pragma: nocover - defensive against foreign server state objects
             runtime_state = None
         set_restart = getattr(runtime_state, "set_restart_pending", None)
         if callable(set_restart):
@@ -2125,9 +2087,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
         restored = False
         try:
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=cfg_path_abs
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=cfg_path_abs)
         except Exception as exc:
             try:
                 if os.path.exists(backup_path):
@@ -2315,11 +2275,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
                 },
                 "restart": {
                     "scheduled": bool(reload_res.ok and reload_res.restart_required),
-                    "signal": (
-                        "SIGHUP"
-                        if reload_res.ok and reload_res.restart_required
-                        else None
-                    ),
+                    "signal": ("SIGHUP" if reload_res.ok and reload_res.restart_required else None),
                 },
             },
         )
@@ -2399,9 +2355,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         from foghorn import runtime_config as _runtime_config
 
         try:
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=cfg_path_abs
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=cfg_path_abs)
         except Exception as exc:
             self._send_json(
                 400,
@@ -2485,9 +2439,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         from foghorn import runtime_config as _runtime_config
 
         try:
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=cfg_path_abs
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=cfg_path_abs)
         except Exception as exc:
             self._send_json(
                 400,
@@ -2652,9 +2604,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
                 cfg_enabled_obj = entry_cfg.get("enabled")
                 disable_api_obj = entry_cfg.get("disable_api")
 
-            enabled_obj = (
-                cfg_enabled_obj if cfg_enabled_obj is not None else entry.get("enabled")
-            )
+            enabled_obj = cfg_enabled_obj if cfg_enabled_obj is not None else entry.get("enabled")
             if enabled_obj is not None and not self._config_flag_enabled(enabled_obj):
                 continue
 
@@ -2770,9 +2720,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _try_serve_www(
         self, path: str
-    ) -> (
-        bool
-    ):  # pragma: no cover - threaded static file helper mirrors FastAPI static route
+    ) -> bool:  # pragma: no cover - threaded static file helper mirrors FastAPI static route
         """Brief: Attempt to serve a static file from html/ for the given path.
 
         Inputs:
@@ -2861,10 +2809,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
                 get_desc = None
             if callable(get_desc):
                 cache_name = str(getattr(cache, "name", "") or "").strip()
-                if (
-                    not cache_name
-                    or cache_name not in self._plugin_api_disabled_names()
-                ):
+                if not cache_name or cache_name not in self._plugin_api_disabled_names():
                     plugins_list.append(cache)
 
         return plugins_list
@@ -2881,9 +2826,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         if not self._require_auth():
             return
 
-        plugins_list = self._filter_plugins_for_api(
-            getattr(self._server(), "plugins", []) or []
-        )
+        plugins_list = self._filter_plugins_for_api(getattr(self._server(), "plugins", []) or [])
         self._append_dns_cache_for_admin(plugins_list)
         pages = _admin_logic.collect_admin_pages_for_response(plugins_list)
 
@@ -2908,11 +2851,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             return
         prefix = "/api/v1/plugin_docs/"
         name = path[len(prefix) :]
-        payload = (
-            _admin_logic.build_plugin_doc_payload(name)
-            if name and "/" not in name
-            else None
-        )
+        payload = _admin_logic.build_plugin_doc_payload(name) if name and "/" not in name else None
         if payload is None:
             self._send_json(
                 404,
@@ -2933,9 +2872,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
 
         if not self._require_auth():
             return
-        plugins_list = self._filter_plugins_for_api(
-            getattr(self._server(), "plugins", []) or []
-        )
+        plugins_list = self._filter_plugins_for_api(getattr(self._server(), "plugins", []) or [])
         disabled = self._plugin_api_disabled_names()
 
         # Also surface the global DNS cache plugin when it exposes admin UI.
@@ -2963,6 +2900,30 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
                 "server_time": _utc_now_iso(),
                 "items": _json_safe(items),
             },
+        )
+
+    def _handle_plugins_available(self) -> None:
+        """Brief: Handle GET /api/v1/plugins/available for the threaded server.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - None (sends JSON response with the addable plugin type list).
+        """
+        if not self._require_auth():
+            return
+        try:
+            items = _admin_logic.collect_plugin_types()
+        except _admin_logic.AdminLogicHttpError as exc:
+            self._send_json(
+                int(exc.status_code),
+                {"detail": str(exc.detail), "server_time": _utc_now_iso()},
+            )
+            return
+        self._send_json(
+            200,
+            {"server_time": _utc_now_iso(), "plugins": _json_safe(items)},
         )
 
     def _table_path_from_descriptor(
@@ -3105,8 +3066,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 desc = None
 
-        table_path, default_sort_key, default_sort_dir = (
-            self._table_path_from_descriptor(desc, table_id)
+        table_path, default_sort_key, default_sort_dir = self._table_path_from_descriptor(
+            desc, table_id
         )
         if not table_path:
             self._send_json(
@@ -3127,18 +3088,14 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
                 r
                 for r in rows
                 if not (
-                    isinstance(r.get("calls_total"), int)
-                    and int(r.get("calls_total") or 0) == 0
+                    isinstance(r.get("calls_total"), int) and int(r.get("calls_total") or 0) == 0
                 )
             ]
         if self._get_bool_param(params, "hide_zero_hits", False):
             rows = [
                 r
                 for r in rows
-                if not (
-                    isinstance(r.get("cache_hits"), int)
-                    and int(r.get("cache_hits") or 0) == 0
-                )
+                if not (isinstance(r.get("cache_hits"), int) and int(r.get("cache_hits") or 0) == 0)
             ]
 
         payload = _admin_logic.build_table_page_payload(
@@ -3202,9 +3159,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        plugins_list = self._filter_plugins_for_api(
-            getattr(self._server(), "plugins", []) or []
-        )
+        plugins_list = self._filter_plugins_for_api(getattr(self._server(), "plugins", []) or [])
         target = _admin_logic.find_plugin_instance_by_name(plugins_list, plugin_name)
         if target is None or not hasattr(target, "get_http_snapshot"):
             self._send_json(
@@ -3224,8 +3179,8 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 desc = None
 
-        table_path, default_sort_key, default_sort_dir = (
-            self._table_path_from_descriptor(desc, table_id)
+        table_path, default_sort_key, default_sort_dir = self._table_path_from_descriptor(
+            desc, table_id
         )
         if not table_path:
             self._send_json(
@@ -3311,13 +3266,9 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        plugins_list = self._filter_plugins_for_api(
-            getattr(self._server(), "plugins", []) or []
-        )
+        plugins_list = self._filter_plugins_for_api(getattr(self._server(), "plugins", []) or [])
         self._append_dns_cache_for_admin(plugins_list)
-        detail = _admin_logic.find_admin_page_detail(
-            plugins_list, plugin_name, page_slug
-        )
+        detail = _admin_logic.find_admin_page_detail(plugins_list, plugin_name, page_slug)
 
         if detail is None:
             self._send_json(
@@ -3373,15 +3324,11 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             )
             return True
 
-        plugins_list = self._filter_plugins_for_api(
-            getattr(self._server(), "plugins", []) or []
-        )
+        plugins_list = self._filter_plugins_for_api(getattr(self._server(), "plugins", []) or [])
 
         def _send_snapshot() -> None:
             try:
-                snap = _admin_logic.build_plugin_snapshot_payload(
-                    plugins_list, plugin_name
-                )
+                snap = _admin_logic.build_plugin_snapshot_payload(plugins_list, plugin_name)
             except _admin_logic.AdminLogicHttpError as exc:
                 self._send_json(
                     exc.status_code,
@@ -3454,12 +3401,10 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
                 )
             elif endpoint.startswith("zone_records/dns_update/zones/"):
                 zone = endpoint[len("zone_records/dns_update/zones/") :].strip()
-                payload = (
-                    _admin_logic.build_plugin_zone_records_dns_update_zone_payload(
-                        plugins_list,
-                        plugin_name,
-                        zone=zone,
-                    )
+                payload = _admin_logic.build_plugin_zone_records_dns_update_zone_payload(
+                    plugins_list,
+                    plugin_name,
+                    zone=zone,
                 )
             elif endpoint == "upstream_router/evaluate":
                 payload = _admin_logic.build_plugin_upstream_evaluate_payload(
@@ -3480,9 +3425,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(200, _json_safe(payload))
         return True
 
-    def _handle_named_plugin_snapshot(
-        self, path: str, *, suffix: str, label: str
-    ) -> None:
+    def _handle_named_plugin_snapshot(self, path: str, *, suffix: str, label: str) -> None:
         """Brief: Handle GET named-plugin snapshot endpoints with shared logic.
 
         Inputs:
@@ -3508,13 +3451,9 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
                 },
             )
             return
-        plugins_list = self._filter_plugins_for_api(
-            getattr(self._server(), "plugins", []) or []
-        )
+        plugins_list = self._filter_plugins_for_api(getattr(self._server(), "plugins", []) or [])
         try:
-            snap = _admin_logic.build_named_plugin_snapshot(
-                plugins_list, plugin_name, label=label
-            )
+            snap = _admin_logic.build_named_plugin_snapshot(plugins_list, plugin_name, label=label)
         except _admin_logic.AdminLogicHttpError as exc:
             self._send_json(
                 exc.status_code,
@@ -3565,14 +3504,10 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             )
             return True
 
-        plugins_list = self._filter_plugins_for_api(
-            getattr(self._server(), "plugins", []) or []
-        )
+        plugins_list = self._filter_plugins_for_api(getattr(self._server(), "plugins", []) or [])
         try:
             if endpoint in {"etc_hosts/reload", "docker_hosts/reload"}:
-                plugin_kind = (
-                    "etc_hosts" if endpoint.startswith("etc_hosts/") else "docker_hosts"
-                )
+                plugin_kind = "etc_hosts" if endpoint.startswith("etc_hosts/") else "docker_hosts"
                 payload = _admin_logic.build_plugin_reload_payload(
                     plugins_list,
                     plugin_name,
@@ -3798,9 +3733,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             pass_params=True,
         ):
             return
-        if _dispatch_if_path_matches(
-            {"/config", "/api/v1/config"}, self._handle_config
-        ):
+        if _dispatch_if_path_matches({"/config", "/api/v1/config"}, self._handle_config):
             return
         if _dispatch_if_path_matches(
             {"/config.json", "/api/v1/config.json"},
@@ -3857,9 +3790,7 @@ class _ThreadedAdminRequestHandler(http.server.BaseHTTPRequestHandler):
             ("/rate_limit", "RateLimit"),
         ]:
             if path.startswith("/api/v1/plugins/") and path.endswith(suffix):
-                return self._handle_named_plugin_snapshot(
-                    path, suffix=suffix, label=label
-                )
+                return self._handle_named_plugin_snapshot(path, suffix=suffix, label=label)
         # plugin expanded GET handlers
         if self._handle_plugin_api_get(path, params):
             return

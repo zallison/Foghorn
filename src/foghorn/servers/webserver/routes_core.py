@@ -189,10 +189,8 @@ def _register_config_routes(
     @app.get("/api/v1/config/raw", dependencies=[Depends(auth_dep)])
     @app.get("/config/raw", dependencies=[Depends(auth_dep)], include_in_schema=False)
     async def get_config_raw() -> PlainTextResponse:
-        status_code, raw_text, error_detail = (
-            _endpoint_services.build_config_raw_yaml_result(
-                config_path=getattr(app.state, "config_path", None),
-            )
+        status_code, raw_text, error_detail = _endpoint_services.build_config_raw_yaml_result(
+            config_path=getattr(app.state, "config_path", None),
         )
         if error_detail is not None:
             raise HTTPException(
@@ -211,9 +209,7 @@ def _register_config_routes(
         return payload
 
     @app.get("/api/v1/config/schema", dependencies=[Depends(auth_dep)])
-    @app.get(
-        "/config/schema", dependencies=[Depends(auth_dep)], include_in_schema=False
-    )
+    @app.get("/config/schema", dependencies=[Depends(auth_dep)], include_in_schema=False)
     async def get_config_schema() -> dict[str, Any]:
         """Brief: Return the current JSON schema used for config validation.
 
@@ -227,8 +223,8 @@ def _register_config_routes(
               - schema: Parsed JSON Schema document.
         """
 
-        status_code, payload, error_detail = (
-            _endpoint_services.build_config_schema_result(include_path_in_error=False)
+        status_code, payload, error_detail = _endpoint_services.build_config_schema_result(
+            include_path_in_error=False
         )
         if error_detail is not None or payload is None:
             raise HTTPException(
@@ -244,10 +240,8 @@ def _register_config_routes(
         include_in_schema=False,
     )
     async def get_config_raw_json() -> dict[str, Any]:
-        status_code, payload, error_detail = (
-            _endpoint_services.build_config_raw_json_result(
-                config_path=getattr(app.state, "config_path", None),
-            )
+        status_code, payload, error_detail = _endpoint_services.build_config_raw_json_result(
+            config_path=getattr(app.state, "config_path", None),
         )
         if error_detail is not None or payload is None:
             raise HTTPException(
@@ -256,9 +250,7 @@ def _register_config_routes(
             )
         return payload
 
-    def _schedule_restart(
-        *, delay_seconds: float = 1.0, reason: str | None = None
-    ) -> None:
+    def _schedule_restart(*, delay_seconds: float = 1.0, reason: str | None = None) -> None:
         """Brief: Schedule a process restart by delivering SIGHUP.
 
         Inputs:
@@ -367,9 +359,7 @@ def _register_config_routes(
         restored = False
         restore_error: str | None = None
         try:
-            desired_cfg = _runtime_config.load_config_from_disk(
-                config_path=cfg_path_abs
-            )
+            desired_cfg = _runtime_config.load_config_from_disk(config_path=cfg_path_abs)
         except Exception as exc:
             try:
                 if os.path.exists(backup_path):
@@ -487,9 +477,7 @@ def _register_config_routes(
             }
             return JSONResponse(content=_json_safe(payload), status_code=200)
 
-        @app.post(
-            "/api/v1/config/save_and_reload", dependencies=[Depends(_mutation_auth)]
-        )
+        @app.post("/api/v1/config/save_and_reload", dependencies=[Depends(_mutation_auth)])
         @app.post(
             "/config/save_and_reload",
             dependencies=[Depends(_mutation_auth)],
@@ -576,23 +564,15 @@ def _register_config_routes(
                 },
                 "restart": {
                     "scheduled": bool(reload_res.ok and reload_res.restart_required),
-                    "signal": (
-                        "SIGHUP"
-                        if reload_res.ok and reload_res.restart_required
-                        else None
-                    ),
+                    "signal": ("SIGHUP" if reload_res.ok and reload_res.restart_required else None),
                 },
             }
             return JSONResponse(
                 content=_json_safe(payload),
-                status_code=(
-                    200 if reload_res.ok else status.HTTP_500_INTERNAL_SERVER_ERROR
-                ),
+                status_code=(200 if reload_res.ok else status.HTTP_500_INTERNAL_SERVER_ERROR),
             )
 
-        @app.post(
-            "/api/v1/config/save_and_restart", dependencies=[Depends(_mutation_auth)]
-        )
+        @app.post("/api/v1/config/save_and_restart", dependencies=[Depends(_mutation_auth)])
         @app.post(
             "/config/save_and_restart",
             dependencies=[Depends(_mutation_auth)],
@@ -659,9 +639,7 @@ def _register_config_routes(
             from foghorn import runtime_config as _runtime_config
 
             try:
-                desired_cfg = _runtime_config.load_config_from_disk(
-                    config_path=cfg_path_abs
-                )
+                desired_cfg = _runtime_config.load_config_from_disk(config_path=cfg_path_abs)
             except Exception as exc:
                 payload = {
                     "status": "error",
@@ -683,9 +661,7 @@ def _register_config_routes(
                     "analysis": analysis,
                 }
                 return JSONResponse(content=_json_safe(payload), status_code=409)
-            reload_res = _runtime_config.reload_from_config(
-                desired_cfg, mode="reload_only"
-            )
+            reload_res = _runtime_config.reload_from_config(desired_cfg, mode="reload_only")
             if reload_res.ok:
                 try:
                     snap = _runtime_config.get_runtime_snapshot()
@@ -714,9 +690,7 @@ def _register_config_routes(
             }
             return JSONResponse(
                 content=_json_safe(payload),
-                status_code=(
-                    200 if reload_res.ok else status.HTTP_500_INTERNAL_SERVER_ERROR
-                ),
+                status_code=(200 if reload_res.ok else status.HTTP_500_INTERNAL_SERVER_ERROR),
             )
 
         @app.post("/api/v1/reload_reloadable", dependencies=[Depends(_mutation_auth)])
@@ -758,9 +732,7 @@ def _register_config_routes(
             from foghorn import runtime_config as _runtime_config
 
             try:
-                desired_cfg = _runtime_config.load_config_from_disk(
-                    config_path=cfg_path_abs
-                )
+                desired_cfg = _runtime_config.load_config_from_disk(config_path=cfg_path_abs)
             except Exception as exc:
                 payload = {
                     "status": "error",
@@ -773,9 +745,7 @@ def _register_config_routes(
                 desired_cfg,
                 current_cfg=getattr(app.state, "config", None) or {},
             )
-            reload_res = _runtime_config.reload_from_config(
-                desired_cfg, mode="reload_only"
-            )
+            reload_res = _runtime_config.reload_from_config(desired_cfg, mode="reload_only")
             if reload_res.ok:
                 try:
                     snap = _runtime_config.get_runtime_snapshot()
@@ -806,9 +776,7 @@ def _register_config_routes(
             }
             return JSONResponse(
                 content=_json_safe(payload),
-                status_code=(
-                    200 if reload_res.ok else status.HTTP_500_INTERNAL_SERVER_ERROR
-                ),
+                status_code=(200 if reload_res.ok else status.HTTP_500_INTERNAL_SERVER_ERROR),
             )
 
         @app.post("/api/v1/restart", dependencies=[Depends(_mutation_auth)])
@@ -1034,11 +1002,7 @@ def _register_query_log_routes(app: FastAPI, auth_dep: Any) -> None:
         # the attached backend lacks the top-list method for this kind (for
         # example MultiStatsStore, mongodb, influxdb or legacy stores), so the
         # endpoint answers 200 disabled instead of AttributeError -> 500.
-        top_fn_name = (
-            "top_blocked_query_log"
-            if params.kind == "blocked"
-            else "top_slow_query_log"
-        )
+        top_fn_name = "top_blocked_query_log" if params.kind == "blocked" else "top_slow_query_log"
         if store is None or not hasattr(store, top_fn_name):
             return {
                 "status": "disabled",
@@ -1095,9 +1059,7 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
         try:
             if request.client is not None and request.client.host:
                 client_ip = str(request.client.host)
-        except (
-            Exception
-        ):  # pragma: nocover - defensive against non-standard request client objects
+        except Exception:  # pragma: nocover - defensive against non-standard request client objects
             client_ip = "unknown"
         decision = service.evaluate(
             action=str(action),
@@ -1134,12 +1096,8 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
         action: str,
         target: str,
     ) -> None:
-        _audit(
-            action=action, target=target, ok=False, details={"detail": str(exc.detail)}
-        )
-        raise HTTPException(
-            status_code=int(exc.status_code), detail=str(exc.detail)
-        ) from exc
+        _audit(action=action, target=target, ok=False, details={"detail": str(exc.detail)})
+        raise HTTPException(status_code=int(exc.status_code), detail=str(exc.detail)) from exc
 
     def _with_server_time(payload: dict[str, Any]) -> dict[str, Any]:
         """Brief: Attach server_time to a response payload.
@@ -1354,9 +1312,7 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
         try:
             payload = _admin_logic.execute_rate_limit_clear(
                 plugins=_get_plugins(),
-                plugin_name=(
-                    str(plugin_name) if isinstance(plugin_name, str) else None
-                ),
+                plugin_name=(str(plugin_name) if isinstance(plugin_name, str) else None),
                 key=(str(key) if isinstance(key, str) else None),
                 include_global=include_global,
             )
@@ -1379,9 +1335,7 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
         payload["server_time"] = _utc_now_iso()
         return payload
 
-    @app.post(
-        "/api/v1/admin/records/{target}/validate", dependencies=[Depends(auth_dep)]
-    )
+    @app.post("/api/v1/admin/records/{target}/validate", dependencies=[Depends(auth_dep)])
     async def admin_records_validate(target: str, request: Request) -> dict[str, Any]:
         _enforce_admin_rate_limit(request, action="admin.records.validate")
         body = await _read_admin_json_body(request)
@@ -1534,9 +1488,7 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
         try:
             limit = int(raw_limit)
         except (TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=400, detail="limit must be an integer"
-            ) from exc
+            raise HTTPException(status_code=400, detail="limit must be an integer") from exc
         if limit <= 0:
             raise HTTPException(status_code=400, detail="limit must be > 0")
         export_format = str(body.get("format", "jsonl") or "jsonl")
@@ -1594,9 +1546,7 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
         payload["server_time"] = _utc_now_iso()
         return payload
 
-    @app.post(
-        "/api/v1/admin/rate_limit/reset_counters", dependencies=[Depends(auth_dep)]
-    )
+    @app.post("/api/v1/admin/rate_limit/reset_counters", dependencies=[Depends(auth_dep)])
     async def admin_rate_limit_reset_counters(request: Request) -> dict[str, Any]:
         _enforce_admin_rate_limit(request, action="admin.rate_limit.reset_counters")
         body = await _read_admin_json_body(request)
@@ -1643,12 +1593,8 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
         payload["server_time"] = _utc_now_iso()
         return payload
 
-    @app.post(
-        "/api/v1/admin/records/{target}/purge_expired", dependencies=[Depends(auth_dep)]
-    )
-    async def admin_records_purge_expired(
-        target: str, request: Request
-    ) -> dict[str, Any]:
+    @app.post("/api/v1/admin/records/{target}/purge_expired", dependencies=[Depends(auth_dep)])
+    async def admin_records_purge_expired(target: str, request: Request) -> dict[str, Any]:
         _enforce_admin_rate_limit(request, action="admin.records.purge_expired")
         body = await _read_admin_json_body(request)
         plugin_name = _required_plugin_name(body)
@@ -1683,15 +1629,13 @@ def _register_admin_routes(app: FastAPI, auth_dep: Any) -> None:
     @app.get("/api/v1/admin/diag/runtime-snapshot", dependencies=[Depends(auth_dep)])
     async def admin_diag_runtime_snapshot(request: Request) -> dict[str, Any]:
         _enforce_admin_rate_limit(request, action="admin.diag.runtime_snapshot")
-        _status_code, payload = (
-            _endpoint_services.build_admin_diag_runtime_snapshot_result(
-                config=getattr(app.state, "config", None),
-                config_path=getattr(app.state, "config_path", None),
-                runtime_state=_runtime_state(),
-                plugins=_get_plugins(),
-                stats_collector=getattr(app.state, "stats_collector", None),
-                build_payload=_admin_logic.build_admin_diag_runtime_snapshot,
-            )
+        _status_code, payload = _endpoint_services.build_admin_diag_runtime_snapshot_result(
+            config=getattr(app.state, "config", None),
+            config_path=getattr(app.state, "config_path", None),
+            runtime_state=_runtime_state(),
+            plugins=_get_plugins(),
+            stats_collector=getattr(app.state, "stats_collector", None),
+            build_payload=_admin_logic.build_admin_diag_runtime_snapshot,
         )
         return payload
 
@@ -1728,9 +1672,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
                 cfg_enabled_obj = entry_cfg.get("enabled")
                 disable_api_obj = entry_cfg.get("disable_api")
 
-            enabled_obj = (
-                cfg_enabled_obj if cfg_enabled_obj is not None else entry.get("enabled")
-            )
+            enabled_obj = cfg_enabled_obj if cfg_enabled_obj is not None else entry.get("enabled")
             if enabled_obj is not None and not _config_flag_enabled(enabled_obj):
                 continue
 
@@ -1885,9 +1827,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         cache = getattr(cache_mod, "DNS_CACHE", None) if cache_mod is not None else None
         return cache
 
-    def _find_admin_page_detail(
-        plugin_name: str, page_slug: str
-    ) -> dict[str, Any] | None:
+    def _find_admin_page_detail(plugin_name: str, page_slug: str) -> dict[str, Any] | None:
         """Look up a specific admin page spec for a plugin.
 
         Inputs:
@@ -1957,6 +1897,28 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
     async def list_plugin_ui_descriptors() -> dict[str, Any]:
         items = _collect_plugin_ui_descriptors()
         return {"server_time": _utc_now_iso(), "items": _json_safe(items)}
+
+    @app.get("/api/v1/plugins/available", dependencies=[Depends(auth_dep)])
+    async def list_addable_plugin_types() -> dict[str, Any]:
+        """Brief: List plugin types that can be added to the configuration.
+
+        Inputs:
+          - None.
+
+        Outputs:
+          - {"server_time": str, "plugins": list[dict]} sorted by type; each
+            entry has type, name, module, description, aliases and
+            has_config_model. Backed by the discovery registry, never a
+            hardcoded menu.
+
+        Raises:
+          - HTTPException 500 when plugin discovery fails.
+        """
+        try:
+            items = _admin_logic.collect_plugin_types()
+        except _admin_logic.AdminLogicHttpError as exc:
+            raise HTTPException(status_code=int(exc.status_code), detail=str(exc.detail)) from exc
+        return {"server_time": _utc_now_iso(), "plugins": _json_safe(items)}
 
     @app.get("/api/v1/cache", dependencies=[Depends(auth_dep)])
     async def get_cache_snapshot() -> dict[str, Any]:
@@ -2063,18 +2025,14 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
                 r
                 for r in rows
                 if not (
-                    isinstance(r.get("calls_total"), int)
-                    and int(r.get("calls_total") or 0) == 0
+                    isinstance(r.get("calls_total"), int) and int(r.get("calls_total") or 0) == 0
                 )
             ]
         if params.hide_zero_hits:
             rows = [
                 r
                 for r in rows
-                if not (
-                    isinstance(r.get("cache_hits"), int)
-                    and int(r.get("cache_hits") or 0) == 0
-                )
+                if not (isinstance(r.get("cache_hits"), int) and int(r.get("cache_hits") or 0) == 0)
             ]
 
         payload = _admin_logic.build_table_page_payload(
@@ -2151,9 +2109,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
             except Exception:
                 desc = None
 
-        path, default_sort_key, default_sort_dir = _table_path_from_descriptor(
-            desc, str(table_id)
-        )
+        path, default_sort_key, default_sort_dir = _table_path_from_descriptor(desc, str(table_id))
         if not path:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -2201,9 +2157,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         "/api/v1/plugin_pages/{plugin_name}/{page_slug}",
         dependencies=[Depends(auth_dep)],
     )
-    async def get_plugin_page_detail(
-        plugin_name: str, page_slug: str
-    ) -> dict[str, Any]:
+    async def get_plugin_page_detail(plugin_name: str, page_slug: str) -> dict[str, Any]:
         _assert_plugin_api_enabled(plugin_name)
         detail = _find_admin_page_detail(plugin_name, page_slug)
         if detail is None:
@@ -2328,18 +2282,10 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         payload["server_time"] = _utc_now_iso()
         return _json_safe(payload)
 
-    @app.get(
-        "/api/v1/plugins/{plugin_name}/access_control", dependencies=[Depends(auth_dep)]
-    )
-    @app.get(
-        "/api/v1/plugins/{plugin_name}/rate_limit", dependencies=[Depends(auth_dep)]
-    )
-    @app.get(
-        "/api/v1/plugins/{plugin_name}/docker_hosts", dependencies=[Depends(auth_dep)]
-    )
-    @app.get(
-        "/api/v1/plugins/{plugin_name}/k8s_hosts", dependencies=[Depends(auth_dep)]
-    )
+    @app.get("/api/v1/plugins/{plugin_name}/access_control", dependencies=[Depends(auth_dep)])
+    @app.get("/api/v1/plugins/{plugin_name}/rate_limit", dependencies=[Depends(auth_dep)])
+    @app.get("/api/v1/plugins/{plugin_name}/docker_hosts", dependencies=[Depends(auth_dep)])
+    @app.get("/api/v1/plugins/{plugin_name}/k8s_hosts", dependencies=[Depends(auth_dep)])
     @app.get(
         "/api/v1/plugins/{plugin_name}/kubernetes_hosts",
         dependencies=[Depends(auth_dep)],
@@ -2352,13 +2298,9 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         "/api/v1/plugins/{plugin_name}/unifi_hosts",
         dependencies=[Depends(auth_dep)],
     )
-    @app.get(
-        "/api/v1/plugins/{plugin_name}/etc_hosts", dependencies=[Depends(auth_dep)]
-    )
+    @app.get("/api/v1/plugins/{plugin_name}/etc_hosts", dependencies=[Depends(auth_dep)])
     @app.get("/api/v1/plugins/{plugin_name}/mdns", dependencies=[Depends(auth_dep)])
-    @app.get(
-        "/api/v1/plugins/{plugin_name}/zone_records", dependencies=[Depends(auth_dep)]
-    )
+    @app.get("/api/v1/plugins/{plugin_name}/zone_records", dependencies=[Depends(auth_dep)])
     async def get_plugin_snapshot_compat_alias(plugin_name: str) -> dict[str, Any]:
         """Brief: Compatibility aliases for existing plugin-specific snapshots.
 
@@ -2403,9 +2345,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         "/api/v1/plugins/{plugin_name}/etc_hosts/lookup",
         dependencies=[Depends(auth_dep)],
     )
-    async def get_etc_hosts_lookup(
-        plugin_name: str, name: str | None = None
-    ) -> dict[str, Any]:
+    async def get_etc_hosts_lookup(plugin_name: str, name: str | None = None) -> dict[str, Any]:
         return _plugin_payload_response(
             plugin_name,
             lambda plugins_list, plugin: _admin_logic.build_plugin_etc_hosts_lookup_payload(
@@ -2417,9 +2357,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
         "/api/v1/plugins/{plugin_name}/docker_hosts/containers/{name}",
         dependencies=[Depends(auth_dep)],
     )
-    async def get_docker_container_by_name(
-        plugin_name: str, name: str
-    ) -> dict[str, Any]:
+    async def get_docker_container_by_name(plugin_name: str, name: str) -> dict[str, Any]:
         return _plugin_payload_response(
             plugin_name,
             lambda plugins_list, plugin: _admin_logic.build_plugin_docker_container_payload(
@@ -2427,9 +2365,7 @@ def _register_plugin_routes(app: FastAPI, auth_dep: Any) -> None:
             ),
         )
 
-    @app.get(
-        "/api/v1/plugins/{plugin_name}/mdns/services", dependencies=[Depends(auth_dep)]
-    )
+    @app.get("/api/v1/plugins/{plugin_name}/mdns/services", dependencies=[Depends(auth_dep)])
     async def get_mdns_services(
         plugin_name: str,
         status_text: str | None = Query(None, alias="status"),
