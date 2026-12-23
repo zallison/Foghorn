@@ -307,3 +307,18 @@ def enforce_test_timeout():
     else:
         # Fallback: no-op on platforms without SIGALRM
         yield
+
+
+@pytest.fixture(autouse=True)
+def isolate_admin_token_file(tmp_path, monkeypatch):
+    """
+    Brief: Keep auto-generated admin token handoff files out of real runtime dirs.
+
+    Inputs:
+      - tmp_path, monkeypatch: pytest fixtures.
+
+    Outputs:
+      - None: Redirects FOGHORN_TOKEN_FILE into the per-test tmp dir so tests
+        that generate a token never write to /run/user or /tmp.
+    """
+    monkeypatch.setenv("FOGHORN_TOKEN_FILE", str(tmp_path / "foghorn-admin-token"))

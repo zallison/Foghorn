@@ -14,6 +14,7 @@ import sys
 import threading
 from collections.abc import Callable
 from hashlib import sha256
+from typing import Any
 
 # Backward-compatible export: some tests and third-party code monkeypatch
 # foghorn.main.DNSServer to avoid starting a real server.
@@ -67,18 +68,20 @@ from .main_lifecycle_helpers import (
 )
 from .plugins.querylog import BaseStatsStore, load_stats_store_backend
 from .plugins.resolve.base import BasePlugin
+from .plugins.setup import run_shutdown_plugins  # re-exported for tests/callers
 from .plugins.setup import (
     install_plugin_dns_runtime,
     run_setup_plugins,
-    run_shutdown_plugins,  # re-exported for tests/callers
 )
 from .runtime_config import (
     RuntimeSnapshot,
+    UpstreamHealthConfig,
     initialize_runtime,
     resolve_server_feature_flags,
 )
 from .servers.runtime_state import RingBuffer, RuntimeState
 from .stats import StatsCollector, StatsReporter
+from .utils.token_handoff import remove_token_file, resolve_token_file_path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -174,23 +177,28 @@ def main(argv: list[str] | None = None) -> int:
     # _apply_runtime_config) so they can adjust behaviour without restarting
     # the main process or DNS listeners.
     pid_file_path = resolve_pid_file_path(cfg_path)
+    token_file_path = resolve_token_file_path(cfg_path)
+
+    def _cleanup_pid_file() -> None:
+        """Brief: Best-effort PID and token file removal on any serve exit."""
+
+        try:
+            remove_pid_file(pid_file_path)
+        except Exception:
+            logger.debug("Failed to remove PID file %s", pid_file_path, exc_info=True)
+        try:
+            remove_token_file(token_file_path)
+        except Exception:
+            logger.debug(
+                "Failed to remove token file %s", token_file_path, exc_info=True
+            )
+
     try:
         write_pid_file(pid_file_path)
         logger.info("  pid_file=%s", pid_file_path)
-
-        def _cleanup_pid_file() -> None:
-            """Brief: Best-effort PID file removal for any serve exit path."""
-
-            try:
-                remove_pid_file(pid_file_path)
-            except Exception:
-                logger.debug(
-                    "Failed to remove PID file %s", pid_file_path, exc_info=True
-                )
-
-        atexit.register(_cleanup_pid_file)
     except OSError as exc:
         logger.warning("Could not write PID file %s: %s", pid_file_path, exc)
+    atexit.register(_cleanup_pid_file)
     stats_collector: StatsCollector | None
     stats_reporter: StatsReporter | None
     stats_persistence_store: BaseStatsStore | None
@@ -564,13 +572,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
         log.info("%s: invoked signal handler hook on %d plugins", sig_label, count)
 
-    def _sigusr1_handler(_signum, _frame):
+    def _sigusr1_handler(_signum: int, _frame: object) -> None:
         # Coalesce multiple signals; do not do non-async-signal-safe work here.
         if _sigusr1_pending.is_set():
             return
         _sigusr1_pending.set()
 
-    def _sigusr2_handler(_signum, _frame):
+    def _sigusr2_handler(_signum: int, _frame: object) -> None:
         if _sigusr2_pending.is_set():
             return
         _sigusr2_pending.set()
@@ -628,13 +636,13 @@ def main(argv: list[str] | None = None) -> int:
             hard_kill_timer.daemon = True
             hard_kill_timer.start()
 
-    def _sighup_handler(_signum, _frame):
+    def _sighup_handler(_signum: int, _frame: object) -> None:
         _request_shutdown("SIGHUP", 0)
 
-    def _sigterm_handler(_signum, _frame):
+    def _sigterm_handler(_signum: int, _frame: object) -> None:
         _request_shutdown("SIGTERM", 2)
 
-    def _sigint_handler(_signum, _frame):
+    def _sigint_handler(_signum: int, _frame: object) -> None:
         _request_shutdown("SIGINT", 2)
 
     # Register handlers (Unix only)
@@ -700,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
     tsig_max_fudge_seconds = int(features.get("tsig_max_fudge_seconds", 300) or 300)
     tsig_allow_clients = list(features.get("tsig_allow_clients") or [])
     tsig_listeners = list(features.get("tsig_listeners") or [])
+    tsig_min_algorithm = features.get("tsig_min_algorithm")
     ecs_enabled = bool(features["ecs_enabled"])
     ecs_forward_inbound = bool(features["ecs_forward_inbound"])
     ecs_synthesize_from_client_ip = bool(features["ecs_synthesize_from_client_ip"])
@@ -732,6 +741,19 @@ def main(argv: list[str] | None = None) -> int:
         axfr_require_tsig,
         axfr_tsig_keys,
     ) = _parse_axfr_settings(server_cfg=server_cfg, tsig_keys=tsig_keys)
+
+    # Fail closed on require-mode TSIG with zero resolved keys (audit #13):
+    # the server would refuse every client at runtime, so abort startup with
+    # a critical message instead of downgrading to a warning.
+    try:
+        _check_tsig_require_keys(
+            tsig_enabled=tsig_enabled,
+            tsig_mode=tsig_mode,
+            tsig_keys=tsig_keys,
+        )
+    except TsigRequireNoKeysError as exc:
+        logger.critical("Startup aborted: %s", exc)
+        return 1
 
     _log_startup_security_warnings(
         logger=logger,
@@ -784,6 +806,7 @@ def main(argv: list[str] | None = None) -> int:
             tsig_mode=tsig_mode,
             tsig_keys=tsig_keys,
             tsig_max_fudge_seconds=tsig_max_fudge_seconds,
+            tsig_min_algorithm=tsig_min_algorithm,
             tsig_allow_clients=tsig_allow_clients,
             tsig_listeners=tsig_listeners,
             ecs_enabled=ecs_enabled,
@@ -840,12 +863,12 @@ def main(argv: list[str] | None = None) -> int:
     loop_threads: list[threading.Thread] = []
 
     def _start_listener_asyncio_server(
-        coro_factory,
+        coro_factory: Callable[[], Any],
         name: str,
         *,
         listener_key: str,
-        on_permission_error=None,
-    ):
+        on_permission_error: Callable[[], object] | None = None,
+    ) -> threading.Thread:
         """Brief: Thin wrapper around shared asyncio listener starter.
 
         Inputs:
@@ -993,6 +1016,16 @@ def main(argv: list[str] | None = None) -> int:
             import socketserver as _socketserver
 
             from foghorn.servers.udp_server import DNSUDPHandler
+
+            # Mirror the asyncio listener's overload guards on the threaded
+            # handler: the thread-per-datagram fallback sheds excess load with
+            # the configured overload response instead of spawning unbounded
+            # resolver threads under flood.
+            DNSUDPHandler.max_inflight = max_inflight
+            DNSUDPHandler.max_inflight_per_ip = max_inflight_per_ip
+            DNSUDPHandler.overload_response = str(
+                udp_cfg.get("overload_response", "servfail")
+            )
 
             server = _socketserver.ThreadingUDPServer((uhost, uport), DNSUDPHandler)
             server.daemon_threads = True
@@ -1328,7 +1361,7 @@ def main(argv: list[str] | None = None) -> int:
 def start_doh_server(
     host: str,
     port: int,
-    resolve_bytes,
+    resolve_bytes: Callable[[bytes, str], bytes],
     *,
     cert_file: str | None = None,
     key_file: str | None = None,
@@ -1376,10 +1409,10 @@ def start_doh_server(
 
 
 def start_webserver(
-    stats_collector,
-    cfg,
+    stats_collector: StatsCollector | None,
+    cfg: dict[str, Any],
     *,
-    log_buffer=None,
+    log_buffer: RingBuffer | None = None,
     config_path: str | None = None,
     runtime_state: RuntimeState | None = None,
     plugins: list[BasePlugin] | None = None,
@@ -1587,6 +1620,50 @@ def _is_non_loopback_bind_host(host: object) -> bool:
         # Non-IP hostnames are treated as non-loopback for conservative
         # startup security warnings.
         return True
+
+
+class TsigRequireNoKeysError(RuntimeError):
+    """Raised when require-mode QUERY TSIG resolves zero keys."""
+
+
+def _check_tsig_require_keys(
+    *,
+    tsig_enabled: bool,
+    tsig_mode: str,
+    tsig_keys: list | None,
+) -> None:
+    """Brief: Fail closed when require-mode QUERY TSIG resolves zero keys.
+
+    Inputs:
+      - tsig_enabled: Whether downstream QUERY TSIG is enabled.
+      - tsig_mode: TSIG enforcement mode (optional|require|passthrough).
+      - tsig_keys: Resolved TSIG key configs (empty when none).
+
+    Outputs:
+      - None.
+
+    Raises:
+      - TsigRequireNoKeysError: When TSIG is enabled with mode=require and no
+        keys were resolved. Startup must abort instead of serving a listener
+        where every query would be refused with NOTAUTH (audit #13; previously
+        this condition only produced a startup warning).
+
+    Notes:
+      - optional/passthrough modes keep their prior behavior; the startup
+        warning for optional mode without keys is unchanged.
+    """
+
+    if (
+        bool(tsig_enabled)
+        and str(tsig_mode or "").strip().lower() == "require"
+        and not (tsig_keys or [])
+    ):
+        raise TsigRequireNoKeysError(
+            "server.features.tsig is enabled with mode=require but no TSIG "
+            "keys resolved; TSIG authentication cannot succeed and clients "
+            "would be refused (NOTAUTH). Configure server.features.tsig.keys "
+            "or key_sources, or use mode=optional"
+        )
 
 
 def _log_startup_security_warnings(
@@ -2202,7 +2279,7 @@ def _initialize_runtime_snapshot(
     plugins: list[BasePlugin],
     upstreams: list,
     upstream_backups: list,
-    upstream_health,
+    upstream_health: UpstreamHealthConfig,
     timeout_ms: int,
     upstream_strategy: str,
     upstream_max_concurrent: int,
@@ -2225,6 +2302,7 @@ def _initialize_runtime_snapshot(
     tsig_mode: str = "optional",
     tsig_keys: list | None = None,
     tsig_max_fudge_seconds: int = 300,
+    tsig_min_algorithm: str | None = None,
     tsig_allow_clients: list | None = None,
     tsig_listeners: list | None = None,
     ecs_enabled: bool,
@@ -2289,6 +2367,8 @@ def _initialize_runtime_snapshot(
       - tsig_mode: TSIG mode (`optional` or `require`).
       - tsig_keys: Resolved TSIG key dicts (name/secret/algorithm).
       - tsig_max_fudge_seconds: Maximum accepted TSIG fudge.
+      - tsig_min_algorithm: Minimum accepted TSIG algorithm override; None keeps
+        the sha256 default floor.
       - tsig_allow_clients: Optional CIDR allowlist for TSIG-gated queries.
       - tsig_listeners: Optional listener allowlist for TSIG enforcement.
       - ecs_enabled: Enable EDNS Client Subnet support.
@@ -2380,6 +2460,7 @@ def _initialize_runtime_snapshot(
             tsig_mode=str(tsig_mode or "optional"),
             tsig_keys=list(tsig_keys or []),
             tsig_max_fudge_seconds=int(tsig_max_fudge_seconds or 300),
+            tsig_min_algorithm=tsig_min_algorithm,
             tsig_allow_clients=list(tsig_allow_clients or []),
             tsig_listeners=list(tsig_listeners or []),
             ecs_enabled=bool(ecs_enabled),
@@ -2524,7 +2605,7 @@ def _normalize_legacy_cli_argv(argv: list[str] | None) -> list[str] | None:
       - When an explicit action is already present, argv is returned unchanged.
     """
 
-    actions = {"serve", "init", "status", "config", "service", "reload"}
+    actions = {"serve", "init", "status", "config", "service", "reload", "token"}
 
     def _rewrite(values: list[str]) -> list[str]:
         if any(v in actions for v in values if not str(v).startswith("-")):
@@ -2565,8 +2646,8 @@ def _normalize_legacy_cli_argv(argv: list[str] | None) -> list[str] | None:
 
 def _install_signal_handler(
     *,
-    sig,
-    handler,
+    sig: int,
+    handler: Callable[[int, object], None],
     logger: logging.Logger,
     success_log: str,
     failure_log: str,

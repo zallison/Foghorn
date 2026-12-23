@@ -7,6 +7,8 @@ Brief:
     - config validate|show: schema-check or dump effective config
     - service install|uninstall: systemd unit management
     - reload: signal a running foghorn process via its PID file
+    - token: print the auto-generated admin token of the running server
+      (owner-gated: only the uid owning the token handoff file may read it)
 
   Also provides PID-file helpers used by the serve path.
 """
@@ -32,6 +34,7 @@ from foghorn.config.config_dump import (
 from foghorn.config.config_parser import parse_config_file, parse_config_variables
 from foghorn.config.config_schema import validate_config
 from foghorn.stats.meta import FOGHORN_VERSION
+from foghorn.utils.token_handoff import caller_owns_token_file, resolve_token_file_path
 
 logger = logging.getLogger("foghorn.cli")
 
@@ -175,7 +178,15 @@ def _nameservers_from_windows() -> list[str]:
         return []
     try:
         import ctypes
-        from ctypes import POINTER, Structure, byref, c_char, c_ulong, sizeof, windll  # type: ignore[attr-defined]
+        from ctypes import (  # type: ignore[attr-defined]
+            POINTER,
+            Structure,
+            byref,
+            c_char,
+            c_ulong,
+            sizeof,
+            windll,
+        )
     except Exception:
         return []
 
@@ -1050,6 +1061,90 @@ def cmd_reload(args: Any) -> int:
     return 0
 
 
+def cmd_token(args: Any) -> int:
+    """Brief: Print the auto-generated admin token of the running server.
+
+    Inputs:
+      - args: argparse.Namespace (config selects the token handoff file).
+
+    Outputs:
+      - int: 0 when the token was printed, 1 when unavailable or refused.
+
+    Notes:
+      - The token is printed alone on stdout (pipeable); diagnostics go to
+        stderr. Only auto-generated tokens live in the handoff file — tokens
+        configured inline or via token_secret are not retrievable here (they
+        stay in the config file / secrets backend).
+      - Owner gate (fail closed): the token is only printed when the invoking
+        user owns the handoff file (``st_uid == os.geteuid()``); a foreign
+        owner is refused even when filesystem permissions would allow the
+        read (see token_handoff.caller_owns_token_file).
+      - Liveness is cross-checked against the PID file on stderr only; the
+        token file is the source of truth, so a stale PID still prints.
+      - Reading never deletes the file; it lives for the server's lifetime
+        and is removed on graceful shutdown.
+    """
+
+    config_path = str(
+        getattr(args, "config", _DEFAULT_CONFIG_NAME) or _DEFAULT_CONFIG_NAME
+    )
+    token_path = resolve_token_file_path(config_path)
+
+    try:
+        Path(token_path).stat()
+    except FileNotFoundError:
+        print(
+            f"token: unavailable (no token file at {token_path}); the server "
+            "must have generated a temporary token, or configure "
+            "server.http.auth.token / token_secret explicitly",
+            file=sys.stderr,
+        )
+        return 1
+    except OSError as exc:
+        print(f"token: failed to read {token_path}: {exc}", file=sys.stderr)
+        return 1
+
+    # Owner gate: refuse files owned by another uid so a non-owner cannot
+    # read the admin token even if permissions would allow the read.
+    if not caller_owns_token_file(token_path):
+        print(
+            f"token: refused ({token_path} is owned by another user; the admin "
+            "token is only handed off to its owner)",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        token = Path(token_path).read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        print(f"token: failed to read {token_path}: {exc}", file=sys.stderr)
+        return 1
+
+    if not token:
+        print(f"token: unavailable ({token_path} is empty)", file=sys.stderr)
+        return 1
+
+    # Diagnostic liveness cross-check (stderr only): the token file is the
+    # source of truth, so a stale or absent PID still prints the token.
+    pid_path = resolve_pid_file_path(config_path)
+    pid = read_pid_file(pid_path)
+    if pid is None:
+        print("token: no PID file; the server may not be running", file=sys.stderr)
+    else:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            print(
+                f"token: pid {pid} is stale; the server may not be running",
+                file=sys.stderr,
+            )
+        except OSError:
+            pass  # exists but not signalable, or transient probe issue
+
+    print(token)
+    return 0
+
+
 def dispatch_non_serve_action(args: Any) -> int | None:
     """Brief: Dispatch non-serve CLI actions; return None for serve.
 
@@ -1074,6 +1169,8 @@ def dispatch_non_serve_action(args: Any) -> int | None:
         return cmd_service(args)
     if action == "reload":
         return cmd_reload(args)
+    if action == "token":
+        return cmd_token(args)
     return None
 
 

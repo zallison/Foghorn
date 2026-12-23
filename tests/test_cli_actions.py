@@ -61,6 +61,12 @@ def test_normalize_legacy_config_flag():
         "serve",
         "a.yaml",
     ]
+    # An explicit token action is never rewritten to serve.
+    assert main_mod._normalize_legacy_cli_argv(["token", "--config", "a.yaml"]) == [
+        "token",
+        "--config",
+        "a.yaml",
+    ]
 
 
 def test_cli_accepts_config_flag_and_positional():
@@ -95,12 +101,18 @@ def test_cli_accepts_config_flag_and_positional():
         ["config", "validate", "--config", "foo.yaml"],
         ["config", "--config", "foo.yaml", "validate"],
         ["config", "show", "foo.yaml"],
+        ["token", "foo.yaml"],
+        ["token", "--config", "foo.yaml"],
+        ["token", "-c", "foo.yaml"],
     ):
         args = _parse(argv)
         assert args.config == "foo.yaml", argv
 
     bare = _parse(["status"])
     assert bare.config == "config.yaml"
+
+    bare_token = _parse(["token"])
+    assert bare_token.config == "config.yaml"
 
 
 def test_pid_file_write_read_remove(tmp_path, monkeypatch):
@@ -1485,12 +1497,149 @@ def test_cmd_reload_os_error(tmp_path, monkeypatch, capsys):
     assert "bad state" in capsys.readouterr().err
 
 
+def test_cmd_token_prints_token_alone_on_stdout(tmp_path, monkeypatch, capsys):
+    """Brief: token prints the handoff token and nothing else on stdout.
+
+    Inputs:
+      - FOGHORN_TOKEN_FILE with a token; PID file with a live pid.
+
+    Outputs:
+      - None; asserts rc 0, stdout is exactly the token line, stderr empty.
+    """
+
+    token_path = tmp_path / "tok"
+    token_path.write_text("generated-token-abc", encoding="utf-8")
+    monkeypatch.setenv("FOGHORN_TOKEN_FILE", str(token_path))
+
+    pid_path = tmp_path / "live.pid"
+    monkeypatch.setenv("FOGHORN_PID_FILE", str(pid_path))
+    cli.write_pid_file(str(pid_path), pid=os.getpid())
+
+    rc = cli.cmd_token(_ns(action="token", config=str(tmp_path / "c.yaml")))
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == "generated-token-abc\n"
+    assert captured.err == ""
+    # Reading never deletes the handoff file.
+    assert token_path.is_file()
+
+
+def test_cmd_token_missing_file_exits_1(tmp_path, monkeypatch, capsys):
+    """Brief: token exits 1 with guidance when no token file exists.
+
+    Inputs:
+      - FOGHORN_TOKEN_FILE pointing at a missing file.
+
+    Outputs:
+      - None; asserts rc 1, empty stdout and "unavailable" on stderr.
+    """
+
+    monkeypatch.setenv("FOGHORN_TOKEN_FILE", str(tmp_path / "absent.token"))
+    monkeypatch.setenv("FOGHORN_PID_FILE", str(tmp_path / "absent.pid"))
+
+    rc = cli.cmd_token(_ns(action="token", config=str(tmp_path / "c.yaml")))
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unavailable" in captured.err
+
+
+def test_cmd_token_empty_file_exits_1(tmp_path, monkeypatch, capsys):
+    """Brief: token exits 1 when the handoff file is empty."""
+
+    token_path = tmp_path / "empty.token"
+    token_path.write_text("   ", encoding="utf-8")
+    monkeypatch.setenv("FOGHORN_TOKEN_FILE", str(token_path))
+    monkeypatch.setenv("FOGHORN_PID_FILE", str(tmp_path / "absent.pid"))
+
+    rc = cli.cmd_token(_ns(action="token", config=str(tmp_path / "c.yaml")))
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "empty" in captured.err
+
+
+def test_cmd_token_stale_pid_still_prints(tmp_path, monkeypatch, capsys):
+    """Brief: the token file is the source of truth; a stale PID still prints.
+
+    Inputs:
+      - Token file present; PID file with a dead pid (os.kill stub raises).
+
+    Outputs:
+      - None; asserts rc 0, the token on stdout and "stale" on stderr.
+    """
+
+    token_path = tmp_path / "tok"
+    token_path.write_text("stale-but-present", encoding="utf-8")
+    monkeypatch.setenv("FOGHORN_TOKEN_FILE", str(token_path))
+
+    pid_path = tmp_path / "gone.pid"
+    monkeypatch.setenv("FOGHORN_PID_FILE", str(pid_path))
+    cli.write_pid_file(str(pid_path), pid=4242)
+
+    def _gone(pid, sig):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", _gone)
+    rc = cli.cmd_token(_ns(action="token", config=str(tmp_path / "c.yaml")))
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == "stale-but-present\n"
+    assert "stale" in captured.err
+
+
+def test_cmd_token_no_pid_file_warns_but_prints(tmp_path, monkeypatch, capsys):
+    """Brief: a missing PID file is a stderr note only; the token still prints."""
+
+    token_path = tmp_path / "tok"
+    token_path.write_text("no-pid-token", encoding="utf-8")
+    monkeypatch.setenv("FOGHORN_TOKEN_FILE", str(token_path))
+    monkeypatch.setenv("FOGHORN_PID_FILE", str(tmp_path / "absent.pid"))
+
+    rc = cli.cmd_token(_ns(action="token", config=str(tmp_path / "c.yaml")))
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == "no-pid-token\n"
+    assert "no PID file" in captured.err
+
+
+def test_cmd_token_refuses_file_owned_by_another_user(tmp_path, monkeypatch, capsys):
+    """Brief: the owner gate refuses a token file owned by a foreign uid.
+
+    Inputs:
+      - FOGHORN_TOKEN_FILE with a token owned by the test user; geteuid
+        reports a different uid (simulating a non-owner invocation).
+
+    Outputs:
+      - None; asserts rc 1, empty stdout (the token never leaks) and a
+        refusal naming the ownership on stderr.
+    """
+
+    token_path = tmp_path / "tok"
+    token_path.write_text("generated-token-abc", encoding="utf-8")
+    monkeypatch.setenv("FOGHORN_TOKEN_FILE", str(token_path))
+    monkeypatch.setenv("FOGHORN_PID_FILE", str(tmp_path / "absent.pid"))
+
+    owner_uid = os.stat(token_path).st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: owner_uid + 1)
+
+    rc = cli.cmd_token(_ns(action="token", config=str(tmp_path / "c.yaml")))
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""  # token must not reach stdout for a non-owner
+    assert "refused" in captured.err
+    assert "owned by another user" in captured.err
+    # Reading never deletes the handoff file, even on refusal.
+    assert token_path.is_file()
+
+
 def test_dispatch_non_serve_action_routes_and_passthrough(monkeypatch):
     """Brief: dispatch routes known actions and returns None otherwise.
 
     Inputs:
-      - Monkeypatched cmd_status/config/service/reload returning distinct
-        codes; action values including uppercase, unknown, empty and None.
+      - Monkeypatched cmd_status/config/service/reload/token returning
+        distinct codes; action values including uppercase, unknown, empty
+        and None.
 
     Outputs:
       - None; asserts each action maps to its handler code and that
@@ -1501,12 +1650,14 @@ def test_dispatch_non_serve_action_routes_and_passthrough(monkeypatch):
     monkeypatch.setattr(cli, "cmd_config", lambda args: 12)
     monkeypatch.setattr(cli, "cmd_service", lambda args: 13)
     monkeypatch.setattr(cli, "cmd_reload", lambda args: 14)
+    monkeypatch.setattr(cli, "cmd_token", lambda args: 15)
 
     assert cli.dispatch_non_serve_action(_ns(action="status")) == 11
     assert cli.dispatch_non_serve_action(_ns(action="STATUS")) == 11
     assert cli.dispatch_non_serve_action(_ns(action="config")) == 12
     assert cli.dispatch_non_serve_action(_ns(action="service")) == 13
     assert cli.dispatch_non_serve_action(_ns(action="reload")) == 14
+    assert cli.dispatch_non_serve_action(_ns(action="token")) == 15
 
     assert cli.dispatch_non_serve_action(_ns(action="serve")) is None
     assert cli.dispatch_non_serve_action(_ns(action="bogus")) is None
