@@ -43,6 +43,7 @@ var/
 coverage.json
 schema.json
 *.bak
+.mypy_cache/
 
 !/src/
 !/tests/coverage.json
