@@ -25,7 +25,7 @@ from dnslib import QTYPE
 
 from foghorn.utils.exception_logging import warn_suppressed_exception
 
-from ...plugins.resolve.base import AdminPageSpec
+from ...plugins.resolve.base import AdminPageSpec, BasePlugin
 from ...plugins.resolve.registry import _default_alias_for, discover_plugins
 from ...security_limits import (
     enforce_query_log_aggregate_bucket_limit,
@@ -1082,9 +1082,9 @@ def collect_plugin_types(
             status_code=500, detail=f"plugin discovery failed: {exc}"
         ) from exc
 
-    by_class: Dict[type, List[str]] = {}
+    by_class: Dict[type[BasePlugin], List[str]] = {}
     for alias, cls in registry.items():
-        if not isinstance(cls, type):
+        if not isinstance(cls, type) or not issubclass(cls, BasePlugin):
             continue
         by_class.setdefault(cls, []).append(str(alias))
 
