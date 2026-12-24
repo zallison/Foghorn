@@ -74,6 +74,9 @@ All notable changes to this project will be documented in this file.
 - Plugin hook priorities accept bare `int` or `{priority: int}` mapping nodes.
 
 ### Changed
+- Pre-commit mypy hook is blocking: runs `./venv/bin/mypy --check-untyped-defs src/foghorn` and fails the commit on type errors (was advisory with `|| true`); `.mypy_cache/` is gitignored.
+- `SqlStatsStoreBase` declares TYPE_CHECKING-only subclass members/hooks, and `collect_plugin_types` narrows discovery entries with `issubclass(..., BasePlugin)`, so the blocking mypy gate type-checks cleanly.
+- Admin config meta strip emphasizes config sha256 / container-id prefixes with a `.hash-mark` accent band instead of bold mono on the dark strip.
 - **Breaking:** secrets catalog entries require `type`; legacy `kind` without `type` raises (via `resolve_secret_type()`). When both keys appear `type` wins and a stale `kind` is ignored.
 - **Breaking:** DNSSEC private keys load only `domainkey_<apex>.{ksk,zsk}.key`. Legacy `K<apex>.…` files raise from `load_key` / explicit file-secrets zones and are skipped with a warning during keys_dir scans; migrate with `scripts/migrate_dnssec_key_files.py`.
 - **Breaking:** remove soft aliases that previously auto-mapped: `server.resolver.mode: none` (use `master`), `server.axfr.tsig_keys` (use `tsig.keys`), `upstreams.health.probe_pct` / `max_recheck_seconds` (use `probe_percent` / `max_recheck`). Root-level `cache` and `http`/`webserver` fallbacks are gone — configure `server.cache` and `server.http`.
