@@ -30,7 +30,7 @@ import functools
 import logging
 import math
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from .base import BaseStatsStore
 
@@ -124,6 +124,34 @@ class SqlStatsStoreBase(BaseStatsStore):
     # this instance attribute in ``__init__`` (``?`` or ``%s`` per driver);
     # PostgreSQL always uses the class default.
     _placeholder: str = "%s"
+
+    # Members supplied by the concrete subclasses' ``__init__`` (connection,
+    # batching and retention state) and their dialect-specific write/flush
+    # hooks. Declared for type-checking only; nothing here exists at runtime.
+    if TYPE_CHECKING:
+        _conn: Any
+        _conn_down_until: float
+        _pending_ops: List[Tuple[str, Tuple[Any, ...]]]
+        _batch_writes: bool
+        _lock: Any
+        _last_flush: float
+        _batch_max_size: int
+        _batch_time_sec: float
+        _server_id: str
+        _query_log_retention_days: Optional[float]
+        _query_log_retention_max_records: Optional[int]
+        _query_log_retention_max_bytes: Optional[int]
+
+        def _flush_locked(self) -> None: ...
+        def _reconnect(self) -> bool: ...
+        def _execute(
+            self,
+            sql: str,
+            params: Tuple[Any, ...],
+            *,
+            mark_query_log_retention: bool = False,
+        ) -> None: ...
+        def _increment_count(self, scope: str, key: str, delta: int = 1) -> None: ...
 
     # --- dialect hooks -------------------------------------------------
 
@@ -594,7 +622,8 @@ class SqlStatsStoreBase(BaseStatsStore):
         max_passes = 32
         for _ in range(max_passes):
             cur = self._conn.cursor()
-            cur.execute("""
+            cur.execute(
+                """
                 SELECT
                     COALESCE(
                         SUM(
@@ -613,7 +642,8 @@ class SqlStatsStoreBase(BaseStatsStore):
                     ),
                     COUNT(1)
                 FROM query_log
-                """)
+                """
+            )
             row = cur.fetchone()
             total_bytes = int(row[0] or 0) if row else 0
             total_rows = int(row[1] or 0) if row else 0
