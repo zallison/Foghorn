@@ -1260,6 +1260,18 @@ p {
   font-variant-numeric: tabular-nums;
 }
 
+/* Hash-like machine token emphasis: the config meta strip bands the leading
+ * prefix of the config sha256 / container id in accent so the hash reads at a
+ * glance instead of fading as bold-on-dark mono. Mirrors the .hook-chip
+ * color-mix idiom; the rest of the value stays .kv dd --fg-2. */
+.hash-mark {
+  background: color-mix(in oklab, var(--accent), transparent 80%);
+  color: var(--accent-hover);
+  font-weight: 600;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+}
+
 /* Summary/settings panels: two columns of label/value pairs. */
 .kv-cols {
   display: grid;

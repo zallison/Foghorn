@@ -813,9 +813,10 @@
    * value (foghorn's own host) and falls back to the UI host (FH.meta.hostname)
    * for older servers that publish no meta block. A field without a value is
    * omitted rather than rendered empty — never invented. The config hash and
-   * container id emphasize a prefix in <strong> (hash: first 6 chars,
-   * container id: first 16), matching the emphasis idiom used in charts.js
-   * tooltips; the config size is a raw byte count, not reformatted. */
+   * container id emphasize a prefix with the .hash-mark accent band (hash:
+   * first 6 chars, container id: first 16) so the machine token reads at a
+   * glance on the dark strip; the config size is a raw byte count, not
+   * reformatted. */
   function metaStripHtml() {
     const meta = FH.meta || {};
     const sm = serverMeta || {};
@@ -828,7 +829,7 @@
     const hash = sm.config_sha256 == null ? "" : String(sm.config_sha256).trim();
     if (hash) {
       rows.push(
-        "<dt>Config hash</dt><dd><strong>" + esc(hash.slice(0, 6)) + "</strong>" + esc(hash.slice(6)) + "</dd>"
+        "<dt>Config hash</dt><dd><span class=\"hash-mark\">" + esc(hash.slice(0, 6)) + "</span>" + esc(hash.slice(6)) + "</dd>"
       );
     }
     if (sm.config_size_bytes != null) {
@@ -846,7 +847,7 @@
     const cid = sm.container_id == null ? "" : String(sm.container_id).trim();
     if (cid) {
       rows.push(
-        "<dt>Container id</dt><dd><strong>" + esc(cid.slice(0, 16)) + "</strong>" + esc(cid.slice(16)) + "</dd>"
+        "<dt>Container id</dt><dd><span class=\"hash-mark\">" + esc(cid.slice(0, 16)) + "</span>" + esc(cid.slice(16)) + "</dd>"
       );
     }
     if (!rows.length) return "";
