@@ -53,6 +53,28 @@ def _validate_qname(value: str | None) -> str | None:
     return validated.qname
 
 
+def _validate_qname_filter(value: str | None) -> str | None:
+    """Normalize and validate a query-log qname filter (suffix spelling ok).
+
+    Inputs:
+      - value: Raw qname filter string (may be None). A single leading dot
+        (the advertised ".suffix" spelling) is stripped before shared
+        validation; the filter matches the domain and its subdomains on
+        every backend, so ".example.com" and "example.com" are the same
+        filter.
+
+    Outputs:
+      - Normalized qname string, or None when input is empty.
+
+    Raises:
+      - ValueError when the qname is malformed or a wildcard.
+    """
+    if value is None:
+        return None
+    text = str(value).strip().removeprefix(".")
+    return _validate_qname(text)
+
+
 def _validate_ip(value: str | None) -> str | None:
     """Validate an IP address string.
 
@@ -125,7 +147,7 @@ class QueryLogListParams(BaseModel):
     @field_validator("qname", mode="before")
     @classmethod
     def _v_qname(cls, v: Any) -> str | None:
-        return _validate_qname(v)
+        return _validate_qname_filter(v)
 
     @field_validator("qtype", "rcode", mode="before")
     @classmethod
@@ -214,7 +236,7 @@ class QueryLogAggregateParams(BaseModel):
     @field_validator("qname", mode="before")
     @classmethod
     def _v_qname(cls, v: Any) -> str | None:
-        return _validate_qname(v)
+        return _validate_qname_filter(v)
 
     @field_validator("qtype", "rcode", mode="before")
     @classmethod
@@ -385,7 +407,7 @@ class AdminBody(BaseModel):
     @field_validator("qname", mode="before")
     @classmethod
     def _v_qname(cls, v: Any) -> str | None:
-        return _validate_qname(v)
+        return _validate_qname_filter(v)
 
     @field_validator("start", "end", mode="before")
     @classmethod

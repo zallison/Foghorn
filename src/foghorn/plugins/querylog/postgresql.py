@@ -204,14 +204,12 @@ class PostgresStatsStore(SqlStatsStoreBase):
         self._pending_retention = False
         self._last_flush = time.time()
         self._conn_down_until = 0.0
-        self._query_log_retention_max_records = (
-            BaseStatsStore._normalize_retention_max_records(retention_max_records)
+        self._query_log_retention_max_records = BaseStatsStore._normalize_retention_max_records(
+            retention_max_records
         )
-        self._query_log_retention_days = BaseStatsStore._normalize_retention_days(
-            retention_days
-        )
-        self._query_log_retention_max_bytes = (
-            BaseStatsStore._normalize_retention_max_bytes(retention_max_bytes)
+        self._query_log_retention_days = BaseStatsStore._normalize_retention_days(retention_days)
+        self._query_log_retention_max_bytes = BaseStatsStore._normalize_retention_max_bytes(
+            retention_max_bytes
         )
         self._query_log_retention_prune_interval_seconds = (
             BaseStatsStore._normalize_retention_prune_interval_seconds(
@@ -305,8 +303,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
         # the CREATE TABLE above only creates fresh tables; stale tables must
         # be migrated offline via QUERY_LOG_MIGRATION_SCRIPT before startup.
         cur.execute(
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_name = 'query_log'"
+            "SELECT column_name FROM information_schema.columns " "WHERE table_name = 'query_log'"
         )
         present = {str(row[0]) for row in cur}
         ensure_query_log_columns(
@@ -366,8 +363,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
 
         self._outage.warn(
             "conn_lost",
-            "PostgresStatsStore connection lost; reconnecting (queued writes "
-            "retained until recovery)",
+            "connection lost; reconnecting (queued writes " "retained until recovery)",
         )
         new_conn = reconnect_connection(
             self._conn,
@@ -412,9 +408,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
             for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
                 try:
                     if self._conn is None and not self._reconnect():
-                        raise RuntimeError(
-                            "PostgresStatsStore connection unavailable after reconnect"
-                        )
+                        raise RuntimeError("connection unavailable after reconnect")
                     self._rollback_quiet()
                     cur = self._conn.cursor()
                     cur.execute(sql, params)
@@ -512,14 +506,14 @@ class PostgresStatsStore(SqlStatsStoreBase):
                         continue
                     return False
                 logger.error(
-                    "PostgresStatsStore batched flush failed: %s",
+                    "batched flush failed: %s",
                     exc,
                     exc_info=True,
                 )
                 return False
 
         logger.error(  # pragma: no cover - defensive; loop always returns
-            "PostgresStatsStore batched flush failed: %s",
+            "batched flush failed: %s",
             last_exc,
             exc_info=True,
         )
@@ -623,7 +617,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
             cur.execute("VACUUM ANALYZE query_log")
             self._retention_last_vacuum_ts = float(now_ts)
         except Exception:  # pragma: no cover - defensive
-            logger.exception("PostgresStatsStore vacuum failed")
+            logger.exception("vacuum failed")
         finally:
             if autocommit_supported:
                 try:
@@ -710,7 +704,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
         Inputs:
             client_ip: Optional client IP filter.
             qtype: Optional qtype filter.
-            qname: Optional qname filter.
+            qname: Optional domain filter (name and subdomains).
             rcode: Optional rcode filter.
             status: Optional status filter.
             source: Optional result.source filter.
@@ -750,9 +744,9 @@ class PostgresStatsStore(SqlStatsStoreBase):
 
         where_sql, params = build_query_log_select_where(
             placeholder="%s",
-            # exact match on the logged name (audit #32: SQLite/stats use
-            # subdomain_escaped; see QnameMode in sql_safety).
-            qname_mode="exact",
+            # Escaped subdomain match (audit #17/#32): name + subdomains,
+            # matching the clear path and SQLite; see QnameMode in sql_safety.
+            qname_mode="subdomain_escaped",
             client_ip=normalized_args["client_ip"],
             qtype=normalized_args["qtype"],
             qname=normalized_args["qname"],
@@ -819,22 +813,16 @@ class PostgresStatsStore(SqlStatsStoreBase):
                     "client_ip": str(client_ip_row),
                     "qname": str(name_row),
                     "qtype": str(qtype_row),
-                    "upstream_id": (
-                        str(upstream_id) if upstream_id is not None else None
-                    ),
+                    "upstream_id": (str(upstream_id) if upstream_id is not None else None),
                     "rcode": str(rcode_row) if rcode_row is not None else None,
                     "status": str(status_row) if status_row is not None else None,
                     "error": str(error_row) if error_row is not None else None,
                     "first": str(first_row) if first_row is not None else None,
                     "result": result_obj,
                     "latency_ms": (
-                        round(float(latency_ms_row), 3)
-                        if latency_ms_row is not None
-                        else None
+                        round(float(latency_ms_row), 3) if latency_ms_row is not None else None
                     ),
-                    "server_id": (
-                        str(server_id_row) if server_id_row is not None else None
-                    ),
+                    "server_id": (str(server_id_row) if server_id_row is not None else None),
                 }
             )
 
@@ -867,7 +855,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
             interval_seconds: Bucket size in seconds.
             client_ip: Optional client IP filter.
             qtype: Optional qtype filter.
-            qname: Optional qname filter.
+            qname: Optional domain filter (name and subdomains).
             rcode: Optional rcode filter.
             group_by: Optional grouping dimension (client_ip/qtype/qname/rcode).
 
@@ -889,13 +877,15 @@ class PostgresStatsStore(SqlStatsStoreBase):
         client_ip_s = client_ip.strip() if client_ip else None
         qtype_s = qtype.strip().upper() if qtype else None
         rcode_s = rcode.strip().upper() if rcode else None
-        qname_s = dns_names.normalize_name(qname) if qname else None
+        qname_s = BaseStatsStore._normalize_qname_filter(
+            qname, qname_normalizer=dns_names.normalize_name
+        )
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder="%s",
-            # exact match on the logged name (audit #32: SQLite/stats use
-            # subdomain_escaped; see QnameMode in sql_safety).
-            qname_mode="exact",
+            # Escaped subdomain match (audit #17/#32): name + subdomains,
+            # matching the select path and SQLite; see QnameMode in sql_safety.
+            qname_mode="subdomain_escaped",
             start_ts=start_f,
             end_ts=end_f,
             client_ip=client_ip_s or None,
@@ -926,9 +916,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
             # where_sql/group_col from QueryLogWhereBuilder + identifier allowlist
             sql = sql_concat(
                 "SELECT FLOOR((ts - %s) / %s)::BIGINT AS bucket, ",
-                embed_validated_identifier(
-                    "", group_col, " AS group_value, COUNT(1) AS c "
-                ),
+                embed_validated_identifier("", group_col, " AS group_value, COUNT(1) AS c "),
                 "FROM query_log",
                 where_sql,
                 " GROUP BY bucket, group_value ORDER BY bucket ASC LIMIT %s",
@@ -936,9 +924,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
             cur.execute(
                 sql,
                 tuple(
-                    [start_f, interval_i]
-                    + params
-                    + [int(MAX_QUERY_LOG_AGG_GROUPED_RESULTS) + 1]
+                    [start_f, interval_i] + params + [int(MAX_QUERY_LOG_AGG_GROUPED_RESULTS) + 1]
                 ),
             )
             for bucket, group_value, c in cur:
@@ -947,9 +933,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
                     c_i = int(c)
                 except Exception:
                     continue
-                rows.append(
-                    (b_i, str(group_value) if group_value is not None else None, c_i)
-                )
+                rows.append((b_i, str(group_value) if group_value is not None else None, c_i))
         else:
             sql = sql_concat(
                 "SELECT FLOOR((ts - %s) / %s)::BIGINT AS bucket, COUNT(1) AS c, "
@@ -986,13 +970,9 @@ class PostgresStatsStore(SqlStatsStoreBase):
 
         if not group_col:
             try:
-                num = enforce_query_log_aggregate_bucket_limit(
-                    start_f, end_f, interval_i
-                )
+                num = enforce_query_log_aggregate_bucket_limit(start_f, end_f, interval_i)
             except ValueError as exc:
-                logger.warning(
-                    "PostgresStatsStore aggregate_query_log_counts rejected: %s", exc
-                )
+                logger.warning("aggregate_query_log_counts rejected: %s", exc)
                 return QueryLogAggregateResult(
                     start_ts=start_f,
                     end_ts=end_f,
@@ -1000,8 +980,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
                     items=[],
                 )
             by_bucket = {
-                b: (c, avg, mx, p50, p90, p99)
-                for (b, c, avg, mx, p50, p90, p99) in lat_rows
+                b: (c, avg, mx, p50, p90, p99) for (b, c, avg, mx, p50, p90, p99) in lat_rows
             }
             items: List[Dict[str, Any]] = []
             for b in range(num):
@@ -1016,12 +995,8 @@ class PostgresStatsStore(SqlStatsStoreBase):
                         "bucket_start_ts": b_start,
                         "bucket_end_ts": b_end,
                         "count": int(count),
-                        "avg_latency_ms": (
-                            round(avg_ms, 3) if avg_ms is not None else None
-                        ),
-                        "max_latency_ms": (
-                            round(max_ms, 3) if max_ms is not None else None
-                        ),
+                        "avg_latency_ms": (round(avg_ms, 3) if avg_ms is not None else None),
+                        "max_latency_ms": (round(max_ms, 3) if max_ms is not None else None),
                         "p50_ms": (round(p50, 3) if p50 is not None else None),
                         "p90_ms": (round(p90, 3) if p90 is not None else None),
                         "p99_ms": (round(p99, 3) if p99 is not None else None),
@@ -1161,9 +1136,7 @@ class PostgresStatsStore(SqlStatsStoreBase):
                     "rcode": str(rcode_row or ""),
                     "status": str(status_row or ""),
                     "server_id": server_row,
-                    "latency_ms": (
-                        float(latency_row) if latency_row is not None else None
-                    ),
+                    "latency_ms": (float(latency_row) if latency_row is not None else None),
                 }
             )
         return {"items": items}

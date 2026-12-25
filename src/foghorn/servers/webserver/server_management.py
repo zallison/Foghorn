@@ -333,12 +333,8 @@ def _start_admin_server_threaded(
             runtime_state=runtime_state,
             plugins=plugins,
         )
-    except (
-        OSError
-    ) as exc:  # pragma: no cover - binding failures are environment-specific
-        logger.error(
-            "Failed to bind threaded admin webserver on %s:%d: %s", host, port, exc
-        )
+    except OSError as exc:  # pragma: no cover - binding failures are environment-specific
+        logger.error("Failed to bind threaded admin webserver on %s:%d: %s", host, port, exc)
         return None
 
     if cert_file and key_file:
@@ -359,9 +355,7 @@ def _start_admin_server_threaded(
                     ),
                 )
             else:
-                logger.error(
-                    "Failed to configure TLS for threaded admin webserver: %s", exc
-                )
+                logger.error("Failed to configure TLS for threaded admin webserver: %s", exc)
             try:
                 httpd.server_close()
             except Exception:
@@ -428,7 +422,7 @@ def start_webserver(
     if not enabled:
         return None
 
-    allow_threaded_fallback = bool(web_cfg.get("allow_threaded_fallback", True))
+    allow_threaded_fallback = bool(web_cfg.get("allow_threaded_fallback", False))
     host = str(web_cfg.get("host", "127.0.0.1"))
     port = int(web_cfg.get("port", 5380))
     try:
@@ -443,9 +437,7 @@ def start_webserver(
         logger.error("%s", exc)
         return None
     tls_enabled = bool(cert_file and key_file)
-    if tls_enabled and not (
-        os.path.isfile(str(cert_file)) and os.path.isfile(str(key_file))
-    ):
+    if tls_enabled and not (os.path.isfile(str(cert_file)) and os.path.isfile(str(key_file))):
         # Defensive: never hand missing paths to uvicorn (it raises a noisy
         # FileNotFoundError traceback in the background thread).
         logger.error(
@@ -541,11 +533,7 @@ def start_webserver(
         logger.warning(
             "Foghorn Swagger docs are exposed on a non-loopback admin bind; disable server.http.enable_docs unless needed",
         )
-    if (
-        not bind_is_loopback
-        and cors_enabled
-        and (cors_has_wildcard or cors_allow_credentials)
-    ):
+    if not bind_is_loopback and cors_enabled and (cors_has_wildcard or cors_allow_credentials):
         logger.warning(
             "Foghorn CORS is permissive on a non-loopback admin bind (allowlist=%s allow_credentials=%s); restrict origins for production",
             cors_allowlist_values or ["*"],
@@ -558,13 +546,9 @@ def start_webserver(
     # UDP/TCP/DoH threaded listeners in main.py). Non-loopback without the
     # opt-in is refused rather than started unhardened.
     limits_cfg = (
-        (config.get("server") or {}).get("limits") or {}
-        if isinstance(config, dict)
-        else {}
+        (config.get("server") or {}).get("limits") or {} if isinstance(config, dict) else {}
     )
-    allow_unsafe_threaded = bool(
-        limits_cfg.get("allow_unsafe_threaded_listeners", False)
-    )
+    allow_unsafe_threaded = bool(limits_cfg.get("allow_unsafe_threaded_listeners", False))
     if allow_threaded_fallback and not (bind_is_loopback or allow_unsafe_threaded):
         logger.warning(
             "Admin webserver threaded fallback is enabled but host %s is not loopback; "
@@ -759,9 +743,7 @@ def start_webserver(
                 "this usually indicates a restricted container or seccomp profile.",
                 exc,
             )
-        except (
-            Exception
-        ) as exc:  # pragma: no cover - defensive background-thread failures
+        except Exception as exc:  # pragma: no cover - defensive background-thread failures
             if is_missing_tls_file_error(exc):
                 # Keep this operator-facing and one line; avoid a full traceback dump.
                 logger.error(

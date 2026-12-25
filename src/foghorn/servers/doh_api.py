@@ -317,9 +317,7 @@ def create_doh_app(
                 max_decoded_bytes=int(MAX_DOH_QUERY_PARAM_BYTES),
             )
         except _logic.DohLogicError as exc:
-            raise HTTPException(
-                status_code=int(getattr(exc, "status_code", 400) or 400)
-            )
+            raise HTTPException(status_code=int(getattr(exc, "status_code", 400) or 400))
         # Resolve using the provided resolver, offloaded to a bounded worker
         # pool so the event loop stays responsive under cache misses. Saturation
         # sheds load with 503 instead of queueing unboundedly.
@@ -346,9 +344,7 @@ def create_doh_app(
         # well-formed HTTP response.
         if not resp:
             raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT)
-        return Response(
-            content=resp, media_type=_DNS_CT, headers={"Connection": "close"}
-        )
+        return Response(content=resp, media_type=_DNS_CT, headers={"Connection": "close"})
 
     @app.post("/dns-query")
     async def doh_post(request: Request) -> Response:
@@ -371,12 +367,8 @@ def create_doh_app(
 
         try:
             content_length = request.headers.get("content-length")
-            if content_length is not None and int(content_length) > int(
-                MAX_DOH_DNS_MESSAGE_BYTES
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
-                )
+            if content_length is not None and int(content_length) > int(MAX_DOH_DNS_MESSAGE_BYTES):
+                raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         except ValueError:
             # Invalid content-length; treat as bad request.
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
@@ -413,9 +405,7 @@ def create_doh_app(
         # 504 so DoH clients can treat this as a timeout-equivalent condition.
         if not resp:
             raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT)
-        return Response(
-            content=resp, media_type=_DNS_CT, headers={"Connection": "close"}
-        )
+        return Response(content=resp, media_type=_DNS_CT, headers={"Connection": "close"})
 
     return app
 
@@ -664,9 +654,7 @@ class _BoundedDoHThreadingServer(http.server.ThreadingHTTPServer):
             self._log_connection_refusal(client_address)
             try:
                 request.close()
-            except (
-                Exception
-            ) as exc:  # pragma: no cover - defensive: socket close failure
+            except Exception as exc:  # pragma: no cover - defensive: socket close failure
                 logger.debug("Failed to close refused DoH connection: %s", exc)
             return
         try:
@@ -861,7 +849,7 @@ def start_doh_server(
     cert_file: str | None = None,
     key_file: str | None = None,
     use_asyncio: bool = True,
-    allow_threaded_fallback: bool = True,
+    allow_threaded_fallback: bool = False,
 ) -> DoHServerHandle | None:
     """Brief: Start DoH server, preferring uvicorn but falling back to threaded HTTP.
 

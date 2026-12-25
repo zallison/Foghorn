@@ -857,23 +857,17 @@ def main(argv: list[str] | None = None) -> int:
         uhost = str(udp_cfg.get("host", default_host))
         uport = int(udp_cfg.get("port", default_port))
 
-        # UDP listener defaults to asyncio. Threaded fallback is only allowed
-        # on localhost or when allow_unsafe_threaded_listeners is true.
-        allow_unsafe = bool(limits_cfg.get("allow_unsafe_threaded_listeners", False))
-        from foghorn.security_limits import is_loopback_host
-
-        is_loopback = is_loopback_host(uhost)
+        # UDP listener defaults to asyncio. Threaded fallback is opt-in
+        # (allow_threaded_fallback, default false); the threaded path below
+        # still refuses non-loopback hosts unless
+        # allow_unsafe_threaded_listeners is true.
         # Default to asyncio everywhere. Config can override with explicit
         # use_asyncio setting.
         udp_use_asyncio = bool(udp_cfg.get("use_asyncio", True))
 
-        # Allow threaded fallback only on localhost or when allow_unsafe is true.
-        # If neither is true and threaded is needed due to PermissionError,
-        # the server will refuse to start.
-        allow_threaded_default = is_loopback or allow_unsafe
-        allow_threaded_fallback = bool(
-            udp_cfg.get("allow_threaded_fallback", allow_threaded_default)
-        )
+        # If the asyncio listener fails with PermissionError and threaded
+        # fallback is disabled, the server refuses to start.
+        allow_threaded_fallback = bool(udp_cfg.get("allow_threaded_fallback", False))
         exit_on_asyncio_failure = bool(
             udp_cfg.get("exit_on_asyncio_failure", False)
             or udp_cfg.get("refuse_threaded_fallback", False)
@@ -1182,11 +1176,12 @@ def main(argv: list[str] | None = None) -> int:
         from foghorn.security_limits import is_loopback_host
 
         allow_unsafe = bool(limits_cfg.get("allow_unsafe_threaded_listeners", False))
-        allow_threaded_default = is_loopback_host(h) or allow_unsafe
-        allow_threaded_fallback = bool(
-            doh_cfg.get("allow_threaded_fallback", allow_threaded_default)
-        )
-        if allow_threaded_fallback and not allow_threaded_default:
+        allow_threaded_permitted = is_loopback_host(h) or allow_unsafe
+        # Threaded DoH fallback is opt-in (allow_threaded_fallback, default
+        # false); an explicit enable on a non-loopback host still requires
+        # the unsafe-listeners gate below.
+        allow_threaded_fallback = bool(doh_cfg.get("allow_threaded_fallback", False))
+        if allow_threaded_fallback and not allow_threaded_permitted:
             logger.warning(
                 "DoH threaded fallback is enabled in config but host %s is not loopback; "
                 "disabling threaded fallback unless server.limits.allow_unsafe_threaded_listeners=true",
@@ -1301,7 +1296,7 @@ def start_doh_server(
     cert_file: str | None = None,
     key_file: str | None = None,
     use_asyncio: bool = True,
-    allow_threaded_fallback: bool = True,
+    allow_threaded_fallback: bool = False,
 ) -> object | None:
     """Brief: Start the optional DoH (DNS-over-HTTPS) server.
 

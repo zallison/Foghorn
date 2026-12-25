@@ -241,12 +241,8 @@ class MySQLTTLCache:
 
         # Create index if it doesn't exist (best-effort; ignore if unsupported)
         try:
-            cur.execute(
-                f"CREATE INDEX IF NOT EXISTS {table}_expiry_idx ON {table} (expiry)"
-            )
-        except (
-            Exception
-        ):  # pragma: nocover - Some older MySQL versions may not support this
+            cur.execute(f"CREATE INDEX IF NOT EXISTS {table}_expiry_idx ON {table} (expiry)")
+        except Exception:  # pragma: nocover - Some older MySQL versions may not support this
             try:
                 cur.execute(f"CREATE INDEX {table}_expiry_idx ON {table} (expiry)")
             except Exception:  # pragma: nocover - Index may already exist
@@ -276,8 +272,7 @@ class MySQLTTLCache:
 
         self._outage.warn(
             "conn_lost",
-            "MySQLTTLCache connection lost; reconnecting (cache operations "
-            "retry on the fresh connection)",
+            "connection lost; reconnecting (cache operations " "retry on the fresh connection)",
         )
         new_conn = reconnect_connection(
             self._conn,
@@ -406,9 +401,7 @@ class MySQLTTLCache:
         return value
 
     @_reconnects_on_loss
-    def get_with_meta(
-        self, key: Any
-    ) -> Tuple[Any | None, Optional[float], Optional[int]]:
+    def get_with_meta(self, key: Any) -> Tuple[Any | None, Optional[float], Optional[int]]:
         """Brief: Lookup a cached entry and return metadata.
 
         Inputs:

@@ -55,11 +55,8 @@ def test_sqlite_retention_default_prune_cadence_is_consistent() -> None:
 
     store = SqliteStatsStore(":memory:", retention_max_records=10)
     assert store._query_log_retention_prune_interval_seconds is None  # type: ignore[attr-defined]
-    assert (
-        store._query_log_retention_prune_every_n_inserts
-        == int(  # type: ignore[attr-defined]
-            BaseStatsStore.DEFAULT_RETENTION_PRUNE_EVERY_N_INSERTS
-        )
+    assert store._query_log_retention_prune_every_n_inserts == int(  # type: ignore[attr-defined]
+        BaseStatsStore.DEFAULT_RETENTION_PRUNE_EVERY_N_INSERTS
     )
 
 
@@ -297,6 +294,11 @@ def test_select_query_log_qname_matches_subdomains() -> None:
     assert by_root["total"] == 3
     assert matched == {"example.com", "www.example.com", "api.dev.example.com"}
 
+    # The ".suffix" spelling is an alias for the bare name.
+    by_dot = store.select_query_log(qname=".example.com")
+    assert by_dot["total"] == 3
+    assert {row["qname"] for row in by_dot["items"]} == matched
+
     by_other = store.select_query_log(qname="other.com")
     assert by_other["total"] == 1
     assert by_other["items"][0]["qname"] == "other.com"
@@ -315,9 +317,7 @@ def test_aggregate_query_log_counts_bad_inputs_and_dense_buckets() -> None:
     store = StatsSQLiteStore(":memory:")
 
     # Non-numeric start/end and interval -> early return with empty items.
-    res_bad = store.aggregate_query_log_counts(
-        start_ts="x", end_ts="y", interval_seconds="z"
-    )
+    res_bad = store.aggregate_query_log_counts(start_ts="x", end_ts="y", interval_seconds="z")
     assert res_bad["interval_seconds"] == 0
     assert res_bad["items"] == []
 
@@ -335,6 +335,42 @@ def test_aggregate_query_log_counts_bad_inputs_and_dense_buckets() -> None:
     assert len(items) == 2
     assert {i["bucket"] for i in items} == {0, 1}
     assert all(i["count"] == 0 for i in items)
+
+
+def test_aggregate_query_log_counts_qname_dot_suffix() -> None:
+    """Brief: aggregate qname filter accepts the ".suffix" spelling.
+
+    Inputs:
+      - Rows for example.com, www.example.com and other.com; the filter
+        ".example.com" over a single bucket.
+
+    Outputs:
+      - None; asserts the dotted filter counts name + subdomain rows only.
+    """
+
+    store = StatsSQLiteStore(":memory:")
+    for ts, name in (
+        (1.0, "example.com"),
+        (2.0, "www.example.com"),
+        (3.0, "other.com"),
+    ):
+        store.insert_query_log(
+            ts=ts,
+            client_ip="198.51.100.1",
+            name=name,
+            qtype="A",
+            upstream_id="up-1",
+            rcode="NOERROR",
+            status="ok",
+            error=None,
+            first="198.51.100.10",
+            result_json='{"source":"upstream"}',
+        )
+
+    res = store.aggregate_query_log_counts(
+        start_ts=0.0, end_ts=10.0, interval_seconds=10, qname=".example.com"
+    )
+    assert sum(item["count"] for item in res["items"]) == 2
 
 
 def test_aggregate_query_log_counts_group_by_sparse() -> None:
@@ -593,9 +629,7 @@ def test_sqlite_backend_aggregate_counts_bad_inputs_and_dense() -> None:
 
     backend = SqliteStatsStore(":memory:")
 
-    res_bad = backend.aggregate_query_log_counts(
-        start_ts="x", end_ts="y", interval_seconds="z"
-    )
+    res_bad = backend.aggregate_query_log_counts(start_ts="x", end_ts="y", interval_seconds="z")
     assert res_bad["interval_seconds"] == 0
     assert res_bad["items"] == []
 
@@ -1312,9 +1346,7 @@ def test_sqlite_backend_aggregate_grouped_filters_and_limit_guard(monkeypatch) -
     def raise_limit(*_args: Any, **_kwargs: Any) -> int:
         raise ValueError("too many buckets")
 
-    monkeypatch.setattr(
-        sqlite_mod, "enforce_query_log_aggregate_bucket_limit", raise_limit
-    )
+    monkeypatch.setattr(sqlite_mod, "enforce_query_log_aggregate_bucket_limit", raise_limit)
     guarded = backend.aggregate_query_log_counts(
         start_ts=0.0,
         end_ts=10.0,
@@ -1347,9 +1379,7 @@ def test_sqlite_backend_retention_vacuum_interval_and_incremental_mode() -> None
     assert backend._retention_last_vacuum_ts == 100.0  # type: ignore[attr-defined]
 
 
-def test_sqlite_backend_export_counts_skips_non_integer_rows_and_has_query_log() -> (
-    None
-):
+def test_sqlite_backend_export_counts_skips_non_integer_rows_and_has_query_log() -> None:
     """Brief: export_counts skips non-int rows and has_query_log tracks presence.
 
     Inputs:

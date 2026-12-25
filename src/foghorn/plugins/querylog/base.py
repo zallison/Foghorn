@@ -187,9 +187,7 @@ class BaseStatsStore:
         # maxsize=0 in queue.Queue means unbounded.
         maxsize = max(0, int(max_q))
 
-        q: "queue.Queue[tuple[str, tuple[Any, ...], dict[str, Any]]]" = queue.Queue(
-            maxsize=maxsize
-        )
+        q: "queue.Queue[tuple[str, tuple[Any, ...], dict[str, Any]]]" = queue.Queue(maxsize=maxsize)
         self._op_queue = q
 
         # Queue pressure warnings and drop counters are best-effort and must not
@@ -251,9 +249,7 @@ class BaseStatsStore:
                     # Defensive: task_done must not raise.
                     pass
 
-    def _queue_pressure_bucket(
-        self, *, size: int, capacity: int
-    ) -> tuple[int, float, float]:
+    def _queue_pressure_bucket(self, *, size: int, capacity: int) -> tuple[int, float, float]:
         """Brief: Classify queue pressure into a bucket with a reminder interval.
 
         Inputs:
@@ -315,9 +311,7 @@ class BaseStatsStore:
         except Exception:
             return
 
-        bucket, pct_full, remind_s = self._queue_pressure_bucket(
-            size=size, capacity=cap
-        )
+        bucket, pct_full, remind_s = self._queue_pressure_bucket(size=size, capacity=cap)
         # Keep low-volume noise out of logs; only emit pressure logs once the
         # queue is over 5% full.
         if pct_full <= 5.0:
@@ -334,9 +328,7 @@ class BaseStatsStore:
 
         last_ts = 0.0
         try:
-            last_ts = float(
-                (getattr(self, "_op_queue_warn_last_ts", {}) or {}).get(bucket, 0.0)
-            )
+            last_ts = float((getattr(self, "_op_queue_warn_last_ts", {}) or {}).get(bucket, 0.0))
         except Exception:
             last_ts = 0.0
 
@@ -396,9 +388,7 @@ class BaseStatsStore:
         """
 
         try:
-            self._op_queue_drops_total = (
-                int(getattr(self, "_op_queue_drops_total", 0) or 0) + 1
-            )
+            self._op_queue_drops_total = int(getattr(self, "_op_queue_drops_total", 0) or 0) + 1
         except Exception:
             return
 
@@ -626,9 +616,7 @@ class BaseStatsStore:
             is unreachable.
         """
 
-        raise NotImplementedError(
-            "validate_connection() must be implemented by a subclass"
-        )
+        raise NotImplementedError("validate_connection() must be implemented by a subclass")
 
     def close(self) -> None:  # pragma: no cover - interface only
         """Brief: Close the backend and release any associated resources.
@@ -681,9 +669,7 @@ class BaseStatsStore:
             if callable(handler):
                 handler(scope, key, delta)
             else:
-                raise NotImplementedError(
-                    "_increment_count() must be implemented by a subclass"
-                )
+                raise NotImplementedError("_increment_count() must be implemented by a subclass")
 
     def set_count(
         self, scope: str, key: str, value: int
@@ -852,9 +838,7 @@ class BaseStatsStore:
 
                 if upstream_id:
                     outcome = "success"
-                    if rcode != "NOERROR" or (
-                        status and status not in ("ok", "cache_hit")
-                    ):
+                    if rcode != "NOERROR" or (status and status not in ("ok", "cache_hit")):
                         outcome = str(status or "error")
 
                     rcode_key = str(rcode or "UNKNOWN")
@@ -905,9 +889,7 @@ class BaseStatsStore:
         """
 
         log = logger_obj or logging.getLogger(__name__)
-        log.warning(
-            "Rebuilding statistics counts from query_log; this may take a while"
-        )
+        log.warning("Rebuilding statistics counts from query_log; this may take a while")
 
         self._flush_pending_writes_if_needed()
         self._clear_counts_for_rebuild()
@@ -1058,9 +1040,7 @@ class BaseStatsStore:
                     client_host,
                 )
             else:
-                raise NotImplementedError(
-                    "_insert_query_log() must be implemented by a subclass"
-                )
+                raise NotImplementedError("_insert_query_log() must be implemented by a subclass")
 
     def select_query_log(
         self,
@@ -1106,9 +1086,7 @@ class BaseStatsStore:
             - items: list[dict] of query-log row representations.
         """
 
-        raise NotImplementedError(
-            "select_query_log() must be implemented by a subclass"
-        )
+        raise NotImplementedError("select_query_log() must be implemented by a subclass")
 
     def aggregate_query_log_counts(
         self,
@@ -1129,7 +1107,8 @@ class BaseStatsStore:
           - interval_seconds: Bucket size in seconds (must be > 0).
           - client_ip: Optional client IP filter (exact match).
           - qtype: Optional qtype filter (case-insensitive).
-          - qname: Optional qname filter (case-insensitive).
+          - qname: Optional domain filter (name and subdomains,
+            case-insensitive).
           - rcode: Optional rcode filter (case-insensitive).
           - group_by: Optional grouping dimension (for example,
             "client_ip", "qtype", "qname", "rcode").
@@ -1145,9 +1124,7 @@ class BaseStatsStore:
               the backend records per-query latency.
         """
 
-        raise NotImplementedError(
-            "aggregate_query_log_counts() must be implemented by a subclass"
-        )
+        raise NotImplementedError("aggregate_query_log_counts() must be implemented by a subclass")
 
     def has_query_log(self) -> bool:  # pragma: no cover - interface only
         """Brief: Return True if the query-log store contains at least one row.
@@ -1193,9 +1170,7 @@ class BaseStatsStore:
               - filters: Normalized filter mapping.
         """
 
-        raise NotImplementedError(
-            "clear_query_log() is not implemented by this backend"
-        )
+        raise NotImplementedError("clear_query_log() is not implemented by this backend")
 
     # ------------------------------------------------------------------
     # Optional shared helpers for backends
@@ -1272,6 +1247,33 @@ class BaseStatsStore:
         return start_f, end_f, interval_i
 
     @staticmethod
+    def _normalize_qname_filter(
+        qname: object,
+        *,
+        qname_normalizer: Callable[[str], str],
+    ) -> Optional[str]:
+        """Brief: Normalize a query-log qname filter, accepting ".suffix".
+
+        The ".suffix" spelling advertised by the admin UI is an alias for
+        the bare name: one leading dot is stripped before normalization.
+        The filter matches the domain and its subdomains on every backend,
+        so ".example.com" and "example.com" are the same filter.
+
+        Inputs:
+          - qname: Raw filter value (None or string-like).
+          - qname_normalizer: Callable used to normalize the name text.
+
+        Outputs:
+          - Normalized qname string, or None when the filter is empty.
+        """
+        if qname is None:
+            return None
+        text = str(qname).strip().removeprefix(".")
+        if not text:
+            return None
+        return qname_normalizer(text)
+
+    @staticmethod
     def _normalize_query_log_clear_filters(
         raw_filters: Dict[str, Any],
         *,
@@ -1306,11 +1308,11 @@ class BaseStatsStore:
             if client_ip:
                 normalized["client_ip"] = client_ip
 
-        qname_raw = raw_filters.get("qname")
-        if qname_raw is not None:
-            qname_text = str(qname_raw).strip()
-            if qname_text:
-                normalized["qname"] = qname_normalizer(qname_text)
+        qname_s = BaseStatsStore._normalize_qname_filter(
+            raw_filters.get("qname"), qname_normalizer=qname_normalizer
+        )
+        if qname_s is not None:
+            normalized["qname"] = qname_s
 
         qtype_raw = raw_filters.get("qtype")
         if qtype_raw is not None:
@@ -1425,11 +1427,7 @@ class BaseStatsStore:
         if qtype_s == "":
             qtype_s = None
 
-        qname_s = None
-        if qname is not None:
-            qname_text = str(qname).strip()
-            if qname_text:
-                qname_s = qname_normalizer(qname_text)
+        qname_s = BaseStatsStore._normalize_qname_filter(qname, qname_normalizer=qname_normalizer)
 
         rcode_s = str(rcode).strip().upper() if rcode is not None else None
         if rcode_s == "":
@@ -1479,9 +1477,7 @@ class BaseStatsStore:
         }
 
     @staticmethod
-    def _normalize_retention_number(
-        raw: object, *, as_int: bool = False
-    ) -> int | float | None:
+    def _normalize_retention_number(raw: object, *, as_int: bool = False) -> int | float | None:
         """Brief: Normalize a positive retention number setting.
 
         Inputs:
@@ -1655,9 +1651,7 @@ class BaseStatsStore:
         now_f = float(now_ts)
 
         try:
-            insert_count = (
-                int(getattr(self, "_query_log_retention_seen_inserts", 0) or 0) + 1
-            )
+            insert_count = int(getattr(self, "_query_log_retention_seen_inserts", 0) or 0) + 1
         except Exception:
             insert_count = 1
         self._query_log_retention_seen_inserts = int(insert_count)

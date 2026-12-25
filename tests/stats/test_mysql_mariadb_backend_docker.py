@@ -358,6 +358,137 @@ def test_backend_query_log_roundtrip(mariadb_container: dict) -> None:
         backend.close()
 
 
+def test_backend_query_log_clear_qname_filter(mariadb_container: dict) -> None:
+    """Brief: Filtered clear with a qname filter against real MariaDB.
+
+    Regression guard: the clear path built its WHERE with the standard
+    ESCAPE '\\' literal. MariaDB's default sql_mode reads that backslash as
+    escaping the closing quote, leaving the string unterminated (1064 near
+    the statement tail), so every clear with a domain filter failed with
+    HTTP 500. The backend must omit the ESCAPE clause there, like the
+    select path already does.
+
+    Inputs:
+      - mariadb_container: Container/port fixture dict.
+
+    Outputs:
+      - None; asserts dry-run match counts, deleted counts, subdomain
+        matching, and that non-matching rows survive.
+    """
+    backend = _make_backend(mariadb_container["host"], mariadb_container["port"])
+    try:
+        for name in ("example.com", "sub.example.com", "notexample.com"):
+            backend.insert_query_log(
+                ts=time.time(),
+                client_ip="192.0.2.10",
+                name=name,
+                qtype="A",
+                upstream_id="up1",
+                rcode="NOERROR",
+                status="ok",
+                error=None,
+                first=None,
+                result_json="{}",
+                latency_ms=1.0,
+            )
+
+        # Dry run: the filter matches the exact name plus its subdomain,
+        # and deletes nothing.
+        dry = backend.clear_query_log(filters={"qname": "example.com"}, dry_run=True)
+        assert dry["matched"] == 2
+        assert dry["deleted"] == 0
+
+        cleared = backend.clear_query_log(filters={"qname": "example.com"})
+        assert cleared["deleted"] == 2
+
+        remaining = backend.select_query_log()
+        assert remaining["total"] == 1
+        assert remaining["items"][0]["qname"] == "notexample.com"
+    finally:
+        backend.close()
+
+
+def test_backend_query_log_qname_subdomain_match(mariadb_container: dict) -> None:
+    """Brief: Filtered select/aggregate match name + subdomains on MariaDB.
+
+    The qname filter switched from exact match to escaped-subdomain match
+    (name = ? OR name LIKE ? with the ESCAPE clause omitted), so a domain
+    filter shows the traffic the top-list counts describe (registrable base
+    domain including subdomains). The ".suffix" spelling is an alias for
+    the bare name, and %/_ in the filter stay literal. The aggregate path
+    must omit the ESCAPE clause here too (MariaDB sql_mode 1064 otherwise).
+
+    Inputs:
+      - mariadb_container: Container/port fixture dict.
+
+    Outputs:
+      - None; asserts select and aggregate totals for bare, dotted and
+        metacharacter filters.
+    """
+    backend = _make_backend(mariadb_container["host"], mariadb_container["port"])
+    try:
+        for name in (
+            "example.com",
+            "www.example.com",
+            "deep.sub.example.com",
+            "notexample.com",
+            "exampleXcom",
+        ):
+            backend.insert_query_log(
+                ts=time.time(),
+                client_ip="192.0.2.10",
+                name=name,
+                qtype="A",
+                upstream_id="up1",
+                rcode="NOERROR",
+                status="ok",
+                error=None,
+                first=None,
+                result_json="{}",
+                latency_ms=1.0,
+            )
+
+        # Bare name: apex + subdomains, not the lookalikes.
+        page = backend.select_query_log(qname="example.com")
+        assert page["total"] == 3
+        assert {row["qname"] for row in page["items"]} == {
+            "example.com",
+            "www.example.com",
+            "deep.sub.example.com",
+        }
+
+        # ".suffix" spelling: alias for the bare name (store-side strip).
+        assert backend.select_query_log(qname=".example.com")["total"] == 3
+        # Trailing dot: normalized away.
+        assert backend.select_query_log(qname="example.com.")["total"] == 3
+
+        # LIKE metacharacters in the filter stay literal: neither "example.co%"
+        # nor "example.co_" matches any row ("_" is not a wildcard for any
+        # single char, "%" is not "m" or "X").
+        assert backend.select_query_log(qname="example.co%")["total"] == 0
+        assert backend.select_query_log(qname="example.co_")["total"] == 0
+
+        # Aggregate path: same subdomain semantics, both spellings.
+        now = time.time()
+        res = backend.aggregate_query_log_counts(
+            start_ts=now - 300.0,
+            end_ts=now + 300.0,
+            interval_seconds=600,
+            qname="example.com",
+        )
+        assert sum(item["count"] for item in res["items"]) == 3
+
+        res_dot = backend.aggregate_query_log_counts(
+            start_ts=now - 300.0,
+            end_ts=now + 300.0,
+            interval_seconds=600,
+            qname=".example.com",
+        )
+        assert sum(item["count"] for item in res_dot["items"]) == 3
+    finally:
+        backend.close()
+
+
 def test_backend_query_log_source_filter(mariadb_container: dict) -> None:
     """Brief: source= filter runs against real MariaDB.
 

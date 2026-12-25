@@ -345,14 +345,12 @@ class MySqlStatsStore(SqlStatsStoreBase):
         self._pending_retention = False
         self._last_flush = time.time()
         self._conn_down_until = 0.0
-        self._query_log_retention_max_records = (
-            BaseStatsStore._normalize_retention_max_records(retention_max_records)
+        self._query_log_retention_max_records = BaseStatsStore._normalize_retention_max_records(
+            retention_max_records
         )
-        self._query_log_retention_days = BaseStatsStore._normalize_retention_days(
-            retention_days
-        )
-        self._query_log_retention_max_bytes = (
-            BaseStatsStore._normalize_retention_max_bytes(retention_max_bytes)
+        self._query_log_retention_days = BaseStatsStore._normalize_retention_days(retention_days)
+        self._query_log_retention_max_bytes = BaseStatsStore._normalize_retention_max_bytes(
+            retention_max_bytes
         )
         self._query_log_retention_prune_interval_seconds = (
             BaseStatsStore._normalize_retention_prune_interval_seconds(
@@ -494,8 +492,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
 
         self._outage.warn(
             "conn_lost",
-            "MySqlStatsStore connection lost; reconnecting (queued writes "
-            "retained until recovery)",
+            "connection lost; reconnecting (queued writes " "retained until recovery)",
         )
         new_conn = reconnect_connection(
             self._conn,
@@ -537,9 +534,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
             for attempt in range(1, _FLUSH_MAX_ATTEMPTS + 1):
                 try:
                     if self._conn is None and not self._reconnect():
-                        raise RuntimeError(
-                            "MySqlStatsStore connection unavailable after reconnect"
-                        )
+                        raise RuntimeError("connection unavailable after reconnect")
                     # Drop any leftover read snapshot before mutating rows so
                     # concurrent writers cannot trip error 1020 on a stale view.
                     self._rollback_quiet()
@@ -560,7 +555,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
                         raise
                     if attempt < _FLUSH_MAX_ATTEMPTS and _is_retriable_mysql_error(exc):
                         logger.warning(
-                            "MySqlStatsStore write conflict (attempt %s/%s): %s",
+                            "write conflict (attempt %s/%s): %s",
                             attempt,
                             _FLUSH_MAX_ATTEMPTS,
                             exc,
@@ -663,11 +658,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
                     return False
 
                 # Oversized batch: split in half and flush each half recursively.
-                if (
-                    _is_mysql_packet_too_large(exc)
-                    and len(ops) > 1
-                    and depth < _MAX_SPLIT_DEPTH
-                ):
+                if _is_mysql_packet_too_large(exc) and len(ops) > 1 and depth < _MAX_SPLIT_DEPTH:
                     mid = len(ops) // 2
                     left_ok = self._flush_ops_locked(ops[:mid], depth + 1)
                     right_ok = self._flush_ops_locked(ops[mid:], depth + 1)
@@ -676,7 +667,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
                 if _is_retriable_mysql_error(exc):
                     logger.log(
                         _retry_log_level(attempt, _FLUSH_MAX_ATTEMPTS),
-                        "MySqlStatsStore batched flush conflict (attempt %s/%s): %s",
+                        "batched flush conflict (attempt %s/%s): %s",
                         attempt,
                         _FLUSH_MAX_ATTEMPTS,
                         exc,
@@ -688,14 +679,14 @@ class MySqlStatsStore(SqlStatsStoreBase):
                     return False
 
                 logger.error(
-                    "MySqlStatsStore batched flush failed: %s",
+                    "batched flush failed: %s",
                     exc,
                     exc_info=True,
                 )
                 return False
 
         logger.error(  # pragma: no cover - defensive; loop always returns
-            "MySqlStatsStore batched flush failed: %s",
+            "batched flush failed: %s",
             last_exc,
             exc_info=True,
         )
@@ -796,7 +787,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
             self._conn.commit()
             self._retention_last_optimize_ts = float(now_ts)
         except Exception:  # pragma: no cover - defensive
-            logger.exception("MySqlStatsStore optimize table failed")
+            logger.exception("optimize table failed")
 
     def clear_query_log(
         self,
@@ -826,6 +817,11 @@ class MySqlStatsStore(SqlStatsStoreBase):
             # Escaped subdomain match (audit #17): %/_ in the name are
             # literal, not LIKE wildcards.
             qname_mode="subdomain_escaped",
+            # MySQL/MariaDB: backslash is the default LIKE escape character,
+            # so the ESCAPE clause is omitted (same as select_query_log); the
+            # `'\'` literal is an unterminated string under the default
+            # sql_mode and breaks the connector's placeholder counting.
+            like_escape_sql=None,
         )
 
         self._flush_pending_writes()
@@ -882,7 +878,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
         Inputs:
             client_ip: Optional client IP filter.
             qtype: Optional qtype filter.
-            qname: Optional qname filter.
+            qname: Optional domain filter (name and subdomains).
             rcode: Optional rcode filter.
             status: Optional status filter.
             source: Optional result.source filter.
@@ -922,9 +918,9 @@ class MySqlStatsStore(SqlStatsStoreBase):
 
         where_sql, params = build_query_log_select_where(
             placeholder=self._placeholder,
-            # exact match on the logged name (audit #32: SQLite/stats use
-            # subdomain_escaped; see QnameMode in sql_safety).
-            qname_mode="exact",
+            # Escaped subdomain match (audit #17/#32): name + subdomains,
+            # matching the clear path and SQLite; see QnameMode in sql_safety.
+            qname_mode="subdomain_escaped",
             client_ip=normalized_args["client_ip"],
             qtype=normalized_args["qtype"],
             qname=normalized_args["qname"],
@@ -1000,22 +996,16 @@ class MySqlStatsStore(SqlStatsStoreBase):
                     "client_ip": str(client_ip_row),
                     "qname": str(name_row),
                     "qtype": str(qtype_row),
-                    "upstream_id": (
-                        str(upstream_id) if upstream_id is not None else None
-                    ),
+                    "upstream_id": (str(upstream_id) if upstream_id is not None else None),
                     "rcode": str(rcode_row) if rcode_row is not None else None,
                     "status": str(status_row) if status_row is not None else None,
                     "error": str(error_row) if error_row is not None else None,
                     "first": str(first_row) if first_row is not None else None,
                     "result": result_obj,
                     "latency_ms": (
-                        round(float(latency_ms_row), 3)
-                        if latency_ms_row is not None
-                        else None
+                        round(float(latency_ms_row), 3) if latency_ms_row is not None else None
                     ),
-                    "server_id": (
-                        str(server_id_row) if server_id_row is not None else None
-                    ),
+                    "server_id": (str(server_id_row) if server_id_row is not None else None),
                 }
             )
 
@@ -1051,7 +1041,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
             interval_seconds: Bucket size in seconds.
             client_ip: Optional client IP filter.
             qtype: Optional qtype filter.
-            qname: Optional qname filter.
+            qname: Optional domain filter (name and subdomains).
             rcode: Optional rcode filter.
             group_by: Optional grouping dimension (client_ip/qtype/qname/rcode).
 
@@ -1077,13 +1067,19 @@ class MySqlStatsStore(SqlStatsStoreBase):
         client_ip_s = client_ip.strip() if client_ip else None
         qtype_s = qtype.strip().upper() if qtype else None
         rcode_s = rcode.strip().upper() if rcode else None
-        qname_s = dns_names.normalize_name(qname) if qname else None
+        qname_s = BaseStatsStore._normalize_qname_filter(
+            qname, qname_normalizer=dns_names.normalize_name
+        )
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder=self._placeholder,
-            # exact match on the logged name (audit #32: SQLite/stats use
-            # subdomain_escaped; see QnameMode in sql_safety).
-            qname_mode="exact",
+            # Escaped subdomain match (audit #17/#32): name + subdomains,
+            # matching the select path and SQLite; see QnameMode in sql_safety.
+            qname_mode="subdomain_escaped",
+            # MySQL/MariaDB: backslash is the default LIKE escape character;
+            # omit the ESCAPE clause (a '\' literal would break the
+            # connector's placeholder counting and raise SQL error 1064).
+            like_escape_sql=None,
             start_ts=start_f,
             end_ts=end_f,
             client_ip=client_ip_s or None,
@@ -1101,9 +1097,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
         # (bucket, count, avg_latency_ms, max_latency_ms). Percentiles come
         # from a capped raw-sample fetch into pct_by_bucket.
         lat_rows: List[Tuple[int, int, Optional[float], Optional[float]]] = []
-        pct_by_bucket: Dict[
-            int, Tuple[Optional[float], Optional[float], Optional[float]]
-        ] = {}
+        pct_by_bucket: Dict[int, Tuple[Optional[float], Optional[float], Optional[float]]] = {}
         if group_col:
             ph = self._placeholder
             # where_sql/group_col from QueryLogWhereBuilder + identifier allowlist
@@ -1113,9 +1107,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
                 ") / ",
                 ph,
                 ") AS bucket, ",
-                embed_validated_identifier(
-                    "", group_col, " AS group_value, COUNT(1) AS c "
-                ),
+                embed_validated_identifier("", group_col, " AS group_value, COUNT(1) AS c "),
                 "FROM query_log",
                 where_sql,
                 " GROUP BY bucket, group_value ORDER BY bucket ASC LIMIT ",
@@ -1124,9 +1116,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
             cur.execute(
                 sql,
                 tuple(
-                    [start_f, interval_i]
-                    + params
-                    + [int(MAX_QUERY_LOG_AGG_GROUPED_RESULTS) + 1]
+                    [start_f, interval_i] + params + [int(MAX_QUERY_LOG_AGG_GROUPED_RESULTS) + 1]
                 ),
             )
             for bucket, group_value, c in cur:
@@ -1135,9 +1125,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
                     c_i = int(c)
                 except Exception:
                     continue
-                rows.append(
-                    (b_i, str(group_value) if group_value is not None else None, c_i)
-                )
+                rows.append((b_i, str(group_value) if group_value is not None else None, c_i))
         else:
             ph = self._placeholder
             sql = sql_concat(
@@ -1189,8 +1177,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
                     ph,
                     ") AS bucket, latency_ms FROM query_log",
                     where_sql,
-                    " AND latency_ms IS NOT NULL "
-                    "ORDER BY bucket ASC, latency_ms ASC LIMIT ",
+                    " AND latency_ms IS NOT NULL " "ORDER BY bucket ASC, latency_ms ASC LIMIT ",
                     ph,
                 )
                 pct_cur = self._conn.cursor()
@@ -1222,20 +1209,16 @@ class MySqlStatsStore(SqlStatsStoreBase):
                         )
             except Exception as exc:  # pragma: no cover - defensive
                 logger.warning(
-                    "MySqlStatsStore aggregate_query_log_counts percentile fetch failed: %s",
+                    "aggregate_query_log_counts percentile fetch failed: %s",
                     exc,
                 )
                 pct_by_bucket = {}
 
         if not group_col:
             try:
-                num = enforce_query_log_aggregate_bucket_limit(
-                    start_f, end_f, interval_i
-                )
+                num = enforce_query_log_aggregate_bucket_limit(start_f, end_f, interval_i)
             except ValueError as exc:
-                logger.warning(
-                    "MySqlStatsStore aggregate_query_log_counts rejected: %s", exc
-                )
+                logger.warning("aggregate_query_log_counts rejected: %s", exc)
                 return QueryLogAggregateResult(
                     start_ts=start_f,
                     end_ts=end_f,
@@ -1255,12 +1238,8 @@ class MySqlStatsStore(SqlStatsStoreBase):
                         "bucket_start_ts": b_start,
                         "bucket_end_ts": b_end,
                         "count": int(count),
-                        "avg_latency_ms": (
-                            round(avg_ms, 3) if avg_ms is not None else None
-                        ),
-                        "max_latency_ms": (
-                            round(max_ms, 3) if max_ms is not None else None
-                        ),
+                        "avg_latency_ms": (round(avg_ms, 3) if avg_ms is not None else None),
+                        "max_latency_ms": (round(max_ms, 3) if max_ms is not None else None),
                         "p50_ms": (round(p50, 3) if p50 is not None else None),
                         "p90_ms": (round(p90, 3) if p90 is not None else None),
                         "p99_ms": (round(p99, 3) if p99 is not None else None),
@@ -1335,9 +1314,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
             "window": {
                 "start_ts": float(start_ts) if start_ts is not None else 0.0,
                 "end_ts": float(end_ts) if end_ts is not None else 0.0,
-                "bucket_seconds": (
-                    int(bucket_seconds) if bucket_seconds is not None else 0
-                ),
+                "bucket_seconds": (int(bucket_seconds) if bucket_seconds is not None else 0),
             },
             "blocks": {"window": 0, "all_time": 0},
             "queries": {"window": 0},
@@ -1559,9 +1536,7 @@ class MySqlStatsStore(SqlStatsStoreBase):
                         "rcode": str(rcode_row or ""),
                         "status": str(status_row or ""),
                         "server_id": server_row,
-                        "latency_ms": (
-                            float(latency_row) if latency_row is not None else None
-                        ),
+                        "latency_ms": (float(latency_row) if latency_row is not None else None),
                     }
                 )
         except Exception as exc:

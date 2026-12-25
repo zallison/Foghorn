@@ -57,9 +57,7 @@ class _FakeCursor:
         self._idx = 0
         self.rowcount = 0
 
-    def execute(
-        self, sql: str, params: Tuple[Any, ...] | List[Any] | None = None
-    ) -> None:
+    def execute(self, sql: str, params: Tuple[Any, ...] | List[Any] | None = None) -> None:
         """Brief: Execute a subset of SQL statements against in-memory state.
 
         Inputs:
@@ -116,9 +114,7 @@ class _FakeCursor:
             return
 
         if s.startswith("select scope, key, value from counts"):
-            self._rows = [
-                (scope, key, value) for (scope, key), value in self._conn.counts.items()
-            ]
+            self._rows = [(scope, key, value) for (scope, key), value in self._conn.counts.items()]
             return
 
         # Query-log presence checks.
@@ -379,11 +375,8 @@ def test_retention_default_prune_cadence_is_consistent(
         retention_max_records=10,
     )
     assert backend._query_log_retention_prune_interval_seconds is None  # type: ignore[attr-defined]
-    assert (
-        backend._query_log_retention_prune_every_n_inserts
-        == int(  # type: ignore[attr-defined]
-            BaseStatsStore.DEFAULT_RETENTION_PRUNE_EVERY_N_INSERTS
-        )
+    assert backend._query_log_retention_prune_every_n_inserts == int(  # type: ignore[attr-defined]
+        BaseStatsStore.DEFAULT_RETENTION_PRUNE_EVERY_N_INSERTS
     )
 
 
@@ -878,9 +871,7 @@ def test_apply_query_log_retention_returns_when_prune_not_due(
     backend._query_log_retention_max_records = 10
     backend._query_log_retention_max_bytes = None
 
-    monkeypatch.setattr(
-        backend, "_should_run_query_log_retention_prune", lambda **_k: False
-    )
+    monkeypatch.setattr(backend, "_should_run_query_log_retention_prune", lambda **_k: False)
     monkeypatch.setattr(
         backend._conn,
         "cursor",
@@ -932,9 +923,7 @@ def test_apply_query_log_retention_runs_limits_and_vacuum(
         "_retention_cutoff_ts",
         staticmethod(lambda _days, now_ts: float(now_ts) - 10.0),
     )
-    monkeypatch.setattr(
-        backend, "_should_run_query_log_retention_prune", lambda **_k: True
-    )
+    monkeypatch.setattr(backend, "_should_run_query_log_retention_prune", lambda **_k: True)
     monkeypatch.setattr(backend._conn, "cursor", lambda: cur)
     monkeypatch.setattr(
         backend,
@@ -1077,9 +1066,7 @@ def test_maybe_vacuum_query_log_table_interval_gate(
     monkeypatch.setattr(
         backend._conn,
         "cursor",
-        lambda: pytest.fail(
-            "cursor should not be called when interval gate blocks run"
-        ),
+        lambda: pytest.fail("cursor should not be called when interval gate blocks run"),
     )
     backend._maybe_vacuum_query_log_table(now_ts=100.0)
 
@@ -1187,13 +1174,12 @@ def test_select_query_log_filters_are_normalized(
     )
 
     count_sql, count_params = next(
-        (sql, params)
-        for (sql, params) in conn.executed
-        if "SELECT COUNT(1) FROM query_log" in sql
+        (sql, params) for (sql, params) in conn.executed if "SELECT COUNT(1) FROM query_log" in sql
     )
     assert "client_ip = %s" in count_sql
     assert "qtype = %s" in count_sql
-    assert "name = %s" in count_sql
+    # Suffix match: name + subdomains, escaped (PG needs the ESCAPE clause).
+    assert "name = %s OR name LIKE %s ESCAPE '\\'" in count_sql
     assert "rcode = %s" in count_sql
     assert "LOWER(COALESCE(status, '')) = %s" in count_sql
     assert (
@@ -1206,6 +1192,7 @@ def test_select_query_log_filters_are_normalized(
         "1.2.3.4",
         "A",
         dns_names.normalize_name("Example.COM"),
+        "%.example.com",
         "NOERROR",
         "ok",
         '%"source":"upstream"%',
@@ -1258,6 +1245,7 @@ def test_aggregate_query_log_counts_applies_filters_with_invalid_group_by(
         "1.2.3.4",
         "A",
         dns_names.normalize_name("Example.Com"),
+        "%.example.com",
         "NOERROR",
     )
 
@@ -1344,9 +1332,7 @@ def test_aggregate_query_log_counts_handles_bucket_limit_rejection(
     def _raise_value_error(*_args: Any, **_kwargs: Any) -> int:
         raise ValueError("too many buckets")
 
-    monkeypatch.setattr(
-        pg_mod, "enforce_query_log_aggregate_bucket_limit", _raise_value_error
-    )
+    monkeypatch.setattr(pg_mod, "enforce_query_log_aggregate_bucket_limit", _raise_value_error)
 
     result = backend.aggregate_query_log_counts(
         start_ts=0.0,
@@ -1459,9 +1445,7 @@ def test_apply_query_log_retention_without_cutoff_uses_record_limit(
     monkeypatch.setattr(
         BaseStatsStore, "_retention_cutoff_ts", staticmethod(lambda _days, now_ts: None)
     )
-    monkeypatch.setattr(
-        backend, "_should_run_query_log_retention_prune", lambda **_k: True
-    )
+    monkeypatch.setattr(backend, "_should_run_query_log_retention_prune", lambda **_k: True)
     monkeypatch.setattr(backend._conn, "cursor", lambda: cur)
     monkeypatch.setattr(
         backend,
@@ -1513,9 +1497,7 @@ def test_apply_query_log_retention_changed_false_skips_vacuum(
         "_retention_cutoff_ts",
         staticmethod(lambda _days, now_ts: float(now_ts) - 5.0),
     )
-    monkeypatch.setattr(
-        backend, "_should_run_query_log_retention_prune", lambda **_k: True
-    )
+    monkeypatch.setattr(backend, "_should_run_query_log_retention_prune", lambda **_k: True)
     monkeypatch.setattr(backend._conn, "cursor", lambda: cur)
     monkeypatch.setattr(
         backend,

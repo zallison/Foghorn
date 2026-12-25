@@ -272,7 +272,7 @@ class SqliteStatsStore(BaseStatsStore):
                 conn.execute("VACUUM")
         except Exception:  # pragma: no cover - environment specific
             logger.debug(
-                "SqliteStatsStore failed to apply auto_vacuum mode",
+                "failed to apply auto_vacuum mode",
                 exc_info=True,
             )
 
@@ -418,7 +418,7 @@ class SqliteStatsStore(BaseStatsStore):
                             )
                         )
                         continue
-                    logger.error("SqliteStatsStore execute error: %s", exc, exc_info=True)
+                    logger.error("execute error: %s", exc, exc_info=True)
                     return
             return
 
@@ -472,7 +472,7 @@ class SqliteStatsStore(BaseStatsStore):
                         )
                     )
                     continue
-                logger.error("SqliteStatsStore flush error: %s", exc, exc_info=True)
+                logger.error("flush error: %s", exc, exc_info=True)
                 return
 
     # ------------------------------------------------------------------
@@ -489,7 +489,7 @@ class SqliteStatsStore(BaseStatsStore):
             )
             self._execute(sql, (scope, key, int(delta)))
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore increment_count error: %s", exc, exc_info=True)
+            logger.error("increment_count error: %s", exc, exc_info=True)
 
     def set_count(self, scope: str, key: str, value: int) -> None:
         """Set an aggregate counter in the counts table."""
@@ -502,7 +502,7 @@ class SqliteStatsStore(BaseStatsStore):
             )
             self._execute(sql, (scope, key, int(value)))
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore set_count error: %s", exc, exc_info=True)
+            logger.error("set_count error: %s", exc, exc_info=True)
 
     def _insert_query_log(
         self,
@@ -565,7 +565,7 @@ class SqliteStatsStore(BaseStatsStore):
             self._execute(sql, params)
             self._apply_query_log_retention()
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore insert_query_log error: %s", exc, exc_info=True)
+            logger.error("insert_query_log error: %s", exc, exc_info=True)
 
     def _apply_query_log_retention(self) -> None:
         """Brief: Enforce configured query-log retention limits.
@@ -617,7 +617,7 @@ class SqliteStatsStore(BaseStatsStore):
                 if changed:
                     self._maybe_run_retention_vacuum_locked(now_ts=now_ts)
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore retention prune failed: %s", exc, exc_info=True)
+            logger.error("retention prune failed: %s", exc, exc_info=True)
 
     def _prune_query_log_to_max_records_locked(self, max_records: int) -> bool:
         """Brief: Remove oldest rows beyond a max-record retention boundary.
@@ -735,7 +735,7 @@ class SqliteStatsStore(BaseStatsStore):
                 self._conn.execute("VACUUM")
             self._retention_last_vacuum_ts = float(now_ts)
         except Exception:  # pragma: no cover - defensive
-            logger.exception("SqliteStatsStore retention vacuum failed")
+            logger.exception("retention vacuum failed")
 
     def select_query_log(
         self,
@@ -833,7 +833,7 @@ class SqliteStatsStore(BaseStatsStore):
             total = int(row[0]) if row else 0
         except Exception as exc:  # pragma: no cover - defensive
             logger.error(
-                "SqliteStatsStore select_query_log count error: %s",
+                "select_query_log count error: %s",
                 exc,
                 exc_info=True,
             )
@@ -899,7 +899,7 @@ class SqliteStatsStore(BaseStatsStore):
                 )
         except Exception as exc:  # pragma: no cover - defensive
             logger.error(
-                "SqliteStatsStore select_query_log rows error: %s",
+                "select_query_log rows error: %s",
                 exc,
                 exc_info=True,
             )
@@ -971,9 +971,7 @@ class SqliteStatsStore(BaseStatsStore):
         client_ip_s = str(client_ip).strip() if client_ip is not None else None
         qtype_s = str(qtype).strip().upper() if qtype is not None else None
         rcode_s = str(rcode).strip().upper() if rcode is not None else None
-        qname_s = None
-        if qname is not None:
-            qname_s = _normalize_domain(qname)
+        qname_s = BaseStatsStore._normalize_qname_filter(qname, qname_normalizer=_normalize_domain)
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder="?",
@@ -1106,13 +1104,13 @@ class SqliteStatsStore(BaseStatsStore):
                         pct_by_bucket[b_key] = (p50_f, p90_f, p99_f)
                 except Exception as exc:  # pragma: no cover - defensive
                     logger.warning(
-                        "SqliteStatsStore aggregate_query_log_counts percentile query failed: %s",
+                        "aggregate_query_log_counts percentile query failed: %s",
                         exc,
                     )
                     pct_by_bucket = {}
         except Exception as exc:  # pragma: no cover - defensive
             logger.error(
-                "SqliteStatsStore aggregate_query_log_counts error: %s",
+                "aggregate_query_log_counts error: %s",
                 exc,
                 exc_info=True,
             )
@@ -1124,7 +1122,7 @@ class SqliteStatsStore(BaseStatsStore):
             try:
                 num = enforce_query_log_aggregate_bucket_limit(start_f, end_f, interval_i)
             except ValueError as exc:
-                logger.warning("SqliteStatsStore aggregate_query_log_counts rejected: %s", exc)
+                logger.warning("aggregate_query_log_counts rejected: %s", exc)
                 return QueryLogAggregateResult(
                     start_ts=start_f,
                     end_ts=end_f,
@@ -1484,7 +1482,7 @@ class SqliteStatsStore(BaseStatsStore):
             cur = self._conn.execute("SELECT 1 FROM counts LIMIT 1")  # type: ignore[attr-defined]
             return cur.fetchone() is not None
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore has_counts error: %s", exc, exc_info=True)
+            logger.error("has_counts error: %s", exc, exc_info=True)
             return False
 
     def export_counts(self) -> Dict[str, Dict[str, int]]:
@@ -1514,7 +1512,7 @@ class SqliteStatsStore(BaseStatsStore):
                     # Skip rows with non-integer values defensively.
                     continue
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore export_counts error: %s", exc, exc_info=True)
+            logger.error("export_counts error: %s", exc, exc_info=True)
         return result
 
     def has_query_log(self) -> bool:
@@ -1528,7 +1526,7 @@ class SqliteStatsStore(BaseStatsStore):
             cur = self._conn.execute("SELECT 1 FROM query_log LIMIT 1")  # type: ignore[attr-defined]
             return cur.fetchone() is not None
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("SqliteStatsStore has_query_log error: %s", exc, exc_info=True)
+            logger.error("has_query_log error: %s", exc, exc_info=True)
             return False
 
     def supports_query_log_clear(self) -> bool:
@@ -1640,4 +1638,4 @@ class SqliteStatsStore(BaseStatsStore):
             if conn is not None:
                 conn.close()
         except Exception:  # pragma: no cover - defensive
-            logger.exception("Error while closing SqliteStatsStore connection")
+            logger.exception("Error while closing connection")

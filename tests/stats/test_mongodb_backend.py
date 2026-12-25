@@ -216,9 +216,7 @@ class _FakeCollection:
         if self.aggregate_rows_group is not None:
             out = []
             for bucket, group_value, c in self.aggregate_rows_group:
-                out.append(
-                    {"_id": {"bucket": bucket, "group_value": group_value}, "c": c}
-                )
+                out.append({"_id": {"bucket": bucket, "group_value": group_value}, "c": c})
             return out
         if self.aggregate_rows_nogroup is not None:
             out = []
@@ -393,6 +391,8 @@ def test_constructor_builds_connection_kwargs(fake_mongo_driver) -> None:  # typ
     # URI should be the first positional argument.
     assert client._args[0] == "mongodb://example/"
     assert client.kwargs["tls"] is True
+
+
 def test_retention_default_prune_cadence_is_consistent(
     fake_mongo_driver,
 ) -> None:  # type: ignore[no-untyped-def]
@@ -1022,9 +1022,7 @@ def test_apply_query_log_retention_returns_early_when_prune_not_due(
     backend._query_log_retention_days = 1.0
     backend._query_log_retention_max_records = 10
     backend._query_log_retention_max_bytes = None
-    monkeypatch.setattr(
-        backend, "_should_run_query_log_retention_prune", lambda **_k: False
-    )
+    monkeypatch.setattr(backend, "_should_run_query_log_retention_prune", lambda **_k: False)
 
     backend._apply_query_log_retention()
     assert qcoll.deleted_filters == []
@@ -1056,9 +1054,7 @@ def test_apply_query_log_retention_applies_cutoff_and_record_limit(
         "_retention_cutoff_ts",
         staticmethod(lambda _days, now_ts: float(now_ts) - 5.0),
     )
-    monkeypatch.setattr(
-        backend, "_should_run_query_log_retention_prune", lambda **_k: True
-    )
+    monkeypatch.setattr(backend, "_should_run_query_log_retention_prune", lambda **_k: True)
     monkeypatch.setattr(
         backend,
         "_prune_query_log_to_max_records",
@@ -1090,9 +1086,7 @@ def test_apply_query_log_retention_max_bytes_paths(
     backend._query_log_retention_max_records = None
     backend._query_log_retention_max_bytes = 15
 
-    monkeypatch.setattr(
-        backend, "_should_run_query_log_retention_prune", lambda **_k: True
-    )
+    monkeypatch.setattr(backend, "_should_run_query_log_retention_prune", lambda **_k: True)
     monkeypatch.setattr(
         backend,
         "_estimate_query_log_doc_bytes",
@@ -1291,7 +1285,8 @@ def test_select_query_log_filters_are_normalized(
     assert flt is not None
     assert flt["client_ip"] == "1.2.3.4"
     assert flt["qtype"] == "A"
-    assert flt["name"] == "example.com"
+    # Suffix match (name + subdomains), matching the clear path.
+    assert flt["name"] == {"$regex": "(^|\\.)example\\.com$", "$options": "i"}
     assert flt["rcode"] == "NOERROR"
     assert flt["status"] == {"$regex": "^OK$", "$options": "i"}
     assert flt["ts"] == {"$gte": 10.0, "$lt": 20.0}
@@ -1332,7 +1327,11 @@ def test_aggregate_query_log_counts_invalid_group_and_filter_normalization(
     assert "group_value" not in pipeline[1]["$project"]
     assert pipeline[0]["$match"]["client_ip"] == "1.2.3.4"
     assert pipeline[0]["$match"]["qtype"] == "A"
-    assert pipeline[0]["$match"]["name"] == "example.com"
+    # Suffix match (name + subdomains), matching the select/clear paths.
+    assert pipeline[0]["$match"]["name"] == {
+        "$regex": "(^|\\.)example\\.com$",
+        "$options": "i",
+    }
     assert pipeline[0]["$match"]["rcode"] == "NOERROR"
 
 
@@ -1392,9 +1391,7 @@ def test_aggregate_query_log_counts_handles_bucket_limit_rejection(
     def _raise_value_error(*_args: Any, **_kwargs: Any) -> int:
         raise ValueError("too many buckets")
 
-    monkeypatch.setattr(
-        mongo_mod, "enforce_query_log_aggregate_bucket_limit", _raise_value_error
-    )
+    monkeypatch.setattr(mongo_mod, "enforce_query_log_aggregate_bucket_limit", _raise_value_error)
 
     result = backend.aggregate_query_log_counts(
         start_ts=0.0,

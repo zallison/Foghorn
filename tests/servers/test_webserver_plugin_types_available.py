@@ -22,6 +22,7 @@ except ModuleNotFoundError:  # pragma: no cover - environment dependent
         allow_module_level=True,
     )
 
+from foghorn.plugins.resolve.base import BasePlugin
 from foghorn.servers.webserver import create_app
 from foghorn.servers.webserver.admin_logic import (
     AdminLogicHttpError,
@@ -65,7 +66,7 @@ def _client(*, auth: dict[str, Any] | None = None) -> TestClient:
     return TestClient(app)
 
 
-class FakeA:
+class FakeA(BasePlugin):
     """Brief: First line of fake plugin A."""
 
     @classmethod
@@ -73,7 +74,7 @@ class FakeA:
         return object()
 
 
-class FakeB:
+class FakeB(BasePlugin):
     @classmethod
     def get_config_model(cls) -> Any:
         return None
@@ -102,7 +103,7 @@ def test_collect_plugin_types_strips_brief_marker_and_truncates() -> None:
     """Brief: Description cleaning: Brief: marker stripped, 300-char cap."""
     long_text = "x" * 400
 
-    class _Doc:
+    class _Doc(BasePlugin):
         __doc__ = "Brief: " + long_text  # type: ignore[assignment]
 
         @classmethod
@@ -121,7 +122,7 @@ def test_collect_plugin_types_empty_registry() -> None:
 def test_collect_plugin_types_defensive_on_broken_class() -> None:
     """Brief: A class whose get_config_model() raises still yields an entry."""
 
-    class _Broken:
+    class _Broken(BasePlugin):
         @classmethod
         def get_config_model(cls) -> Any:
             raise RuntimeError("boom")

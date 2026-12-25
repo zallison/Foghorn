@@ -124,9 +124,9 @@ class _QueryLogUtils:
         # Shared with the querylog backends (audit #29): one implementation.
         min_latency_f = BaseStatsStore._normalize_latency_bound(min_latency_ms)
         max_latency_f = BaseStatsStore._normalize_latency_bound(max_latency_ms)
-        qname_s = None
-        if qname is not None:
-            qname_s = dns_names.normalize_name(qname)
+        qname_s = BaseStatsStore._normalize_qname_filter(
+            qname, qname_normalizer=dns_names.normalize_name
+        )
 
         ede_code_i = None
         ede_code_invalid = False
@@ -174,9 +174,7 @@ class _QueryLogUtils:
             row = cur.fetchone()
             total = int(row[0]) if row else 0
         except Exception as exc:  # pragma: no cover
-            logger.error(
-                "StatsSQLiteStore select_query_log count error: %s", exc, exc_info=True
-            )
+            logger.error("StatsSQLiteStore select_query_log count error: %s", exc, exc_info=True)
             total = 0
 
         offset = (page_i - 1) * page_size_i
@@ -218,25 +216,19 @@ class _QueryLogUtils:
                         "client_ip": str(client_ip_row),
                         "qname": str(name),
                         "qtype": str(qtype_row),
-                        "upstream_id": (
-                            str(upstream_id) if upstream_id is not None else None
-                        ),
+                        "upstream_id": (str(upstream_id) if upstream_id is not None else None),
                         "rcode": str(rcode_row) if rcode_row is not None else None,
                         "status": str(status_row) if status_row is not None else None,
                         "error": str(error_row) if error_row is not None else None,
                         "first": str(first_row) if first_row is not None else None,
                         "latency_ms": (
-                            float(latency_ms_row)
-                            if latency_ms_row is not None
-                            else None
+                            float(latency_ms_row) if latency_ms_row is not None else None
                         ),
                         "result": result_obj,
                     }
                 )
         except Exception as exc:  # pragma: no cover
-            logger.error(
-                "StatsSQLiteStore select_query_log rows error: %s", exc, exc_info=True
-            )
+            logger.error("StatsSQLiteStore select_query_log rows error: %s", exc, exc_info=True)
 
         total_pages = 0
         if page_size_i > 0:
@@ -317,9 +309,9 @@ class _QueryLogUtils:
         client_ip_s = str(client_ip).strip() if client_ip is not None else None
         qtype_s = str(qtype).strip().upper() if qtype is not None else None
         rcode_s = str(rcode).strip().upper() if rcode is not None else None
-        qname_s = None
-        if qname is not None:
-            qname_s = dns_names.normalize_name(qname)
+        qname_s = BaseStatsStore._normalize_qname_filter(
+            qname, qname_normalizer=dns_names.normalize_name
+        )
 
         where_sql, params = build_query_log_aggregate_where(
             placeholder="?",
@@ -346,9 +338,7 @@ class _QueryLogUtils:
         # (bucket, count, avg_latency_ms, max_latency_ms). Percentiles are
         # computed by a window-function query into pct_by_bucket.
         lat_rows: List[Tuple[int, int, Optional[float], Optional[float]]] = []
-        pct_by_bucket: Dict[
-            int, Tuple[Optional[float], Optional[float], Optional[float]]
-        ] = {}
+        pct_by_bucket: Dict[int, Tuple[Optional[float], Optional[float], Optional[float]]] = {}
         try:
             if group_col:
                 sql = sql_concat(
@@ -420,9 +410,7 @@ class _QueryLogUtils:
                     # " AND ..." below is safe; the guard makes that invariant
                     # explicit instead of assuming it (audit #30).
                     if not where_sql:
-                        raise ValueError(
-                            "percentile query requires a non-empty WHERE clause"
-                        )
+                        raise ValueError("percentile query requires a non-empty WHERE clause")
                     pct_sql = sql_concat(
                         "SELECT bucket, "
                         "MIN(CASE WHEN rn * 2 >= n THEN latency_ms END) AS p50_ms, "
@@ -465,13 +453,9 @@ class _QueryLogUtils:
         # Dense fill for the common single-series case.
         if not group_col:
             try:
-                num = enforce_query_log_aggregate_bucket_limit(
-                    start_f, end_f, interval_i
-                )
+                num = enforce_query_log_aggregate_bucket_limit(start_f, end_f, interval_i)
             except ValueError as exc:
-                logger.warning(
-                    "StatsSQLiteStore aggregate_query_log_counts rejected: %s", exc
-                )
+                logger.warning("StatsSQLiteStore aggregate_query_log_counts rejected: %s", exc)
                 return {
                     "start_ts": start_f,
                     "end_ts": end_f,
@@ -492,12 +476,8 @@ class _QueryLogUtils:
                         "bucket_start_ts": b_start,
                         "bucket_end_ts": b_end,
                         "count": int(count),
-                        "avg_latency_ms": (
-                            round(avg_ms, 3) if avg_ms is not None else None
-                        ),
-                        "max_latency_ms": (
-                            round(max_ms, 3) if max_ms is not None else None
-                        ),
+                        "avg_latency_ms": (round(avg_ms, 3) if avg_ms is not None else None),
+                        "max_latency_ms": (round(max_ms, 3) if max_ms is not None else None),
                         "p50_ms": (round(p50, 3) if p50 is not None else None),
                         "p90_ms": (round(p90, 3) if p90 is not None else None),
                         "p99_ms": (round(p99, 3) if p99 is not None else None),
@@ -566,9 +546,7 @@ class _QueryLogUtils:
             "window": {
                 "start_ts": float(start_ts) if start_ts is not None else 0.0,
                 "end_ts": float(end_ts) if end_ts is not None else 0.0,
-                "bucket_seconds": (
-                    int(bucket_seconds) if bucket_seconds is not None else 0
-                ),
+                "bucket_seconds": (int(bucket_seconds) if bucket_seconds is not None else 0),
             },
             "blocks": {"window": 0, "all_time": 0},
             "queries": {"window": 0},
@@ -634,9 +612,7 @@ class _QueryLogUtils:
                 "GROUP BY name ORDER BY 2 DESC, name ASC LIMIT ?",
                 [start_f, end_f] + attrib_params + [top_i],
             )
-            top_domains = [
-                {"name": str(r[0]), "count": int(r[1])} for r in cur.fetchall()
-            ]
+            top_domains = [{"name": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
 
             cur = self._conn.execute(
                 "SELECT COUNT(*) FROM query_log WHERE " + attrib, attrib_params

@@ -313,7 +313,7 @@ def _expand_server_listen_defaults(server_cfg: dict[str, Any]) -> None:
         "overload_response": udp_overload_default,
         # Runtime defaults (see foghorn.main / ListenerUdp model).
         "use_asyncio": True,
-        "allow_threaded_fallback": True,
+        "allow_threaded_fallback": False,
         "exit_on_asyncio_failure": False,
         "max_inflight": 1024,
         "max_inflight_per_ip": 64,
@@ -368,7 +368,7 @@ def _expand_server_listen_defaults(server_cfg: dict[str, Any]) -> None:
         "overload_response": doh_overload_default,
         "cert_file": None,
         "key_file": None,
-        "allow_threaded_fallback": True,
+        "allow_threaded_fallback": False,
     }
     listen_cfg["doh"] = _sub("doh", doh_defaults)
     listen_cfg["doh"]["overload_response"] = normalize_overload_response(
@@ -516,7 +516,7 @@ def _expand_server_http_defaults(server_cfg: dict[str, Any]) -> None:
     http_cfg.setdefault("enable_schema", False)
     http_cfg.setdefault("enable_docs", False)
 
-    http_cfg.setdefault("allow_threaded_fallback", True)
+    http_cfg.setdefault("allow_threaded_fallback", False)
     http_cfg.setdefault("cert_file", None)
     http_cfg.setdefault("key_file", None)
     http_cfg.setdefault("generate", "no")

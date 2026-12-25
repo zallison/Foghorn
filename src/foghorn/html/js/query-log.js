@@ -31,7 +31,12 @@
     { field: "qname", label: "Domain" },
   ];
   const FIELDS = [
-    { field: "qname", label: "Domain", placeholder: "name or .suffix" },
+    {
+      field: "qname",
+      label: "Domain",
+      placeholder: "name or .suffix",
+      ariaHint: "domain and its subdomains",
+    },
     { field: "client_ip", label: "Client", placeholder: "IP" },
     { field: "qtype", label: "Type", placeholder: "A, AAAA, PTR…" },
     { field: "rcode", label: "Rcode", placeholder: "NOERROR…" },
@@ -654,7 +659,7 @@
           '" value="' + FH.esc(f.value) +
           '" placeholder="' + FH.esc(meta.placeholder || "") +
           '" aria-label="Filter by ' + FH.esc(fieldLabel(f.field)) +
-          " (" + FH.esc(meta.ariaHint || "exact or suffix for names") + ')">' +
+          " (" + FH.esc(meta.ariaHint || "exact match") + ')">' +
           '<button class="chip__remove" type="button" data-chip-remove="' + i +
           '" aria-label="Remove ' + FH.esc(fieldLabel(f.field)) + ' filter">' +
           '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>' +

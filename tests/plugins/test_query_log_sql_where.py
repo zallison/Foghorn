@@ -24,6 +24,7 @@ from foghorn.plugins.sql_safety import (
     build_query_log_select_where,
     like_escape,
 )
+from foghorn.utils import dns_names
 
 INJECTION = "1; DROP TABLE query_log--'"
 INJECTION_QNAME = "evil.com'; DROP--"
@@ -263,9 +264,7 @@ def test_status_in_list_size_cap() -> None:
     with pytest.raises(ValueError, match="non-empty"):
         QueryLogWhereBuilder("?").add_status_in([])
     with pytest.raises(ValueError, match="must have <="):
-        QueryLogWhereBuilder("?").add_status_in(
-            ["s"] * (MAX_QUERY_LOG_STATUS_IN_SIZE + 1)
-        )
+        QueryLogWhereBuilder("?").add_status_in(["s"] * (MAX_QUERY_LOG_STATUS_IN_SIZE + 1))
     b = QueryLogWhereBuilder("?")
     b.add_status_in(["s"] * MAX_QUERY_LOG_STATUS_IN_SIZE)
     where_sql, params = b.as_pair()
@@ -378,6 +377,41 @@ def test_like_escape_sql_is_dialect_aware() -> None:
     # the mariadb connector swallow every placeholder after it.
     assert "ESCAPE" not in my_sql
     assert my_params == std_params
+
+
+def test_clear_builder_like_escape_sql_is_dialect_aware() -> None:
+    """Brief: Clear builder honors like_escape_sql like the select builder.
+
+    Inputs:
+      - clear where with a qname filter built with the default (SQLite/
+        PostgreSQL) escape literal and with None (MySQL/MariaDB).
+
+    Outputs:
+      - None; asserts the default mode embeds ESCAPE '\', the None mode has
+        no ESCAPE clause and no backslashes, and bound params are identical.
+        Regression guard: MariaDB's default sql_mode reads `'\\'` as an
+        unterminated string (1064 near the statement tail), so the MySQL
+        clear path must omit the clause.
+    """
+
+    std_sql, std_params = build_query_log_clear_where(
+        {"qname": "example.com"},
+        placeholder="%s",
+        qname_mode="subdomain_escaped",
+    )
+    # SQLite/PostgreSQL have no default LIKE escape character.
+    assert "ESCAPE '\\'" in std_sql
+
+    my_sql, my_params = build_query_log_clear_where(
+        {"qname": "example.com"},
+        placeholder="%s",
+        qname_mode="subdomain_escaped",
+        like_escape_sql=None,
+    )
+    assert "ESCAPE" not in my_sql
+    assert "\\" not in my_sql
+    assert my_params == std_params
+    assert my_params == ["example.com", "%.example.com"]
 
 
 def test_clear_and_aggregate_builders_bind_values() -> None:
@@ -521,9 +555,7 @@ def test_postgres_and_mysql_select_use_builder_via_mock() -> None:
         if hasattr(store, "_placeholder"):
             store._placeholder = "?" if ph_label == "?" else "%s"
 
-        store.select_query_log(
-            client_ip=INJECTION, qname=INJECTION_QNAME, page=1, page_size=5
-        )
+        store.select_query_log(client_ip=INJECTION, qname=INJECTION_QNAME, page=1, page_size=5)
         assert calls
         for sql, params in calls:
             assert INJECTION not in sql
@@ -536,3 +568,270 @@ def test_postgres_and_mysql_select_use_builder_via_mock() -> None:
     my = mysql_mod.MySqlStatsStore.__new__(mysql_mod.MySqlStatsStore)
     my._placeholder = "%s"
     _run_select(my, "%s")
+
+
+def test_mysql_clear_execute_omits_like_escape_clause() -> None:
+    """Brief: MySQL clear_query_log emits no ESCAPE clause for qname filters.
+
+    Regression guard: the clear path built its WHERE with the standard
+    ESCAPE '\\' literal, which MariaDB's default sql_mode parses as an
+    unterminated string (1064 near the statement tail), breaking every
+    filtered clear. The MySQL backend must build the clear WHERE with
+    like_escape_sql=None, exactly like select_query_log already does.
+
+    Inputs:
+      - Fake MySQL store (no live DB) with a mocked cursor capturing
+        (sql, params); clear with a qname filter, dry_run=True.
+
+    Outputs:
+      - None; captured SQL has no ESCAPE clause and no backslashes; the
+        bound params carry the name and the escaped subdomain pattern.
+    """
+
+    from foghorn.plugins.querylog import mysql_mariadb as mysql_mod
+
+    calls: List[Tuple[str, Tuple[Any, ...]]] = []
+
+    class Cur:
+        rowcount = 0
+
+        def execute(self, sql: str, params: Any = ()) -> None:
+            calls.append((str(sql), tuple(params) if params is not None else ()))
+
+        def fetchone(self) -> tuple[int]:
+            return (0,)
+
+    class Conn:
+        def cursor(self) -> Cur:
+            return Cur()
+
+    store = mysql_mod.MySqlStatsStore.__new__(mysql_mod.MySqlStatsStore)
+    store._conn = Conn()
+    store._placeholder = "?"
+    store._flush_pending_writes = MagicMock()
+
+    result = store.clear_query_log(filters={"qname": "example.com"}, dry_run=True)
+
+    assert result["dry_run"] is True
+    assert calls
+    for sql, params in calls:
+        assert "ESCAPE" not in sql
+        assert "\\" not in sql
+        assert "name LIKE ?" in sql
+        assert "example.com" in params
+        assert "%.example.com" in params
+
+
+def test_aggregate_where_like_escape_sql_omits_clause() -> None:
+    """Brief: aggregate WHERE honors like_escape_sql=None like select/clear.
+
+    The aggregate builder gained the same ESCAPE control as the select and
+    clear builders: None omits the ESCAPE clause (MySQL/MariaDB treat
+    backslash as the default LIKE escape character), while the standard
+    literal renders it for SQLite/PostgreSQL.
+
+    Inputs:
+      - qname filter with subdomain_escaped mode under both escape settings.
+
+    Outputs:
+      - None; SQL shapes and bound params asserted for both settings.
+    """
+
+    common: dict[str, Any] = {
+        "placeholder": "?",
+        "qname_mode": "subdomain_escaped",
+        "start_ts": 0.0,
+        "end_ts": 3600.0,
+        "qname": "example.com",
+    }
+
+    sql_none, params_none = build_query_log_aggregate_where(like_escape_sql=None, **common)
+    assert "ESCAPE" not in sql_none
+    assert "name LIKE ?" in sql_none
+    assert "example.com" in params_none
+    assert "%.example.com" in params_none
+
+    sql_std, params_std = build_query_log_aggregate_where(**common)
+    assert "name LIKE ? ESCAPE '\\'" in sql_std
+    assert params_std == params_none
+
+
+def test_mysql_select_and_aggregate_omit_like_escape_clause() -> None:
+    """Brief: MySQL select+aggregate emit no ESCAPE clause for qname filters.
+
+    Regression guard: both paths now match name + subdomains
+    (subdomain_escaped). MariaDB's default sql_mode reads the standard
+    ESCAPE '\\' literal as an unterminated string (1064 near the statement
+    tail), so the backend must pass like_escape_sql=None on both paths —
+    exactly like the clear path already does.
+
+    Inputs:
+      - Fake MySQL store with mocked cursors (no live DB); select and
+        aggregate, each with a qname filter.
+
+    Outputs:
+      - None; captured SQL has no ESCAPE clause and no backslashes; binds
+        carry the name and the escaped subdomain pattern.
+    """
+
+    from foghorn.plugins.querylog import mysql_mariadb as mysql_mod
+
+    calls: List[Tuple[str, Tuple[Any, ...]]] = []
+
+    class Cur:
+        rowcount = 0
+
+        def execute(self, sql: str, params: Any = ()) -> None:
+            calls.append((str(sql), tuple(params) if params is not None else ()))
+
+        def fetchone(self) -> tuple[int]:
+            return (0,)
+
+        def __iter__(self):
+            return iter(())
+
+    class Conn:
+        def cursor(self) -> Cur:
+            return Cur()
+
+    store = mysql_mod.MySqlStatsStore.__new__(mysql_mod.MySqlStatsStore)
+    store._conn = Conn()
+    store._placeholder = "?"
+    store._flush_pending_writes = MagicMock()
+
+    store.select_query_log(qname="example.com", page=1, page_size=5)
+    select_calls = list(calls)
+    calls.clear()
+    store.aggregate_query_log_counts(
+        start_ts=0.0, end_ts=3600.0, interval_seconds=60, qname="example.com"
+    )
+    aggregate_calls = list(calls)
+
+    assert select_calls
+    for sql, params in select_calls:
+        assert "ESCAPE" not in sql
+        assert "\\" not in sql
+        assert "name LIKE ?" in sql
+        assert "example.com" in params
+        assert "%.example.com" in params
+
+    assert aggregate_calls
+    for sql, params in aggregate_calls:
+        assert "ESCAPE" not in sql
+        assert "\\" not in sql
+        assert "name LIKE ?" in sql
+        assert "example.com" in params
+        assert "%.example.com" in params
+
+
+def test_pg_select_and_aggregate_emit_escaped_subdomain_clause() -> None:
+    """Brief: PG select+aggregate match name+subdomains with ESCAPE clause.
+
+    PostgreSQL has no default LIKE escape character, so the standard
+    ESCAPE '\\' literal is required and valid there; both paths bind the
+    escaped subdomain pattern as a parameter.
+
+    Inputs:
+      - Fake PG store with mocked cursors (no live DB); select and
+        aggregate, each with a qname filter.
+
+    Outputs:
+      - None; every captured SQL carries the escaped-subdomain predicate.
+    """
+
+    from foghorn.plugins.querylog import postgresql as pg_mod
+
+    calls: List[Tuple[str, Tuple[Any, ...]]] = []
+
+    class Cur:
+        def execute(self, sql: str, params: Any = ()) -> None:
+            calls.append((str(sql), tuple(params) if params is not None else ()))
+
+        def fetchone(self) -> tuple[int]:
+            return (0,)
+
+        def __iter__(self):
+            return iter(())
+
+    class Conn:
+        def cursor(self) -> Cur:
+            return Cur()
+
+    store = pg_mod.PostgresStatsStore.__new__(pg_mod.PostgresStatsStore)
+    store._conn = Conn()
+    store._flush_pending_writes = MagicMock()
+
+    store.select_query_log(qname="example.com", page=1, page_size=5)
+    select_calls = list(calls)
+    calls.clear()
+    store.aggregate_query_log_counts(
+        start_ts=0.0, end_ts=3600.0, interval_seconds=60, qname="example.com"
+    )
+    aggregate_calls = list(calls)
+
+    for group in (select_calls, aggregate_calls):
+        assert group
+        for sql, params in group:
+            assert "name LIKE %s ESCAPE '\\'" in sql
+            assert "example.com" in params
+            assert "%.example.com" in params
+
+
+def test_normalize_qname_filter_strips_dot_suffix() -> None:
+    """Brief: _normalize_qname_filter accepts the ".suffix" spelling.
+
+    Inputs:
+      - Raw filter values: None, bare, dotted, trailing-dot, mixed case,
+        whitespace-only and dot-only.
+
+    Outputs:
+      - None; normalized results asserted (dot stripped, empty -> None).
+    """
+
+    from foghorn.plugins.querylog.base import BaseStatsStore
+
+    norm = BaseStatsStore._normalize_qname_filter
+    kwargs = {"qname_normalizer": dns_names.normalize_name}
+    assert norm(None, **kwargs) is None
+    assert norm("example.com", **kwargs) == "example.com"
+    assert norm(".example.com", **kwargs) == "example.com"
+    assert norm("example.com.", **kwargs) == "example.com"
+    assert norm("  .EXAMPLE.COM  ", **kwargs) == "example.com"
+    assert norm(".", **kwargs) is None
+    assert norm("", **kwargs) is None
+    assert norm("   ", **kwargs) is None
+
+
+def test_select_and_clear_normalizers_accept_dot_suffix() -> None:
+    """Brief: Base select/clear filter normalizers strip one leading dot.
+
+    Inputs:
+      - qname=".example.com" through both shared normalizers.
+
+    Outputs:
+      - None; both yield the bare normalized name.
+    """
+
+    from foghorn.plugins.querylog.base import BaseStatsStore
+
+    args = BaseStatsStore._normalize_query_log_select_args(
+        client_ip=None,
+        qtype=None,
+        qname=".example.com",
+        rcode=None,
+        status=None,
+        source=None,
+        ede_code=None,
+        start_ts=None,
+        end_ts=None,
+        page=1,
+        page_size=100,
+        qname_normalizer=dns_names.normalize_name,
+    )
+    assert args["qname"] == "example.com"
+
+    normalized = BaseStatsStore._normalize_query_log_clear_filters(
+        {"qname": ".example.com"},
+        qname_normalizer=dns_names.normalize_name,
+    )
+    assert normalized["qname"] == "example.com"

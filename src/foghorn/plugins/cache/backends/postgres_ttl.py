@@ -259,8 +259,7 @@ class PostgresTTLCache:
 
         self._outage.warn(
             "conn_lost",
-            "PostgresTTLCache connection lost; reconnecting (cache operations "
-            "retry on the fresh connection)",
+            "connection lost; reconnecting (cache operations " "retry on the fresh connection)",
         )
         new_conn = reconnect_connection(
             self._conn,
@@ -412,9 +411,7 @@ class PostgresTTLCache:
             return self._decode(value_blob, int(is_pickle))
 
     @_reconnects_on_loss
-    def get_with_meta(
-        self, key: Any
-    ) -> Tuple[Any | None, Optional[float], Optional[int]]:
+    def get_with_meta(self, key: Any) -> Tuple[Any | None, Optional[float], Optional[int]]:
         """Retrieve a cached value with metadata if not expired.
 
         Inputs:

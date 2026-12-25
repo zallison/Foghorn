@@ -142,7 +142,7 @@ class ListenerUdp(StrictModel):
     host: str | None = None
     port: PortInt | None = None
     use_asyncio: bool = Field(default=True)
-    allow_threaded_fallback: bool = Field(default=True)
+    allow_threaded_fallback: bool = Field(default=False)
     exit_on_asyncio_failure: bool = Field(default=False)
     max_inflight: int = Field(default=1024, ge=1)
     max_inflight_per_ip: int = Field(default=64, ge=1)
@@ -233,7 +233,7 @@ class ListenerDoh(StrictModel):
             "Secrets ref for TLS private key: " "{id|backend: <backend-id>, key: <secret-key>}."
         ),
     )
-    allow_threaded_fallback: bool = Field(default=True)
+    allow_threaded_fallback: bool = Field(default=False)
     overload_response: OverloadResponse | None = None
 
 
@@ -593,7 +593,7 @@ class ServerHttpConfig(StrictModel):
     )
     host: str = Field(default="127.0.0.1")
     port: PortInt = Field(default=5380)
-    allow_threaded_fallback: bool = Field(default=True)
+    allow_threaded_fallback: bool = Field(default=False)
     enable_tls: bool | str | None = Field(
         default=None,
         description=(
