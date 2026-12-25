@@ -973,6 +973,16 @@ p {
   color: var(--fg-2);
 }
 
+/* Name cells that deep-link into the query log read as text until hover says
+   otherwise — the same treatment as a.ranklist__name on the Top lists page. */
+.table .is-name a {
+  text-decoration: none;
+}
+
+.table .is-name a:hover {
+  text-decoration: underline;
+}
+
 /* Bounded table: scrolls inside the panel so the sticky header engages. */
 .table-wrap--scroll {
   max-height: 480px;

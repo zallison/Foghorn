@@ -992,6 +992,14 @@
     }
   }
 
+  // Top-list names deep-link into the query log pre-filtered to that value —
+  // the same targets the Top lists page uses (clients filter by client_ip,
+  // names by qname), all-time because the counters cover the whole history.
+  function topHref(name) {
+    const field = topTab === "clients" ? "client_ip" : "qname";
+    return "query-log.html?" + field + "=" + encodeURIComponent(name) + "&range=all";
+  }
+
   function topTable(items, total) {
     const max = Math.max(...items.map((it) => it.count || 0), 1);
     const rows = items.map((it) => {
@@ -1005,7 +1013,14 @@
     });
     return FH.table(
       [
-        { key: "name", label: "Name", name: true },
+        {
+          key: "name",
+          label: "Name",
+          name: true,
+          render: function (r) {
+            return '<a href="' + topHref(r.name) + '">' + FH.esc(r.name) + "</a>";
+          },
+        },
         { key: "count", label: "Count", num: true },
         {
           key: "sharePct",
