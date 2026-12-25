@@ -315,6 +315,39 @@ p {
   margin-left: 0;
 }
 
+/* Background auto-refresh posture (topbar). The stale badge spends the warn
+   token only when polling has failed or the last good payload aged past two
+   intervals — never as decoration. The interval select is a compact .select
+   variant sized to the topbar row (26px, tabular numerals for the options). */
+.fh-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--warn);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.fh-autorefresh {
+  display: inline-flex;
+  align-items: center;
+}
+
+.fh-autorefresh__select {
+  min-height: 26px;
+  padding: 0 var(--space-5) 0 var(--space-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* display:inline-flex above would beat the UA [hidden] rule, so the hidden
+   attribute needs an explicit override (same pattern as .popover/.chart-tip). */
+.fh-stale[hidden],
+.fh-autorefresh[hidden] {
+  display: none;
+}
+
 .content {
   width: 100%;
   max-width: var(--container-max);

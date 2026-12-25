@@ -346,7 +346,7 @@
     // and upstream panels below — the strip carries the numbers, the panels
     // carry the shapes.
     return (
-      '<section class="grid grid--kpi" aria-label="Key metrics">' +
+      '<section class="grid grid--kpi" aria-label="Key metrics" data-body="kpi">' +
       kpi("Total queries", FH.fmt(v.total), "since first query") +
       kpi(
         "Cache hit ratio",
@@ -389,7 +389,7 @@
         '<div class="legend legend--mt"><span class="legend__item"><span class="legend__dot legend__dot--accent"></span>qps</span></div>';
     }
     return (
-      '<section class="panel" aria-label="Query throughput">' +
+      '<section class="panel" aria-label="Query throughput" data-body="traffic">' +
       '<div class="panel__head">' +
       '<div><span class="panel__title">Query throughput</span> ' +
       '<span class="panel__sub">queries per second</span></div>' +
@@ -433,13 +433,13 @@
         ariaLabel: "Cache hit rate over the selected range",
         xWithDate: range === "7d",
       };
-      areaFits.push({ ariaLabel: opts.ariaLabel, series: series, opts: opts });
+      areaFits.push({ panel: "hitrate", ariaLabel: opts.ariaLabel, series: series, opts: opts });
       body =
         C.area(series, opts) +
         '<div class="legend legend--mt"><span class="legend__item"><span class="legend__dot legend__dot--success"></span>cache hits / all queries</span></div>';
     }
     return (
-      '<section class="panel" aria-label="Cache hit rate">' +
+      '<section class="panel" aria-label="Cache hit rate" data-body="hitrate">' +
       '<div class="panel__head">' +
       '<div><span class="panel__title">Cache hit rate</span>' +
       '<span class="panel__sub">per bucket · last ' + range + "</span></div>" +
@@ -488,7 +488,7 @@
           ariaLabel: "Latency percentiles p50, p90 and p99 over the selected range, logarithmic y axis",
           xWithDate: range === "7d",
         };
-        areaFits.push({ ariaLabel: opts.ariaLabel, series: series, opts: opts });
+        areaFits.push({ panel: "latencytrend", ariaLabel: opts.ariaLabel, series: series, opts: opts });
         body =
           C.area(series, opts) +
           '<div class="legend legend--mt">' +
@@ -510,7 +510,7 @@
             ariaLabel: "Average latency over the selected range, logarithmic y axis",
             xWithDate: range === "7d",
           };
-          areaFits.push({ ariaLabel: opts.ariaLabel, series: series, opts: opts });
+          areaFits.push({ panel: "latencytrend", ariaLabel: opts.ariaLabel, series: series, opts: opts });
           body =
             C.area(series, opts) +
             '<div class="legend legend--mt"><span class="legend__item"><span class="legend__dot legend__dot--warn"></span>avg resolution time (ms)</span></div>';
@@ -518,7 +518,7 @@
       }
     }
     return (
-      '<section class="panel" aria-label="Latency trend">' +
+      '<section class="panel" aria-label="Latency trend" data-body="latencytrend">' +
       '<div class="panel__head">' +
       '<div><span class="panel__title">Latency trend</span>' +
       '<span class="panel__sub">' + sub + "</span></div>" +
@@ -568,7 +568,7 @@
         mixLegend(items, total);
     }
     return (
-      '<section class="panel" aria-label="Server share">' +
+      '<section class="panel" aria-label="Server share" data-body="servershare">' +
       '<div class="panel__head">' +
       '<div><span class="panel__title">Server share</span>' +
       '<span class="panel__sub">queries per server · last ' + range + "</span></div>" +
@@ -683,7 +683,7 @@
       });
     }
     return (
-      '<section class="panel" aria-label="Latency distribution">' +
+      '<section class="panel" aria-label="Latency distribution" data-body="latencydist">' +
       '<div class="panel__head">' +
       '<div><span class="panel__title">Latency distribution</span>' +
       '<span class="panel__sub">resolution time · since foghorn started</span></div>' +
@@ -803,7 +803,7 @@
 
     return (
       '<div class="grid grid--main-side">' +
-      '<section class="panel" aria-label="Response mix">' +
+      '<section class="panel" aria-label="Response mix" data-body="mixrc">' +
       '<div class="panel__head"><span class="panel__title">Response mix</span>' +
       '<span class="panel__sub">' + FH.fmt(rcItems.reduce((a, b) => a + b.value, 0)) + " responses · all-time</span></div>" +
       '<div class="panel__body mix-body">' +
@@ -832,7 +832,7 @@
       (srcItems.length ? mixLegend(srcItems, totalS) : "") +
       "</div>" +
       "</div></section>" +
-      '<section class="panel" aria-label="Query types">' +
+      '<section class="panel" aria-label="Query types" data-body="mixqtype">' +
       '<div class="panel__head"><span class="panel__title">Query types</span>' +
       '<span class="panel__sub">top 6 · all-time</span></div>' +
       '<div class="panel__body mix-body">' +
@@ -862,7 +862,7 @@
       return { name: c.label, entries: c.entries || 0, hits: c.cache_hits || 0, misses: c.cache_misses || 0 };
     });
     return (
-      '<section class="panel" aria-label="DNS cache">' +
+      '<section class="panel" aria-label="DNS cache" data-body="cache">' +
       '<div class="panel__head"><span class="panel__title">DNS cache</span>' +
       '<span class="panel__sub">' + FH.esc(info.cache || "cache") + "</span></div>" +
       '<div class="panel__body col gap-3">' +
@@ -951,7 +951,7 @@
         "</ul></details>";
     }
     return (
-      '<section class="panel" aria-label="Upstream status">' +
+      '<section class="panel" aria-label="Upstream status" data-body="upstreams">' +
       '<div class="panel__head"><span class="panel__title">Upstreams</span>' +
       (v.strategy ? '<span class="panel__sub">' + FH.esc(v.strategy) + " strategy</span>" : "") + "</div>" +
       '<div class="panel__body">' + body + "</div></section>"
@@ -1106,7 +1106,7 @@
           text: "Names appear here once queries start flowing through foghorn.",
         });
     return (
-      '<section class="panel" aria-label="Top lists">' +
+      '<section class="panel" aria-label="Top lists" data-body="top">' +
       '<div class="panel__head">' +
       '<div><span class="panel__title">Top lists</span>' +
       '<span class="panel__sub">top 10 · all-time</span></div>' +
@@ -1132,6 +1132,23 @@
     return (
       (e && e.message ? e.message : "Request failed") +
       " — check that the foghorn webserver is running and reachable."
+    );
+  }
+
+  // The populated page, as one markup string. Panel helpers push their area
+  // charts into areaFits as a side effect, so callers reset it first.
+  function buildHtml(v) {
+    return (
+      '<section class="panel"><div class="panel__body">' +
+      '<p class="page-intro">Live server health from the foghorn admin API. Counters cover foghorn\'s entire recorded history; throughput, hit rate, latency trend and server share follow the selected range.</p>' +
+      "</div></section>" +
+      kpiStrip(v) +
+      trafficPanel() +
+      '<div class="grid grid--3">' + hitRatePanel() + latencyTrendPanel() + serverSharePanel() + "</div>" +
+      latencyPanel(v) +
+      mixPanels(v) +
+      '<div class="grid grid--2">' + cachePanel(v) + upstreamPanel(v) + "</div>" +
+      topPanel(v)
     );
   }
 
@@ -1166,37 +1183,56 @@
         "</div></section>";
       return;
     }
-    content.innerHTML =
-      '<section class="panel"><div class="panel__body">' +
-      '<p class="page-intro">Live server health from the foghorn admin API. Counters cover foghorn\'s entire recorded history; throughput, hit rate, latency trend and server share follow the selected range.</p>' +
-      "</div></section>" +
-      kpiStrip(v) +
-      trafficPanel() +
-      '<div class="grid grid--3">' + hitRatePanel() + latencyTrendPanel() + serverSharePanel() + "</div>" +
-      latencyPanel(v) +
-      mixPanels(v) +
-      '<div class="grid grid--2">' + cachePanel(v) + upstreamPanel(v) + "</div>" +
-      topPanel(v);
+    content.innerHTML = buildHtml(v);
     wire();
+    C.bind(content); // chart hover tooltips + crosshairs
     fitAreaCharts();
   }
 
-  function wire() {
-    content.querySelectorAll("[data-ede-open]").forEach(function (b) {
+  // Background refresh: swap the fresh payload into the live DOM panel by
+  // panel. Panels whose markup did not change are left untouched — no flicker,
+  // focus and scroll preserved; changed panels are rewired and their charts
+  // rebound (fitAreaCharts redraws the changed narrow-cell area charts). A
+  // panel containing the focused element is deferred by FH.softSwap so a poll
+  // never pulls the user out of what they are doing. State transitions
+  // (error / empty / loading) fall back to the full render.
+  function softRender() {
+    const v = view();
+    if (!cache || err || !v.total) {
+      render();
+      return;
+    }
+    areaFits = [];
+    const changed = FH.softSwap(content, buildHtml(v));
+    if (!changed.length) return;
+    changed.forEach(function (name) {
+      const el = content.querySelector('[data-body="' + name + '"]');
+      if (!el) return;
+      C.bind(el);
+      wire(el);
+    });
+    fitAreaCharts(
+      areaFits.filter(function (f) { return changed.indexOf(f.panel) !== -1; })
+    );
+  }
+
+  function wire(root) {
+    const scope = root || content;
+    scope.querySelectorAll("[data-ede-open]").forEach(function (b) {
       b.addEventListener("click", function () {
         const edeCodeValue = b.getAttribute("data-ede-open") || "";
         if (!edeCodeValue) return;
         openQueryLogWithFilters({ ede_code: edeCodeValue });
       });
     });
-    content.querySelectorAll("[data-range]").forEach((b) => {
+    scope.querySelectorAll("[data-range]").forEach((b) => {
       b.addEventListener("click", function () {
         range = b.dataset.range;
         loadHist(range);
         render();
       });
     });
-    content.querySelectorAll("[data-toptab]").forEach((b) => {
+    scope.querySelectorAll("[data-toptab]").forEach((b) => {
       b.addEventListener("click", function () {
         topTab = b.dataset.toptab;
         render();
@@ -1204,14 +1240,13 @@
     });
     // The range aggregate fetch failed: retry that fetch (all three panels
     // share the one cached result).
-    content.querySelectorAll("[data-hist-retry]").forEach((b) => {
+    scope.querySelectorAll("[data-hist-retry]").forEach((b) => {
       b.addEventListener("click", function () {
         delete histCache[range];
         loadHist(range);
         render();
       });
     });
-    C.bind(content); // chart hover tooltips + crosshairs
   }
 
   // Redraw the narrow-cell area charts registered in areaFits at their
@@ -1221,8 +1256,8 @@
   // at the container width renders them 1:1 — legible axis text — at a real
   // height that fills the panel. Runs once per render, after wire() has bound the
   // initial charts; the redraw rebinds the replaced svg (tabindex + tooltips).
-  function fitAreaCharts() {
-    areaFits.forEach(function (fit) {
+  function fitAreaCharts(fits) {
+    (fits || areaFits).forEach(function (fit) {
       const svg = content.querySelector(
         'svg[data-fhc="area"][aria-label="' + fit.ariaLabel + '"]'
       );
@@ -1246,6 +1281,56 @@
     err = null;
     Object.keys(histCache).forEach(function (k) { delete histCache[k]; });
     load(true);
+  });
+
+  // Background auto-refresh: poll the same endpoints load()/loadHist() use and
+  // swap the fresh payload in panel by panel (softRender) — no loading state,
+  // no full re-render. The topbar interval select (persisted per page) drives
+  // the cadence via the shared scheduler in app.js; failed polls keep the last
+  // good data on screen and go stale in the topbar.
+  FH.autoRefresh.register({
+    id: "dashboard",
+    fetch: function () {
+      const r = range;
+      const cfg = RANGES[r];
+      const end = new Date();
+      const start = new Date(end.getTime() - cfg.seconds * 1000);
+      const base =
+        "interval=" + cfg.interval +
+        "&interval_units=" + cfg.units +
+        "&start=" + encodeURIComponent(isoZ(start)) +
+        "&end=" + encodeURIComponent(isoZ(end));
+      // Bucket width is interval × unit; rate = count / bucket seconds.
+      const perSec = (cfg.interval || 1) * (UNIT_SECONDS[cfg.units] || 60);
+      return Promise.all([
+        FH.api.json("/api/v1/stats?top=10"),
+        FH.api.json("/api/v1/upstream_status"),
+        FH.api.json("/api/v1/cache"),
+        FH.api.json("/api/v1/query_log/aggregate?" + base),
+        FH.api.json("/api/v1/query_log/aggregate?" + base + "&group_by=status"),
+        FH.api.json("/api/v1/query_log/aggregate?" + base + "&group_by=server_id"),
+      ]).then(function (res) {
+        return {
+          range: r,
+          stats: res[0],
+          upstreams: res[1],
+          cacheInfo: res[2],
+          hist: deriveHist(res[3], res[4], res[5], perSec),
+        };
+      });
+    },
+    apply: function (payload) {
+      if (!payload || !payload.stats) return; // nothing usable: keep last good
+      cache = { stats: payload.stats, upstreams: payload.upstreams, cacheInfo: payload.cacheInfo };
+      err = null;
+      // Only take the range series when it still matches the selected range and
+      // no loadHist() is in flight for it (that fetch renders on its own). An
+      // errored range series is replaced — the poll recovers a transient failure.
+      if (payload.range === range && histCache[range] !== "pending") {
+        histCache[range] = payload.hist;
+      }
+      softRender();
+    },
   });
 
   FH.onRender(render);

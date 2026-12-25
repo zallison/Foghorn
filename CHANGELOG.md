@@ -72,6 +72,7 @@ All notable changes to this project will be documented in this file.
 - DNSSEC validator TTL-bounded DNSKEY/DS caches (entry and size caps), DNSKEY material matching, and DS/RRSIG fetch helpers for root trust-anchor checks.
 - Config parser wraps file/YAML failures in actionable `ValueError` messages (undefined aliases include name, path, and anchor hints).
 - Plugin hook priorities accept bare `int` or `{priority: int}` mapping nodes.
+- Background auto-refresh for the admin UI live-data pages (dashboard, top lists, query log): a topbar interval select (Off/10s/30s/1m/5m, default 30s, persisted per page in localStorage) drives a shared scheduler polling the existing `/api/v1/*` endpoints; changed `[data-body]` regions swap in place via `FH.softSwap` (no flicker, focus and scroll preserved, a region holding the focused element is deferred), while unanchored toolbars (search, chips, filters, pagination controls) are never swapped between polls. Failed polls keep the last good data on screen with a topbar freshness badge (amber "retrying", escalating to "stale" once data ages past two intervals) and 2^n retry backoff capped at 5 minutes; polling pauses while the tab is hidden and every poller comes due on return, and the manual topbar refresh resets poller timers and the stale posture.
 
 ### Changed
 - Pre-commit mypy hook is blocking: runs `./venv/bin/mypy --check-untyped-defs src/foghorn` and fails the commit on type errors (was advisory with `|| true`); `.mypy_cache/` is gitignored.

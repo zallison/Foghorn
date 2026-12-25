@@ -570,15 +570,44 @@
         "</div></section>";
       return;
     }
-    content.innerHTML =
-      '<p class="page-intro">' + introHtml() + "</p>" +
+    content.innerHTML = buildHtml();
+    wire();
+  }
+
+  // The populated page as one markup string. The intro, count and list carry
+  // data-body anchors so a background poll can swap them in place (softRender);
+  // the toolbar (tabs, search input, limit buttons) is unanchored and never
+  // swapped between polls, so the search input keeps focus and its typed value.
+  function buildHtml() {
+    const t = tabDef();
+    return (
+      '<p class="page-intro" data-body="intro">' + introHtml() + "</p>" +
       '<section class="panel" aria-label="Top lists">' +
       '<div class="panel__head"><div><span class="panel__title">' + FH.esc(t.label) + "</span>" +
-      '<span class="panel__sub" id="tl-count">' + FH.esc(countText()) + "</span></div></div>" +
+      '<span class="panel__sub" id="tl-count" data-body="count">' + FH.esc(countText()) + "</span></div></div>" +
       '<div class="panel__body">' + toolbarHtml() + "</div>" +
-      '<div class="panel__body panel__body--flush" id="tl-list">' + listHtml() + "</div>" +
-      "</section>";
-    wire();
+      '<div class="panel__body panel__body--flush" id="tl-list" data-body="list">' + listHtml() + "</div>" +
+      "</section>"
+    );
+  }
+
+  // Background refresh: swap the fresh payload into the intro, count and list
+  // in place. State transitions (error / loading) fall back to the full render.
+  function softRender() {
+    const t = tabDef();
+    const e = err || (t.top ? topErr[t.top] : null);
+    if (e || !data || (t.top && !topData[t.top])) {
+      render();
+      return;
+    }
+    const changed = FH.softSwap(content, buildHtml());
+    if (!changed.length) return;
+    // The list can carry a "Clear search" button when the search matches
+    // nothing; rebind it after a swap (rows are plain links, nothing else).
+    if (changed.indexOf("list") !== -1) {
+      const ci = content.querySelector("#tl-clear-inline");
+      if (ci) ci.addEventListener("click", function () { search = ""; render(); });
+    }
   }
 
   // Search re-renders only the list and the count so the input keeps focus.
@@ -631,6 +660,43 @@
     load(true);
     const t = tabDef();
     if (t.top) loadTop(t.top, true);
+  });
+
+  // Background auto-refresh: poll the stats payload (plus the active tab's
+  // query-log top list when it has one) and swap the fresh rows in place. The
+  // topbar interval select (persisted per page) drives the cadence via the
+  // shared scheduler in app.js; failed polls keep the last good data on screen
+  // and go stale in the topbar.
+  FH.autoRefresh.register({
+    id: "top-lists",
+    fetch: function () {
+      const t = tabDef();
+      const stats = FH.api.json("/api/v1/stats?top=100");
+      if (!t.top) return stats.then(function (d) { return { stats: d }; });
+      const top = FH.api.json(
+        "/api/v1/query_log/top?kind=" + encodeURIComponent(t.top) + "&limit=100"
+      );
+      return Promise.all([stats, top]).then(function (res) {
+        return { stats: res[0], top: { kind: t.top, data: res[1] } };
+      });
+    },
+    apply: function (payload) {
+      if (!payload || !payload.stats) return; // nothing usable: keep last good
+      // Bump the generation counters so any in-flight load()/loadTop() response
+      // is superseded, then take the payload as the new state.
+      statsSeq += 1;
+      statsInflight = -1;
+      data = payload.stats;
+      err = null;
+      if (payload.top) {
+        const k = payload.top.kind;
+        topSeq[k] = (topSeq[k] || 0) + 1;
+        topInflight[k] = -1;
+        topData[k] = payload.top.data || {};
+        topErr[k] = null;
+      }
+      softRender();
+    },
   });
 
   FH.onRender(render);

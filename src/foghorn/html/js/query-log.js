@@ -1003,7 +1003,17 @@
       return;
     }
     loadChart(chartKey());
-    content.innerHTML =
+    content.innerHTML = buildHtml();
+    wire();
+  }
+
+  // The populated page as one markup string. The chart body, entry count and
+  // results table carry data-body anchors so a background poll can swap them
+  // in place (softRender); the filter toolbar and maintenance panel are
+  // unanchored and never swapped between polls, so chip inputs keep focus and
+  // any pending edits survive.
+  function buildHtml() {
+    return (
       '<section class="panel"><div class="panel__body">' +
       '<p class="page-intro">Every query foghorn has answered — filters and pagination run server-side. Click a Client, QName, Type, Rcode or Status value to filter by it; Alt-click replaces all filters with just that value.</p>' +
       "</div></section>" +
@@ -1019,13 +1029,31 @@
         );
       }).join("") +
       "</div></div></div>" +
-      '<div class="panel__body chart-wrap" id="fh-ql-chart">' + chartBody() + "</div></section>" +
+      '<div class="panel__body chart-wrap" id="fh-ql-chart" data-body="chart">' + chartBody() + "</div></section>" +
       '<section class="panel" aria-label="Query results">' +
       '<div class="panel__head"><div><span class="panel__title">Entries</span> ' +
-      '<span class="panel__sub" id="fh-ql-count">' + FH.esc(countText()) + "</span></div></div>" +
-      '<div class="panel__body panel__body--flush" id="fh-ql-results">' + resultsHtml() + "</div></section>" +
-      maintPanelHtml();
-    wire();
+      '<span class="panel__sub" id="fh-ql-count" data-body="count">' + FH.esc(countText()) + "</span></div></div>" +
+      '<div class="panel__body panel__body--flush" id="fh-ql-results" data-body="results">' + resultsHtml() + "</div></section>" +
+      maintPanelHtml()
+    );
+  }
+
+  // Background refresh: swap the fresh table rows, entry count and volume
+  // chart in place. State transitions (error / disabled / loading) fall back
+  // to the full render. Swapped regions are rewired by wire(region): the chart
+  // region rebinds its fresh svg and legend filter buttons, the results region
+  // rebinds cell filters and pagination.
+  function softRender() {
+    if (err || disabled || !data) {
+      render();
+      return;
+    }
+    const changed = FH.softSwap(content, buildHtml());
+    if (!changed.length) return;
+    changed.forEach(function (name) {
+      const el = content.querySelector('[data-body="' + name + '"]');
+      if (el) wire(el);
+    });
   }
 
   // ---------- wiring ----------
@@ -1054,8 +1082,12 @@
     render();
   }
 
-  function wire() {
-    content.querySelectorAll("[data-range]").forEach(function (b) {
+  // Binds the page's controls. A full render binds everything (root defaults
+  // to #content); a background swap rebinds only one swapped region, so the
+  // regions that did not change keep their existing listeners (no double-bind).
+  function wire(root) {
+    const scope = root || content;
+    scope.querySelectorAll("[data-range]").forEach(function (b) {
       b.addEventListener("click", function () {
         range = b.dataset.range;
         page = 1;
@@ -1064,19 +1096,19 @@
         render();
       });
     });
-    content.querySelectorAll("[data-groupby]").forEach(function (b) {
+    scope.querySelectorAll("[data-groupby]").forEach(function (b) {
       b.addEventListener("click", function () {
         groupBy = b.dataset.groupby;
         loadChart(chartKey());
         render();
       });
     });
-    content.querySelectorAll("[data-qlf]").forEach(function (el) {
+    scope.querySelectorAll("[data-qlf]").forEach(function (el) {
       el.addEventListener("click", function (e) {
         applyCellFilter(el, e.altKey || e.metaKey);
       });
     });
-    const popWrap = content.querySelector(".filter-pop");
+    const popWrap = scope.querySelector(".filter-pop");
     if (popWrap) {
       FH.popover(
         popWrap,
@@ -1096,7 +1128,7 @@
         }
       );
     }
-    content.querySelectorAll("[data-chip]").forEach(function (inp) {
+    scope.querySelectorAll("[data-chip]").forEach(function (inp) {
       const idx = Number(inp.dataset.chip);
       inp.addEventListener("input", function () {
         if (commitTimer) clearTimeout(commitTimer);
@@ -1110,7 +1142,7 @@
         }
       });
     });
-    content.querySelectorAll("[data-chip-remove]").forEach(function (btn) {
+    scope.querySelectorAll("[data-chip-remove]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         filters.splice(Number(btn.dataset.chipRemove), 1);
         page = 1;
@@ -1119,15 +1151,15 @@
         render();
       });
     });
-    const clear = content.querySelector("#fh-ql-clear");
+    const clear = scope.querySelector("#fh-ql-clear");
     if (clear) {
       clear.addEventListener("click", function () { clearAll(); });
     }
-    const ci = content.querySelector("#fh-ql-clear-inline");
+    const ci = scope.querySelector("#fh-ql-clear-inline");
     if (ci) {
       ci.addEventListener("click", function () { clearAll(); });
     }
-    const chartRetry = content.querySelector("[data-chart-retry]");
+    const chartRetry = scope.querySelector("[data-chart-retry]");
     if (chartRetry) {
       chartRetry.addEventListener("click", function () {
         delete chartCache[chartKey()];
@@ -1135,17 +1167,17 @@
         render();
       });
     }
-    const mClear = content.querySelector("#fh-ql-maint-clear");
+    const mClear = scope.querySelector("#fh-ql-maint-clear");
     if (mClear) mClear.addEventListener("click", maintClear);
-    const mCompact = content.querySelector("#fh-ql-maint-compact");
+    const mCompact = scope.querySelector("#fh-ql-maint-compact");
     if (mCompact) mCompact.addEventListener("click", maintCompact);
-    const mMode = content.querySelector("#fh-ql-maint-mode");
+    const mMode = scope.querySelector("#fh-ql-maint-mode");
     if (mMode) mMode.addEventListener("change", function () { maint.compactMode = mMode.value; });
-    const mFmt = content.querySelector("#fh-ql-maint-fmt");
+    const mFmt = scope.querySelector("#fh-ql-maint-fmt");
     if (mFmt) mFmt.addEventListener("change", function () { maint.exportFormat = mFmt.value; });
-    const mExport = content.querySelector("#fh-ql-maint-export");
+    const mExport = scope.querySelector("#fh-ql-maint-export");
     if (mExport) mExport.addEventListener("click", maintExport);
-    content.querySelectorAll("[data-page]").forEach(function (b) {
+    scope.querySelectorAll("[data-page]").forEach(function (b) {
       b.addEventListener("click", function () {
         page += b.dataset.page === "next" ? 1 : -1;
         if (page < 1) page = 1;
@@ -1153,7 +1185,7 @@
         render();
       });
     });
-    C.bind(content); // chart hover tooltips
+    C.bind(scope); // chart hover tooltips
   }
 
   function clearAll() {
@@ -1170,6 +1202,55 @@
     resetMaint();
     err = null;
     load(true);
+  });
+
+  // Background auto-refresh: poll the current table page and the volume chart
+  // and swap the fresh rows in place (softRender). The topbar interval select
+  // (persisted per page) drives the cadence via the shared scheduler in app.js;
+  // failed polls keep the last good data on screen and go stale in the topbar.
+  FH.autoRefresh.register({
+    id: "query-log",
+    fetch: function () {
+      const ck = chartKey();
+      const table = FH.api.json(tableUrl());
+      const chart = FH.api.json(chartUrl());
+      return Promise.all([table, chart]).then(function (res) {
+        return { chartKey: ck, table: res[0], chart: res[1] };
+      });
+    },
+    apply: function (payload) {
+      if (!payload || !payload.table) return; // nothing usable: keep last good
+      // Bump the generation counter so any in-flight load() response is
+      // superseded, then take the payload as the new table state.
+      seq += 1;
+      inflightKey = null;
+      if (FH.api.isDisabled(payload.table)) {
+        disabled = true;
+        data = null;
+        err = null;
+        softRender(); // state transition: falls back to the full render
+        return;
+      }
+      disabled = false;
+      err = null;
+      const tp = payload.table.total_pages || 0;
+      if (tp > 0 && page > tp) {
+        // Retention shrank under us: clamp and let load() refetch (renders).
+        page = tp;
+        load(false);
+        return;
+      }
+      data = payload.table;
+      // Take the chart series only when it still matches the current chart key
+      // and no loadChart() is in flight for it. An errored series is replaced —
+      // the poll recovers a transient failure.
+      if (payload.chartKey === chartKey() && chartCache[payload.chartKey] !== "pending") {
+        chartCache[payload.chartKey] = FH.api.isDisabled(payload.chart)
+          ? { buckets: [], groups: [] }
+          : pivot(payload.chart);
+      }
+      softRender();
+    },
   });
 
   FH.onRender(render);

@@ -322,6 +322,234 @@
     }
   }
 
+  // ---------- background auto-refresh ----------
+  // Live pages register a poller here; one shared 1s tick runs each poller once
+  // its interval elapses. A poll fetches the page's live payload in the
+  // background and hands it to apply(), which swaps the fresh data into the DOM
+  // in place (no loading state, no full re-render). Polling pauses while the tab
+  // is hidden and every poller is brought due on return, so a backgrounded tab
+  // never burns requests and a reopened tab refreshes at once. A failed poll
+  // never tears down a populated page: the last good payload stays on screen,
+  // the topbar badge goes stale, and retries back off (2^n, capped at 5 min).
+  // The interval is a topbar select persisted per page in localStorage
+  // (default 30s; "Off" stops polling).
+  const AUTOREFRESH_KEY = "fh.autorefresh.";
+  const AUTOREFRESH_DEFAULT = 30;
+  const AUTOREFRESH_OPTIONS = [0, 10, 30, 60, 300];
+  const MAX_BACKOFF_MS = 300000;
+
+  const pollers = [];
+  let autoTick = null;
+  // Topbar controls, wired in buildShell: { wrap, select, badge, badgeText, btn }.
+  let autoControls = null;
+
+  function autoStored(id) {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(AUTOREFRESH_KEY + id);
+    } catch {
+      raw = null; // private mode / disabled storage: fall back to the default
+    }
+    const n = Number(raw);
+    return AUTOREFRESH_OPTIONS.indexOf(n) !== -1 ? n : AUTOREFRESH_DEFAULT;
+  }
+
+  function autoStore(id, seconds) {
+    try {
+      localStorage.setItem(AUTOREFRESH_KEY + id, String(seconds));
+    } catch {
+      /* storage unavailable: the choice lasts for this page view only */
+    }
+  }
+
+  function autoBackoffMs(p) {
+    return Math.min(p.seconds * 1000 * Math.pow(2, p.fails), MAX_BACKOFF_MS);
+  }
+
+  function autoRun(p) {
+    if (p.busy || !p.seconds) return;
+    p.busy = true;
+    let result;
+    try {
+      result = p.fetch();
+    } catch (e) {
+      result = Promise.reject(e);
+    }
+    Promise.resolve(result).then(
+      function (payload) {
+        p.busy = false;
+        p.fails = 0;
+        p.lastError = null;
+        p.lastOk = Date.now();
+        p.nextAt = Date.now() + p.seconds * 1000;
+        try {
+          p.apply(payload);
+        } catch (e) {
+          console.error(e);
+        }
+        autoBadge();
+      },
+      function (e) {
+        p.busy = false;
+        p.fails += 1;
+        p.lastError = e instanceof Error ? e : new Error(String(e));
+        p.nextAt = Date.now() + autoBackoffMs(p);
+        autoBadge();
+      }
+    );
+  }
+
+  function autoStep() {
+    if (document.hidden) return; // hidden tabs poll nothing; visibilitychange resumes
+    const now = Date.now();
+    for (let i = 0; i < pollers.length; i++) {
+      const p = pollers[i];
+      if (!p.seconds || p.busy || now < p.nextAt) continue;
+      autoRun(p);
+    }
+    autoBadge(); // keep the age/stale posture current each tick
+  }
+
+  // Topbar freshness posture: hidden while data is fresh, amber "retrying" after
+  // a failed poll (title carries the error), escalating to amber "stale" once the
+  // last good payload ages past two intervals — the data is genuinely old then,
+  // which outranks the retry notice. The refresh button's tooltip always carries
+  // the last successful update time.
+  function autoBadge() {
+    if (!autoControls) return;
+    const now = Date.now();
+    let stale = null;
+    let lastOk = 0;
+    for (let i = 0; i < pollers.length; i++) {
+      const p = pollers[i];
+      if (!p.seconds) continue;
+      if (p.lastOk && p.lastOk > lastOk) lastOk = p.lastOk;
+      // Stale outranks retrying: check age first so a long failure run escalates.
+      if (p.lastOk && now - p.lastOk > 2 * p.seconds * 1000) {
+        stale = {
+          label: "stale",
+          title: "Live data is " + Math.round((now - p.lastOk) / 1000) + "s old.",
+        };
+        break;
+      }
+      if (p.fails > 0) {
+        const msg = p.lastError && p.lastError.message ? p.lastError.message : "refresh failed";
+        stale = { label: "retrying", title: "Background refresh failed: " + msg + " — retrying shortly." };
+        break;
+      }
+    }
+    const badge = autoControls.badge;
+    if (stale) {
+      badge.hidden = false;
+      const dot = badge.querySelector(".dot");
+      if (dot) dot.className = "dot dot--warn";
+      if (autoControls.badgeText) autoControls.badgeText.textContent = stale.label;
+      badge.title = stale.title;
+    } else {
+      badge.hidden = true;
+      badge.title = "";
+    }
+    if (autoControls.btn) {
+      autoControls.btn.title = lastOk
+        ? "Refresh data — last updated " + FH.relTime(lastOk)
+        : "Refresh data";
+    }
+  }
+
+  // Back in view: bring every active poller due so the next tick (≤1s) refreshes.
+  function autoVisibility() {
+    if (document.hidden) return;
+    const now = Date.now();
+    for (let i = 0; i < pollers.length; i++) {
+      const p = pollers[i];
+      if (!p.seconds) continue;
+      if (p.nextAt > now) p.nextAt = now;
+    }
+    autoBadge();
+  }
+  document.addEventListener("visibilitychange", autoVisibility);
+
+  function autoShowControl() {
+    if (!autoControls || !autoControls.wrap) return;
+    autoControls.wrap.hidden = false;
+    const p = pollers[0]; // one poller per page; reflect its stored interval
+    if (p && autoControls.select) autoControls.select.value = String(p.seconds);
+  }
+
+  function autoSetSeconds(seconds) {
+    if (AUTOREFRESH_OPTIONS.indexOf(seconds) === -1) seconds = AUTOREFRESH_DEFAULT;
+    const now = Date.now();
+    for (let i = 0; i < pollers.length; i++) {
+      const p = pollers[i];
+      p.seconds = seconds;
+      p.fails = 0;
+      p.lastError = null;
+      p.nextAt = now + seconds * 1000;
+      autoStore(p.id, seconds);
+    }
+    autoBadge();
+  }
+
+  FH.autoRefresh = {
+    // register({ id, fetch, apply }): fetch() -> Promise<payload>; apply(payload)
+    // swaps the payload into the DOM in place. Id keys the persisted interval.
+    register: function (poller) {
+      const seconds = autoStored(poller.id);
+      const p = {
+        id: poller.id,
+        fetch: poller.fetch,
+        apply: poller.apply,
+        seconds: seconds,
+        nextAt: Date.now() + seconds * 1000,
+        busy: false,
+        fails: 0,
+        lastOk: 0,
+        lastError: null,
+      };
+      pollers.push(p);
+      autoShowControl();
+      if (!autoTick) autoTick = setInterval(autoStep, 1000);
+      autoBadge();
+      return p;
+    },
+    // The topbar refresh button just ran the page's own reload: keep pollers from
+    // double-firing and clear any stale posture.
+    noteManual: function () {
+      const now = Date.now();
+      for (let i = 0; i < pollers.length; i++) {
+        const p = pollers[i];
+        p.fails = 0;
+        p.lastError = null;
+        p.lastOk = now;
+        p.nextAt = now + p.seconds * 1000;
+      }
+      autoBadge();
+    },
+  };
+
+  // In-place data swap for background refresh. The fresh markup is built into
+  // a detached template; every [data-body="name"] region in the live DOM is
+  // replaced only when its innerHTML actually differs, so unchanged panels are
+  // never touched (no flicker, focus and scroll preserved). A region holding
+  // the focused element is skipped — the poll defers to the next tick rather
+  // than pulling the user out of what they are doing. Returns the swapped
+  // names so the caller can rewire/rebind exactly those regions.
+  FH.softSwap = function (root, html) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const changed = [];
+    tpl.content.querySelectorAll("[data-body]").forEach(function (el) {
+      const name = el.getAttribute("data-body");
+      const live = root.querySelector('[data-body="' + name + '"]');
+      if (!live || live.innerHTML === el.innerHTML) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && live.contains(active)) return;
+      live.innerHTML = el.innerHTML;
+      changed.push(name);
+    });
+    return changed;
+  };
+
   // ---------- shell ----------
   const NAV = [
     { section: "Overview" },
@@ -461,8 +689,17 @@
       (crumbs ? '<nav class="crumbs" aria-label="Breadcrumb">' + crumbs + "</nav>" : "") +
       (meta ? '<span class="topbar__meta num">' + FH.esc(meta) + "</span>" : "") +
       '<div class="topbar__actions">' +
+      '<span class="fh-stale" id="fh-stale" role="status" hidden>' +
+      '<span class="dot dot--warn" aria-hidden="true"></span>' +
+      '<span data-staletext>stale</span></span>' +
+      '<span class="fh-autorefresh" id="fh-autorefresh-wrap" hidden>' +
+      '<select class="select fh-autorefresh__select" id="fh-autorefresh" aria-label="Auto-refresh interval" title="Refresh live data in the background">' +
+      AUTOREFRESH_OPTIONS.map(function (s) {
+        return '<option value="' + s + '">' + (s === 0 ? "Off" : s < 60 ? s + "s" : s / 60 + "m") + "</option>";
+      }).join("") +
+      "</select></span>" +
       '<button class="btn btn--ghost" type="button" id="fh-token" aria-label="API credentials" title="Set or clear the Foghorn API token, or Basic credentials as user:pass">' + FH.icons.key + "</button>" +
-      '<button class="btn btn--ghost" type="button" id="fh-refresh" aria-label="Refresh data">' + FH.icons.refresh + "</button>" +
+      '<button class="btn btn--ghost" type="button" id="fh-refresh" aria-label="Refresh data" title="Refresh data">' + FH.icons.refresh + "</button>" +
       "</div></header>";
 
     app.innerHTML = sidebar + '<div class="main">' + topbar + '<main class="content" id="content"></main>' +
@@ -478,12 +715,28 @@
       }).observe(content, { childList: true, subtree: true });
     }
 
+    // Auto-refresh controls: the interval select is revealed when a page
+    // registers a poller (FH.autoRefresh.register); the badge tracks freshness.
+    autoControls = {
+      wrap: document.getElementById("fh-autorefresh-wrap"),
+      select: document.getElementById("fh-autorefresh"),
+      badge: document.getElementById("fh-stale"),
+      badgeText: document.querySelector("#fh-stale [data-staletext]"),
+      btn: document.getElementById("fh-refresh"),
+    };
+    if (autoControls.select) {
+      autoControls.select.addEventListener("change", function () {
+        autoSetSeconds(Number(autoControls.select.value));
+      });
+    }
+
     document.getElementById("fh-refresh").addEventListener("click", function () {
       FH.invalidateCaps();
       FH.invalidateNavPlugins();
       loadNavPlugins().then(renderNavPlugins);
       loadAbout();
       loadHealth();
+      FH.autoRefresh.noteManual();
       for (const fn of refreshHooks) {
         try {
           fn();
